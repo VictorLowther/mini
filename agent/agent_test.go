@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -360,6 +361,63 @@ type queueNotifierHooks struct {
 func (h *queueNotifierHooks) OnMessageQueued(m model.Message) {
 	h.seen = append(h.seen, m)
 	h.queued = len(h.loop.Messages()) // takes the lock; deadlocks if QueueMessage holds it
+}
+
+// pricedTurn is an assistant reply carrying what a real server reports: the usage
+// counts, and the priced halves of the cost the model computed from them.
+func pricedTurn(in, out int, costIn, costOut float64) model.Message {
+	m := turn("working", "echo hi")
+	e := model.Extra(m)
+	e["cost"] = costIn + costOut
+	e["cost_in"] = costIn
+	e["cost_out"] = costOut
+	e["model_stats"] = map[string]any{
+		"prompt_tokens": float64(in), "completion_tokens": float64(out),
+		"total_tokens": float64(in + out),
+	}
+	return m
+}
+
+// TestRunTotalsAreCumulativeAndSplit pins what the footer prints. Two numbers were
+// wrong there: the token figure was the last call's total_tokens dropped beside a
+// to-date step count and cost, and the honest per-request prompt count cannot
+// simply be summed and called "input", because every call re-sends the whole
+// context. So the group now means "so far" throughout, prompt tokens are counted as
+// traffic sent rather than as input size, and the money keeps an in/out split that
+// is genuinely additive because it is billed per request.
+func TestRunTotalsAreCumulativeAndSplit(t *testing.T) {
+	m := &model.Deterministic{CostPerCall: 1, Outputs: []model.Message{
+		pricedTurn(1000, 34, 0.001, 0.0002),
+		pricedTurn(1000, 34, 0.001, 0.0002),
+		done("ok"),
+	}}
+	l := newLoop(t, m, &env.Local{Timeout: 5 * time.Second}, func(c *Config) { c.ConfirmExit = false })
+	if _, err := run(t, l, "Test the run totals"); err != nil {
+		t.Fatal(err)
+	}
+	snap := l.Snapshot()
+	// 2000, not 1000: the two calls each re-sent a 1000-token prompt, so the run
+	// put 2000 tokens on the wire. That is what TokensSent means and why the
+	// footer refuses to call it "input" - the context never grew past 1000 - and
+	// it is the same basis cost_in is priced on, so the two agree.
+	if snap.TokensSent != 2000 || snap.TokensOut != 68 {
+		t.Errorf("tokens = %d sent / %d out, want 2000 / 68 - two calls, not the last one",
+			snap.TokensSent, snap.TokensOut)
+	}
+	if math.Abs(snap.CostIn-0.002) > 1e-12 || math.Abs(snap.CostOut-0.0004) > 1e-12 {
+		t.Errorf("cost split = %v in / %v out, want 0.002 / 0.0004", snap.CostIn, snap.CostOut)
+	}
+	// The halves have to add up to the figure the limit is compared against, or
+	// the footer shows a breakdown that is not the bill.
+	if math.Abs(snap.Cost-(snap.CostIn+snap.CostOut+model.Extra(m.Outputs[2])["cost"].(float64))) > 1e-12 {
+		t.Errorf("cost %v is not the sum of its parts (in %v out %v) plus the unsplit reply",
+			snap.Cost, snap.CostIn, snap.CostOut)
+	}
+	// A run whose calls the server reported usage for is not an estimated
+	// context, and the footer says which.
+	if !snap.CtxReported {
+		t.Errorf("reported usage behind the context figure, and it still said estimate: %+v", snap)
+	}
 }
 
 func TestQueueMessageNotifiesAFrontEndThatWantsIt(t *testing.T) {

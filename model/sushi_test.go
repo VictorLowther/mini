@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -500,8 +501,27 @@ func TestPricingCost(t *testing.T) {
 		t.Fatal(err)
 	}
 	// usage: 120 prompt (0 cached) + 34 completion => (120*1 + 34*2)/1e6
-	if got := Extra(msg)["cost"]; got != (120+68)/1e6 {
-		t.Errorf("cost = %v", got)
+	//
+	// Asserted as the three numbers a card prints rather than as one pinned
+	// total: the halves are what the header now shows beside the sum, and the
+	// thing that must never be able to drift is "in + out = what you were
+	// charged". Pinning the grouped total alone would have let a split that
+	// disagrees with it pass.
+	e := Extra(msg)
+	inCost, _ := e["cost_in"].(float64)
+	outCost, _ := e["cost_out"].(float64)
+	cost, _ := e["cost"].(float64)
+	if want := 120 * 1.0 / 1e6; inCost != want {
+		t.Errorf("cost_in = %v, want %v", inCost, want)
+	}
+	if want := 34 * 2.0 / 1e6; outCost != want {
+		t.Errorf("cost_out = %v, want %v", outCost, want)
+	}
+	if cost != inCost+outCost {
+		t.Errorf("cost = %v, want in+out = %v", cost, inCost+outCost)
+	}
+	if want := (120 + 68) / 1e6; math.Abs(cost-want) > 1e-15 {
+		t.Errorf("cost = %v, want the priced total %v", cost, want)
 	}
 }
 

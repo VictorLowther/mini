@@ -216,7 +216,7 @@ func mockSamples() []mockCard {
 		{kind: "assistant",
 			reasoning: "The fills were five pale tints. Turn them into outlines and the interior still has to stay opaque, because the scroll paints stand-in rectangles under a row.",
 			text:      "The report is `docs/ux-audit-2026-11.md` - 548 lines.\n\nWhat it holds, in short:\n\n- **section 1** four owners, two front ends, one seam\n- **section 7** is where nothing will catch you\n\n```go\nsh.StrokeColor = bubbleOutline(label)\nsh.StrokeWidth = bubbleStrokeWidth(w)\n```\n\nThe hues stay; the intensity goes up.",
-			stats:     metrics{Tokens: 254, Elapsed: 3.2, Cost: 0.07}},
+			stats:     metrics{In: 1000, Out: 254, Tokens: 1254, Elapsed: 3.2}},
 		{kind: "user", subtype: "UserRejection", typed: true, text: "no, use printf instead - and do not grep outside the working directory"},
 		{kind: "user", subtype: "UserSteering", text: "We are going to do some redesign. Colored backgrounds are out, colored outlines are in."},
 		// The same kind of message while it waits, and the harness's own: the loop

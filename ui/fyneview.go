@@ -1606,23 +1606,24 @@ func areaCard(pre, label, mark string, m metrics, body fyne.CanvasObject, align 
 }
 
 // cardHeaderText is an area's header: the region word, the message kind, the
-// turn's qualifier, then the generated token count, generation time and cost.
-// The prefix runs into the kind with a space, because it is a word about the kind
-// ("pending user"); the rest are separate facts and take the bullet. Empty parts
-// are omitted, and so are zeros.
+// turn's qualifier, then the token split and the generation time. The prefix runs
+// into the kind with a space, because it is a word about the kind ("pending
+// user"); the rest are separate facts and take the bullet. Empty parts are
+// omitted, and so are zeros - and cost is not among the parts at all, because a
+// card prices one turn and per-million pricing rounds that to nothing.
 func cardHeaderText(pre, label, mark string, m metrics) string {
 	parts := []string{strings.TrimSpace(pre + " " + label)}
 	if mark != "" {
 		parts = append(parts, mark)
 	}
-	if m.Tokens > 0 {
-		parts = append(parts, fmt.Sprintf("%d tok", m.Tokens))
+	// Tokens, then time - and no money. Under per-million pricing a single
+	// turn's cost rounds to "$0.00" often enough to mislead, so money is a
+	// run-level figure and belongs to the footer alone (ui/blocks.go costText).
+	if t := tokenText(m.In, m.Out, m.Tokens); t != "" {
+		parts = append(parts, t)
 	}
 	if m.Elapsed > 0 {
 		parts = append(parts, fmt.Sprintf("%.1fs", m.Elapsed))
-	}
-	if m.Cost > 0 {
-		parts = append(parts, fmt.Sprintf("$%.2f", m.Cost))
 	}
 	return strings.Join(parts, " · ")
 }

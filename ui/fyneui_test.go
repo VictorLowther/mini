@@ -386,7 +386,8 @@ func TestGUIConfirmPanelDrivesTheLoop(t *testing.T) {
 	dir := t.TempDir()
 	c := newConfig("confirm")
 	c.OutputPath = filepath.Join(dir, "gui.traj.json")
-	l := &agent.Loop{Cfg: c, Model: outputs(t, "echo hi", "echo done", submit("done\n")), Env: &env.Local{Timeout: 10 * time.Second}}
+	l := &agent.Loop{Cfg: c, Model: outputs(t, "echo hi", "echo done", withUsage(submit("done\n"), 1000, 34)),
+		Env: &env.Local{Timeout: 10 * time.Second}}
 	p := newGUIForTest(t, c, l)
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -450,7 +451,7 @@ func TestGUIConfirmPanelDrivesTheLoop(t *testing.T) {
 		t.Errorf("info = %#v", info)
 	}
 	scroll := p.transcript()
-	for _, want := range []string{"LLM output · $1.00", "exit 0", "hi"} {
+	for _, want := range []string{"LLM output · in: 1000 out: 34", "exit 0", "hi"} {
 		if !strings.Contains(scroll, want) {
 			t.Errorf("transcript missing %q:\n%s", want, scroll)
 		}
@@ -1050,7 +1051,7 @@ func TestGUIQueuedMessagesWaitBelowTheWorkInFlight(t *testing.T) {
 	c := newConfig("yolo")
 	c.ConfirmExit = false
 	l := &agent.Loop{Cfg: c, Env: &env.Local{Timeout: 10 * time.Second},
-		Model: outputs(t, "sleep 1", submit("done"))}
+		Model: outputs(t, "sleep 1", withUsage(submit("done"), 120, 8))}
 	p := newGUIForTest(t, c, l)
 	p.setTask("T")
 	p.do(func() { p.prepareTranscript() })
@@ -1108,7 +1109,7 @@ func TestGUIQueuedMessagesWaitBelowTheWorkInFlight(t *testing.T) {
 	}
 	// Position: both messages were meant to steer the turn that follows them, so
 	// they enter the stream above it - not where the waiting card happened to be.
-	if iSteer, iNext := strings.Index(end, "steer one"), strings.Index(end, "LLM output · $1.00\ndone"); iSteer < 0 || iNext < 0 || iSteer > iNext {
+	if iSteer, iNext := strings.Index(end, "steer one"), strings.Index(end, "LLM output · in: 120 out: 8\ndone"); iSteer < 0 || iNext < 0 || iSteer > iNext {
 		t.Errorf("the delivered messages did not enter the stream before the turn they steer:\n%s", end)
 	}
 }
@@ -1222,6 +1223,7 @@ func TestGUIStreamedTurnRendersLikeTheCommittedTurn(t *testing.T) {
 		"reasoning_content": "the user wants a listing of the current directory",
 		"extra":             map[string]any{"actions": []model.Action{{Command: "echo hi", ToolCallID: "c"}}, "cost": 1.0},
 	}
+	withUsage(msg, 1000, 34)
 	l := &agent.Loop{Cfg: c, Env: &env.Local{Timeout: 10 * time.Second},
 		Model: &model.Deterministic{CostPerCall: 1, ObsTemplate: "{{ .output.returncode }}", Outputs: []model.Message{msg}}}
 	p := newGUIForTest(t, c, l)
@@ -1244,7 +1246,7 @@ func TestGUIStreamedTurnRendersLikeTheCommittedTurn(t *testing.T) {
 
 	p.Message(msg)
 	after := p.transcript()
-	for _, want := range []string{"I will list the files.", "LLM output · $1.00"} {
+	for _, want := range []string{"I will list the files.", "LLM output · in: 1000 out: 34"} {
 		if got := strings.Count(after, want); got != 1 {
 			t.Errorf("%q appears %d times after committing, want 1:\n%s", want, got, after)
 		}
@@ -1500,6 +1502,7 @@ func TestGUIThinkingStateIsLegible(t *testing.T) {
 		"reasoning_content": reasoning,
 		"extra":             map[string]any{"cost": 1.0},
 	}
+	withUsage(msg, 1000, 34)
 	l := &agent.Loop{Cfg: c, Env: &env.Local{Timeout: 10 * time.Second},
 		Model: &model.Deterministic{CostPerCall: 1, ObsTemplate: "{{ .output.returncode }}", Outputs: []model.Message{msg}}}
 	p := newGUIForTest(t, c, l)
@@ -1522,7 +1525,7 @@ func TestGUIThinkingStateIsLegible(t *testing.T) {
 		t.Errorf("footer still says thinking is off:\n%s", p.status())
 	}
 	scroll := p.transcript()
-	if !strings.Contains(scroll, "thinking · $1.00") || !strings.Contains(scroll, "pondering") {
+	if !strings.Contains(scroll, "thinking · in: 1000 out: 34") || !strings.Contains(scroll, "pondering") {
 		t.Errorf("toggling did not re-render the turn:\n%s", scroll)
 	}
 	if strings.Contains(scroll, "hidden") {
@@ -1737,6 +1740,17 @@ func liveText(p *guiPane) (reasoning, content string) {
 	return
 }
 
+// withUsage gives a canned turn the token counts a real server reports, so a test
+// that cares what a card's header shows asserts on the numbers a live run renders
+// rather than on an absence.
+func withUsage(m model.Message, in, out int) model.Message {
+	model.Extra(m)["model_stats"] = map[string]any{
+		"prompt_tokens": float64(in), "completion_tokens": float64(out),
+		"total_tokens": float64(in + out),
+	}
+	return m
+}
+
 // TestGUIInterruptedTurnStartsTheNextOneFresh is the esc-mid-thinking bug, and it
 // has two halves that were the same root cause.
 //
@@ -1924,18 +1938,35 @@ func TestGUIEmptyTurnHasNoBubble(t *testing.T) {
 
 // TestGUIAreaHeadersAndAlignment is the design spec in one test: every
 // message kind gets its own outlined speech-bubble area under a header naming
-// the kind and the message's tokens / generation time / cost (zeros omitted),
-// in the body's own font; text the human typed trails on the right,
-// harness-authored feedback and everything else stays left.
+// the kind, its state word, the turn's token split and its generation time
+// (zeros omitted), in the body's own font; text the human typed trails on the
+// right, harness-authored feedback and everything else stays left.
 func TestGUIAreaHeadersAndAlignment(t *testing.T) {
-	if got := cardHeaderText("", "LLM output", "", metrics{Tokens: 254, Elapsed: 1.5, Cost: 0.03}); got != "LLM output · 254 tok · 1.5s · $0.03" {
+	if got := cardHeaderText("", "LLM output", "", metrics{In: 1000, Out: 254, Tokens: 1254, Elapsed: 1.5}); got != "LLM output · in: 1000 out: 254 · 1.5s" {
 		t.Errorf("header = %q", got)
+	}
+	// No money on a card, at any size. Pricing is per million tokens, so a
+	// turn's cost prints as "$0.00" more often than not, and "$0.00" beside a
+	// card that just read 40k tokens is read as "free" rather than as "rounded
+	// down". Cost is the footer's to show, where the total has grown past that.
+	if got := cardHeaderText("", "LLM output", "", metrics{Out: 254, Elapsed: 1.5}); strings.Contains(got, "$") {
+		t.Errorf("a card header priced its turn: %q", got)
+	}
+	// A half the server did not report is left out, not zero-filled: "in: 0"
+	// would claim the model read nothing.
+	if got := cardHeaderText("", "LLM output", "", metrics{Out: 34}); got != "LLM output · out: 34" {
+		t.Errorf("one-half header = %q", got)
+	}
+	// A stored row from before the split had halves at all still shows its total,
+	// labelled so it cannot be mistaken for one of them.
+	if got := cardHeaderText("", "LLM output", "", metrics{Tokens: 1254}); got != "LLM output · 1254 tok" {
+		t.Errorf("total-only header = %q", got)
 	}
 	// A card's mark is its own word, slotted between the kind and the metrics:
 	// the label stays the message kind, because the bubble's outline and its
 	// colour are keyed to it, and a mark that changed the kind would move the
 	// card into a different vocabulary to save one word.
-	if got := cardHeaderText("", "LLM output", interruptedMark, metrics{Cost: 0.02}); got != "LLM output · interrupted · $0.02" {
+	if got := cardHeaderText("", "LLM output", interruptedMark, metrics{Out: 12}); got != "LLM output · interrupted · out: 12" {
 		t.Errorf("marked header = %q", got)
 	}
 	// A waiting card's word runs into the kind, because it is a word about the

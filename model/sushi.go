@@ -171,12 +171,19 @@ func (s *Sushi) Query(ctx context.Context, msgs []Message, h *Handler) (Message,
 	if err != nil {
 		return nil, err
 	}
-	cost := s.cost(stream.usage)
+	cost, costIn, costOut := s.cost(stream.usage)
 	GLOBAL_STATS.Add(cost, stream.totalTokens())
 	msg := stream.assistant()
 	extra := Extra(msg)
 	extra["response"] = stream.response
 	extra["cost"] = cost
+	// The split travels with the message rather than being re-derived at render
+	// time, so a resumed or exported transcript shows the same halves the turn
+	// cost when it ran. A model with no pricing leaves both at zero, and the UI
+	// prints no split for it - which is the honest rendering of "unknown", not a
+	// claim that the turn was free at both ends.
+	extra["cost_in"] = costIn
+	extra["cost_out"] = costOut
 	extra["timestamp"] = float64(time.Now().UnixMilli()) / 1000
 	// Generation time for the successful attempt: the UIs' per-message header
 	// (retry waits are deliberately excluded - they are announced separately).
@@ -432,17 +439,32 @@ func errorFields(v any) (message, errType, code string) {
 	return message, errType, code
 }
 
-func (s *Sushi) cost(usage map[string]any) float64 {
+// cost prices one usage block, and returns the two halves beside the total.
+//
+// The total is what the loop bills and what a limit compares against. The halves
+// exist because the footer shows them: "what made this run expensive" has exactly
+// one answer a per-token-priced model can give - prompt against completion, and it
+// is usually the prompt - and that answer has to come from here, where the cached
+// token count and this model's pricing are both in hand. Recomputing it in a front
+// end would be a second copy of that arithmetic, which is the number-written-twice
+// failure this codebase has been deleting all week.
+//
+// The total is returned as the sum of the two terms, so the three numbers the
+// footer prints cannot disagree with each other.
+func (s *Sushi) cost(usage map[string]any) (total, inCost, outCost float64) {
 	if s.Pricing == nil || usage == nil {
-		return 0
+		return 0, 0, 0
 	}
 	cached := 0.0
 	if d, ok := usage["prompt_tokens_details"].(map[string]any); ok {
 		cached = num(d["cached_tokens"])
 	}
-	in := num(usage["prompt_tokens"]) - cached
-	out := num(usage["completion_tokens"])
-	return (in*s.Pricing.InputPerMtok + out*s.Pricing.OutputPerMtok) / 1e6
+	// Cached prompt tokens are priced out of the input term, exactly as they
+	// were before this function returned halves: a warm prefix is not paid for
+	// twice, and the money the human sees has to be the money the limit sees.
+	inCost = (num(usage["prompt_tokens"]) - cached) * s.Pricing.InputPerMtok / 1e6
+	outCost = num(usage["completion_tokens"]) * s.Pricing.OutputPerMtok / 1e6
+	return inCost + outCost, inCost, outCost
 }
 
 // num reads a JSON number. Decoded bodies only ever hold float64, but usage

@@ -313,6 +313,10 @@ type Loop struct {
 	autoCompactOff bool
 	overflowBudget int
 	lastCtxTokens  int
+	tokensSent     int
+	tokensOut      int
+	costIn         float64
+	costOut        float64
 }
 
 // scratchToolCall is the no-store fallback: an anonymous temp file in the
@@ -1110,13 +1114,43 @@ func (l *Loop) setHistory(msgs []model.Message) {
 // another goroutine. Reading Loop.messages / NCalls / Cost directly races with
 // the agent goroutine, so the loop publishes this at every safe point instead.
 type Snapshot struct {
-	Calls          int
-	Cost           float64
-	ModelTokens    int
+	Calls int
+	// Cost is the run to date, and CostIn/CostOut are its priced halves. They
+	// are accumulated rather than read off the last reply so that everything in
+	// this group means the same thing: a footer that shows "step 4" and "$0.28"
+	// as totals and a token figure from one call is a list of three numbers in
+	// two different tenses, which is exactly how the old ModelTokens read as the
+	// sum of the cards above it.
+	Cost    float64
+	CostIn  float64
+	CostOut float64
+	// TokensOut is what the model wrote across the run: completion tokens are
+	// genuinely additive, so this sums to something a reader can use.
+	TokensOut int
+	// TokensSent is the prompt tokens of every call added together - what the
+	// run put on the wire. It is NOT the size of the context and must not be
+	// labelled "input": each call re-sends the whole projected context, so over
+	// a 40-step tool loop this figure is roughly twenty times the ctx the same
+	// footer shows, and a reader who is told it is "in" concludes the counter is
+	// broken. It is the same basis the priced input half is computed on, which is
+	// why the two belong together and neither belongs on a card.
+	TokensSent int
+	// ModelTokPerSec is the last call's generation speed. Instantaneous by
+	// nature, unlike the totals above, and labelled tok/s so it cannot be read
+	// as one.
 	ModelTokPerSec float64
 	// CtxTokens estimates the projected context at the last model call, the
 	// number behind the footer's ctx% and the compaction trigger.
 	CtxTokens int
+	// CtxReported says whether a server-reported usage figure anchors CtxTokens
+	// at all. It is a statement about the anchor, not a promise that every token
+	// in the number was counted: whatever is appended after the newest reported
+	// reply is always estimated on top of it, which is why the footer tilts the
+	// figure ("ctx ~9k") only when there is no anchor beneath it at all. Marking
+	// the estimated tail would put a tilde on nearly every step of a tool loop -
+	// a reply is always followed by the observations it produced - and a mark
+	// that is always on says nothing by the third turn.
+	CtxReported bool
 }
 
 func (l *Loop) publish() {
@@ -1766,10 +1800,11 @@ func (l *Loop) Query(ctx context.Context) (model.Message, error) {
 	// Project (and compact first if the projection outgrew its trigger) right
 	// here: every step passes this point, which is what makes the trigger
 	// tool-loop-mid-run instead of only between user prompts.
-	proj, est := l.prepareContext(ctx)
+	proj, est, reported := l.prepareContext(ctx)
 	// Publish before the call so a UI streaming this turn labels it with the
 	// step it belongs to, instead of the previous one.
 	l.pending.CtxTokens = est
+	l.pending.CtxReported = reported
 	l.publish()
 	msg, err := l.Model.Query(ctx, proj, l.Handler)
 	if err != nil && model.IsContextOverflow(err) && l.overflowBudget > 0 {
@@ -1782,9 +1817,10 @@ func (l *Loop) Query(ctx context.Context) (model.Message, error) {
 		l.logger().Warn("server rejected the prompt as too large; forcing compaction", "err", err, "remaining_attempts", l.overflowBudget)
 		if l.compact(ctx, proj, est, true) {
 			proj = model.ProjectContext(l.messages)
-			est, _ = model.ContextTokens(proj)
+			est, reported = model.ContextTokens(proj)
 			l.lastCtxTokens = est
 			l.pending.CtxTokens = est
+			l.pending.CtxReported = reported
 			msg, err = l.Model.Query(ctx, proj, l.Handler)
 		}
 	}
@@ -1792,24 +1828,41 @@ func (l *Loop) Query(ctx context.Context) (model.Message, error) {
 		return nil, err
 	}
 	l.Cost += config.Float(model.Extra(msg), "cost", 0)
-	l.pending = progressOf(l.NCalls, l.Cost, msg)
+	l.recordCostSplit(model.Extra(msg))
+	l.pending = progressOf(l, msg)
 	// progressOf built a fresh Snapshot; the estimate is not in a reply's
 	// usage until this call's is folded in next step.
 	l.pending.CtxTokens = est
+	l.pending.CtxReported = reported
 	l.publish()
 	l.addMessages(msg)
 	return msg, nil
 }
 
-// progressOf lifts the numbers a UI wants out of a model reply, so the GUI
-// never has to touch the message maps from another goroutine.
-func progressOf(calls int, cost float64, msg model.Message) Snapshot {
-	snap := Snapshot{Calls: calls, Cost: cost}
+// recordCostSplit folds one reply's priced halves into the run totals. It reads
+// the same two extra keys the card header reads, so the footer's totals are the
+// sum of what was shown rather than a second calculation that can drift from it.
+func (l *Loop) recordCostSplit(extra map[string]any) {
+	l.costIn += config.Float(extra, "cost_in", 0)
+	l.costOut += config.Float(extra, "cost_out", 0)
+	// Per-request usage, summed. prompt_tokens on a request is the entire
+	// context that call re-sent, so this accumulates the whole conversation once
+	// per turn - the reason the footer calls it sent and not in.
+	usage, _ := extra["model_stats"].(map[string]any)
+	l.tokensSent += int(config.Float(usage, "prompt_tokens", 0))
+	l.tokensOut += int(config.Float(usage, "completion_tokens", 0))
+}
+
+// progressOf lifts the numbers a UI wants out of the run and one model reply, so
+// the GUI never has to touch the message maps from another goroutine. Run totals
+// come from the loop; only the generation speed is the reply's own, and it is the
+// one figure that is legitimately about a single call.
+func progressOf(l *Loop, msg model.Message) Snapshot {
+	snap := Snapshot{Calls: l.NCalls, Cost: l.Cost,
+		TokensSent: l.tokensSent, TokensOut: l.tokensOut,
+		CostIn: l.costIn, CostOut: l.costOut}
 	extra, _ := msg["extra"].(map[string]any)
 	resp, _ := extra["response"].(map[string]any)
-	if usage, ok := resp["usage"].(map[string]any); ok {
-		snap.ModelTokens = int(config.Float(usage, "total_tokens", 0))
-	}
 	if timings, ok := resp["timings"].(map[string]any); ok {
 		snap.ModelTokPerSec = config.Float(timings, "predicted_per_second", 0)
 	}

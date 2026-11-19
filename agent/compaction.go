@@ -113,14 +113,17 @@ func (l *Loop) RequestCompaction() {
 	l.NotifyWork()
 }
 
-// prepareContext returns the projected context for the next model call and
-// its estimated size, running compaction first when the estimate has crossed
-// the trigger (or the user asked for one). It runs inside Query, before the
+// prepareContext returns the projected context for the next model call, its
+// estimated size, and whether that size is anchored on a server-reported usage
+// figure or carried by the chars/4 stopgap - the distinction the footer marks
+// with "ctx ~9k", since this is the number the compaction trigger is judged on.
+// Compaction runs first when the estimate has crossed the trigger
+// (or the user asked for one). It runs inside Query, before the
 // call counter and the model request, so compaction lands at the same
 // tool-loop boundary every step - the little-coder lesson is that an
 // autonomous run must never wait for a user-prompt boundary to notice it has
 // outgrown its window.
-func (l *Loop) prepareContext(ctx context.Context) ([]model.Message, int) {
+func (l *Loop) prepareContext(ctx context.Context) ([]model.Message, int, bool) {
 	proj := model.ProjectContext(l.messages)
 	est, reported := model.ContextTokens(proj)
 	// Reported usage wins outright (sushi answers every completion with
@@ -137,11 +140,15 @@ func (l *Loop) prepareContext(ctx context.Context) ([]model.Message, int) {
 	if manual || (threshold > 0 && est >= threshold && !l.autoCompactOff) {
 		if l.compact(ctx, proj, est, manual) {
 			proj = model.ProjectContext(l.messages)
-			est, _ = model.ContextTokens(proj)
+			// Re-read the flag with the size: a summary row is not a reply with
+			// usage behind it, so compacting can legitimately turn a reported
+			// figure back into an estimate. Reporting the old flag against the
+			// new number would claim an authority the number no longer has.
+			est, reported = model.ContextTokens(proj)
 		}
 	}
 	l.lastCtxTokens = est
-	return proj, est
+	return proj, est, reported
 }
 
 // compact runs the one compaction event. It returns true only when a

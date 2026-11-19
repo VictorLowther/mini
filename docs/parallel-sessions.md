@@ -2876,6 +2876,98 @@ each message ends up exactly once, above the turn it was meant to steer.
 including the rebuild that a thinking toggle triggers and oldest-first retirement of
 look-alike messages. `TestGUISteeringLandsInTheHistory` was rewritten rather than
 deleted: it asserted the note, and now asserts the mark and its removal.
+### 8.19 Cards count tokens, the footer keeps the money
+
+**Four numbers wore two labels.** A card's header took `completion_tokens` - one
+turn's output - while the footer took `total_tokens` - one call's prompt *plus* its
+reply - and both said `tok`. In a real step the prompt dwarfs the reply, so a card
+reading `254 tok` under a footer reading `1254 tok` invited exactly the wrong
+inference: that the footer was summing the cards. It was not summing anything; it
+was one call, dropped into a list whose step count and cost were both to-date -
+three figures in two different tenses, unmarked.
+
+**Cards now show the split, and only the split.** `LLM output · in: 1000 out: 254 · 3.2s`.
+The halves are the server's own `prompt_tokens` and `completion_tokens`, read from the
+`model_stats` object every reply already carries, so this is a display change and not
+a new accounting path. A half the server did not report is left out rather than
+zero-filled, because "in: 0" would claim the model read nothing; a row stored before
+the split existed falls back to its `total_tokens` and labels itself `1254 tok` so it
+cannot be mistaken for one half. Input is reported as the model saw it, cached tokens
+included, even though the *priced* input term excludes them - "how much did it read"
+and "what did the read cost" are different questions, and only the second is money.
+
+**Money left the cards entirely, because it rounds to a lie there.** Pricing is per
+million tokens, so one turn's cost is routinely a five- or six-digit decimal, and
+several models in one session make it worse: the cheap one used for summaries really
+does cost fractions of a cent per turn. A card printing `$0.00` beside a turn that
+just read 40k tokens is read as "that was free", which is worse than printing
+nothing. So cost is a run-level figure and lives in the footer alone:
+`$1.00 (in $4e-05/out $0.0005)`. The split is real money, so it comes from where the
+money is computed - `Sushi.cost` now returns `(total, in, out)` and writes
+`cost_in`/`cost_out` into the message's extra, beside the cost the limit is compared
+against. The loop accumulates all three, so the footer's halves add to the footer's
+total by construction, and a resumed or exported transcript shows the same split the
+turn cost when it ran. Recomputing it in the UI would have meant a second copy of the
+cached-token and pricing rules - the number-written-twice this file has been arguing
+against since `ToolSet`.
+
+**`money` widens before it zeroes out.** `$0.00` was the bug, so the formatter takes
+four digits below half a cent and `%g` below that, rather than settling on a fixed
+precision that still rounds a tenth-of-a-microcent turn to nothing. Verbose in the
+extreme case, and the extreme case is the one where a clean number would be a false
+one. A model with no pricing configured has no cost to show and shows none: nothing is
+invented, and no zero is printed as a fact.
+
+**Cumulative, in the same tense as its neighbours, and not called "input".** The
+footer's token pair is the run's total, gathered in `Query` beside `l.Cost` rather
+than re-derived from the transcript - compaction removes turns from the context, not
+their cost from the bill, and a recomputed sum would quietly disagree with what was
+charged after a compaction.
+
+`prompt_tokens`, however, is a **per-request** figure: every call re-sends the whole
+projected context, which is why it grows through a session until a compaction resets
+it. Summing it and labelling the result `in:` produces a footer reading
+`in: 820000` beside `ctx 40k (15%)` - about twenty times the context on a 40-step
+tool loop, and it reads as a broken counter rather than as anything true. The first
+cut of this change did exactly that, and the number was caught by being looked at. So
+the footer prints `sent: 820000 out: 4000`: traffic on the wire, which is the same
+basis `cost_in` is priced on and so agrees with the money beside it, and generated
+tokens, which really are additive. The size of the input stays where it belongs, in
+`ctx`. Cards keep their `in:`/`out:` pair because for a single request that pair *is*
+correct - one call's prompt, one call's completion - and a card's number is never
+summed against another's.
+
+This also fixes the subagent job card, which had inherited the same misleading field:
+`cmd/mini/jobs.go` reported the child's *last call's* `total_tokens` as its progress
+figure, so a subagent looked like it had done one call's worth of work however long it
+had been running. It now reports `sent + out`.
+
+**The estimated context says it is estimated.** `prepareContext` already knew whether
+the figure it published was anchored on server-reported usage or carried by the chars/4
+stopgap, and dropped the flag on the floor. `Snapshot.CtxReported` keeps it, and the
+footer prints `ctx ~9k (28%)` when there is no anchor at all - the honest label for a
+number that decides whether the next turn compacts. It is deliberately about the anchor
+and not about the whole figure: whatever is appended after the newest reported reply is
+always estimated on top of it, so tilting that too would put a tilde on nearly every
+step of a tool loop, where a reply is inevitably followed by the observations it
+produced. A mark that is always on says nothing by the third turn (and §8.16
+made the same argument about a tab always carrying ·).
+
+**Tested.** `TestRunTotalsAreCumulativeAndSplit` runs a loop with two priced calls and
+asserts the published figures are the pair summed over both rather than the last call's
+combined figure - including that 1000 tokens of context re-sent twice is reported as
+2000 *sent* and never as an input size - that the money halves add to the billed cost,
+and that anchored usage suppresses the tilde. `TestRunStatsTotals` further asserts the
+footer labels no token figure `in`, on a 40-step fixture whose summed prompt count is
+twenty times its context. `TestRunStatsTotals` pins the footer's wording, the absence of a
+split when pricing is unknown, and that `money` cannot render a non-zero charge as
+zero. `TestGUIAreaHeadersAndAlignment` asserts a card header contains no `$` at any
+size, and `TestGUISessionsStreamIntoTheirOwnTranscripts` was moved from cost to tokens
+as its per-session discriminator - once cost left the cards, that assertion was
+checking nothing, and the cross-session bug it exists to catch is still caught. Print
+mode's per-step banner still carries its cumulative cost, because in a stream of text
+that *is* the footer.
+
 ## 9. Open questions
 
 Organised by whether implementation can start without the answer, because that

@@ -23,10 +23,25 @@ type streamState struct {
 // metrics names the generation facts of one message that a frontend header
 // may show: generated tokens, wall seconds of the model call, and its cost.
 // Zero means "not recorded", and frontends omit those parts.
+// metrics are the numbers a card prints about its own turn.
+//
+// There is no cost here, on purpose. Pricing is per million tokens, so a single
+// turn's money is routinely a five-or-six-digit decimal that renders as "$0.00" -
+// and a card that says "$0.00" for the turn that just read 40k tokens of context
+// is worse than no number, because it is read as "that was free" rather than as
+// "that rounds down". Several models in one session make it worse still: the
+// cheap one used for summaries really does cost fractions of a cent per turn.
+// Money is therefore a run-level figure and belongs to the footer alone
+// (runStatsText), where the total has grown past the rounding.
 type metrics struct {
+	// In and Out are what the server reported for this one call: prompt tokens
+	// read, completion tokens written. Tokens is the total, kept for rows that
+	// report a sum and no halves - which is what a transcript written before the
+	// split existed holds - so an old session still shows a number.
+	In      int
+	Out     int
 	Tokens  int
 	Elapsed float64
-	Cost    float64
 }
 
 // block is one entry in the transcript. kind is a message role, or one of
@@ -137,10 +152,19 @@ func messageBlock(m model.Message, header, task string, clearStream func(), jobs
 	case "assistant":
 		b.title = header
 		if extra, ok := m["extra"].(map[string]any); ok {
-			b.stats.Cost, _ = extra["cost"].(float64)
 			b.stats.Elapsed, _ = extra["elapsed_seconds"].(float64)
+			// The header's in/out pair is the server's usage for this one
+			// request. "in" is the whole projected context that call re-sent -
+			// the conversation so far, not what arrived new this turn - which is
+			// why the footer counts what was sent rather than summing this field.
+			// It is reported as the model saw it, cached tokens included, even
+			// though the priced input term excludes them: how much did it read and
+			// what did the read cost are different questions, and only the second
+			// is priced.
 			if u, ok := extra["model_stats"].(map[string]any); ok {
-				b.stats.Tokens = asIntDefault(u["completion_tokens"])
+				b.stats.In = asIntDefault(u["prompt_tokens"])
+				b.stats.Out = asIntDefault(u["completion_tokens"])
+				b.stats.Tokens = asIntDefault(u["total_tokens"])
 			}
 		}
 	case "tool", "user":
@@ -207,11 +231,36 @@ func retryNotice(attempt, max int, err error, wait time.Duration) string {
 	return fmt.Sprintf("model call failed (attempt %d/%d), retrying in %s: %v", attempt, max, wait.Round(time.Second), err)
 }
 
+// runStatsText is the footer, and the only place money is shown: the run's
+// totals, in the same tense as the step count beside them.
 func runStatsText(snap agent.Snapshot, mode string, thinking bool, contextWindow int) string {
-	parts := []string{fmt.Sprintf("step %d", snap.Calls), fmt.Sprintf("$%.2f", snap.Cost), mode,
-		map[bool]string{true: "thinking: on", false: "thinking: off"}[thinking]}
-	if snap.ModelTokens > 0 {
-		parts = append(parts, fmt.Sprintf("%d tok", snap.ModelTokens))
+	parts := []string{fmt.Sprintf("step %d", snap.Calls)}
+	// Cost leads rather than trails: it is the figure the limits are set
+	// against, and the one a reader scans the footer for.
+	if c := costText(snap.Cost, snap.CostIn, snap.CostOut); c != "" {
+		parts = append(parts, c)
+	}
+	parts = append(parts, mode,
+		map[bool]string{true: "thinking: on", false: "thinking: off"}[thinking])
+	// The run's two token totals. Neither is called "in", and that is the whole
+	// point of the wording: prompt_tokens is reported per request, and every
+	// request re-sends the entire projected context, so summing it across a tool
+	// loop yields about twenty times the very "ctx" figure a few fields later and
+	// reads as a broken counter rather than as traffic. "sent:" says what it
+	// counts - the same basis the priced input half is computed on, so the two
+	// agree - while output tokens really are additive and keep their own number.
+	// This replaced a single "1254 tok" read off the last reply's total_tokens,
+	// which looked like the sum of the cards above it and was in fact one call's
+	// prompt plus completion.
+	var tok []string
+	if snap.TokensSent > 0 {
+		tok = append(tok, fmt.Sprintf("sent: %d", snap.TokensSent))
+	}
+	if snap.TokensOut > 0 {
+		tok = append(tok, fmt.Sprintf("out: %d", snap.TokensOut))
+	}
+	if len(tok) > 0 {
+		parts = append(parts, strings.Join(tok, " "))
 	}
 	if snap.ModelTokPerSec > 0 {
 		parts = append(parts, fmt.Sprintf("%.1f tok/s", snap.ModelTokPerSec))
@@ -219,15 +268,83 @@ func runStatsText(snap agent.Snapshot, mode string, thinking bool, contextWindow
 	// The compaction trigger's number, shown before the model's own stats:
 	// this is the one that decides whether the next turn re-reads a warm
 	// prefix or walks toward a compaction.
+	// The compaction trigger's number, shown before the model's own stats:
+	// this is the one that decides whether the next turn re-reads a warm
+	// prefix or walks toward a compaction. The tilde says no server-reported
+	// usage anchors this figure at all - it is chars/4 from the first token,
+	// which is the state a reader weighing a trigger most needs to know about.
+	// A tildless number is anchored, though whatever was appended since the
+	// anchoring reply is still estimated on top of it (see Snapshot.CtxReported).
 	if contextWindow > 0 && snap.CtxTokens > 0 {
+		approx := map[bool]string{true: "", false: "~"}[snap.CtxReported]
 		pct := 100 * snap.CtxTokens / contextWindow
-		part := fmt.Sprintf("ctx %dk (%d%%)", snap.CtxTokens/1000, pct)
+		part := fmt.Sprintf("ctx %s%dk (%d%%)", approx, snap.CtxTokens/1000, pct)
 		if pct >= 100 {
-			part = fmt.Sprintf("ctx %dk OVER", snap.CtxTokens/1000)
+			part = fmt.Sprintf("ctx %s%dk OVER", approx, snap.CtxTokens/1000)
 		}
 		parts = append(parts, part)
 	}
 	return strings.Join(parts, "  ·  ")
+}
+
+// tokenText is the one wording of a token split, shared by a card's header and
+// the footer so the same two numbers read the same way in both. A half the server
+// did not report is left out rather than shown as zero - "in: 0" would claim the
+// model read nothing. With no halves at all, which is what a transcript stored
+// before the split carries, a reported total is better than nothing, and names
+// itself tok so it cannot be mistaken for one.
+func tokenText(in, out, total int) string {
+	switch {
+	case in > 0 && out > 0:
+		return fmt.Sprintf("in: %d out: %d", in, out)
+	case in > 0:
+		return fmt.Sprintf("in: %d", in)
+	case out > 0:
+		return fmt.Sprintf("out: %d", out)
+	case total > 0:
+		return fmt.Sprintf("%d tok", total)
+	}
+	return ""
+}
+
+// costText renders the footer's money: the run total, with the priced halves
+// after it where they are known. A half is omitted when it is zero, which is how
+// a model with no pricing shows a cost but no split rather than claiming the turn
+// was free at one end.
+func costText(total, in, out float64) string {
+	if total <= 0 && in <= 0 && out <= 0 {
+		return ""
+	}
+	var halves []string
+	if in > 0 {
+		halves = append(halves, "in "+money(in))
+	}
+	if out > 0 {
+		halves = append(halves, "out "+money(out))
+	}
+	if len(halves) == 0 {
+		return money(total)
+	}
+	return money(total) + " (" + strings.Join(halves, "/") + ")"
+}
+
+// money is a cost with enough digits to stay honest. Pricing is per million
+// tokens, so a cheap turn - or any turn on the small model used to summarize - can
+// cost two hundredths of a cent, and printing that as "$0.00" tells a reader the
+// turn was free when it was only small. The digits widen before a non-zero value
+// can ever print as zero.
+func money(v float64) string {
+	if v >= 0.005 {
+		return fmt.Sprintf("$%.2f", v)
+	}
+	// Widen until the digits say something. A fixed extra precision would still
+	// round a tenth-of-a-microcent turn to zero, which is the exact lie this
+	// function exists to avoid, so the last resort is %g - verbose, and never a
+	// zero that was not there.
+	if s := fmt.Sprintf("$%.4f", v); s != "$0.0000" {
+		return s
+	}
+	return fmt.Sprintf("$%g", v)
 }
 
 // sessionHeaderLine is the transcript's first line, worded identically by

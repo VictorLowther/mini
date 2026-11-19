@@ -114,10 +114,10 @@ func TestGUISessionsStreamIntoTheirOwnTranscripts(t *testing.T) {
 
 	// The turn landing is where the mixing would become permanent: each message
 	// supersedes its own session's live area and commits under its own header.
-	a.Message(model.Message{"role": "assistant", "content": "alpha answer",
-		"extra": map[string]any{"cost": 1.0}})
-	b.Message(model.Message{"role": "assistant", "content": "beta answer",
-		"extra": map[string]any{"cost": 2.0}})
+	a.Message(withUsage(model.Message{"role": "assistant", "content": "alpha answer",
+		"extra": map[string]any{"cost": 1.0}}, 1000, 34))
+	b.Message(withUsage(model.Message{"role": "assistant", "content": "beta answer",
+		"extra": map[string]any{"cost": 2.0}}, 2000, 68))
 	drainPosts()
 
 	ta, tb := transcriptText(a.v.root()), transcriptText(b.v.root())
@@ -127,10 +127,15 @@ func TestGUISessionsStreamIntoTheirOwnTranscripts(t *testing.T) {
 	if !strings.Contains(tb, "beta answer") || strings.Contains(tb, "alpha") {
 		t.Errorf("beta's transcript =\n%s\nwant its own answer and nothing of alpha's", tb)
 	}
-	// Two turns in flight report two different costs: the header and the footer
-	// read the loop they belong to, not the process.
-	if strings.Contains(ta, "2.00") || !strings.Contains(tb, "2.00") {
-		t.Errorf("the cost rollups crossed: alpha=%q beta=%q", ta, tb)
+	// Two turns in flight report two different numbers: the header reads the loop
+	// it belongs to, not the process. Asserted on the token split because cost
+	// left the cards - a card prices nothing, so a crossed cost here is no longer
+	// a thing this can catch; a crossed token count is the same class of bug.
+	if !strings.Contains(ta, "in: 1000 out: 34") || strings.Contains(ta, "in: 2000") {
+		t.Errorf("alpha's header carries someone else's tokens: %q", ta)
+	}
+	if !strings.Contains(tb, "in: 2000 out: 68") || strings.Contains(tb, "in: 1000") {
+		t.Errorf("beta's header carries someone else's tokens: %q", tb)
 	}
 }
 
