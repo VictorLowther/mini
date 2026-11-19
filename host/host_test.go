@@ -490,6 +490,40 @@ func (h *countingHooks) OnMessage(model.Message) {
 }
 func (h *countingHooks) OnInterrupt(context.Context) error { return nil }
 
+// notifyingHooks is an attending front end that wants to show a message before the
+// child's loop takes it - the reason childHooks has to forward the seam.
+type notifyingHooks struct {
+	countingHooks
+	seen []model.Message
+}
+
+func (h *notifyingHooks) OnMessageQueued(m model.Message) { h.seen = append(h.seen, m) }
+
+// TestChildHooksForwardTheQueueNotice keeps a spawned child's own tab able to show
+// a parent's job_send as a waiting card. The wrapper answers every hook by name, so
+// an unforwarded one degrades to silence rather than an error - which is how a
+// feature that works for the session you are typing into can do nothing at all for
+// the one the message is actually addressed to.
+func TestChildHooksForwardTheQueueNotice(t *testing.T) {
+	inner := &notifyingHooks{}
+	var n agent.QueueNotifier = childHooks{inner: inner}
+	n.OnMessageQueued(model.Message{"role": "user", "content": "turn left"})
+	if len(inner.seen) != 1 {
+		t.Fatalf("the attending front end was notified %d times, want once", len(inner.seen))
+	}
+	if got, _ := inner.seen[0]["content"].(string); got != "turn left" {
+		t.Errorf("notice carried %q", got)
+	}
+
+	// Conditional, like OnCallOpened above it: a front end that says nothing about
+	// queued messages must not be reached through an interface it never claimed.
+	childHooks{inner: &countingHooks{}}.OnMessageQueued(model.Message{"role": "user"})
+
+	// An unattended child answers the notice with nothing, on purpose.
+	var b agent.QueueNotifier = &bubblingHooks{parent: &countingHooks{}}
+	b.OnMessageQueued(model.Message{"role": "user", "content": "turn left"})
+}
+
 // TestNewEnvironmentReadsTheConfigSection moved here with the function it
 // covers: building the interpreter is host's job now, so the rule about which
 // config keys it honors belongs beside it rather than in the CLI that no longer

@@ -79,6 +79,19 @@ type block struct {
 	// job is the id this card is tracking for a call that handed off, and ""
 	// for every other block. The view refreshes cards that carry one.
 	job string
+	// queued says this card is a message the loop has been given but has not
+	// taken yet - steering typed mid-turn, or a parent's message to a running
+	// child. It is what puts the card in the transcript's waiting region, below
+	// the work in flight, and it is stripped when the message reaches the history
+	// and the card takes its place in the ordinary stream.
+	queued bool
+	// interrupted marks a card whose turn was cut off before it committed: what
+	// it holds is the text that had streamed when the human pressed esc, and
+	// there is no assistant row behind it to replace that text with a finished
+	// answer. It is the card's own saying-so, so the header carries a mark - a
+	// turn that stops mid-sentence otherwise reads as an answer that chose to be
+	// short, and the human has to guess which of the two they are looking at.
+	interrupted bool
 }
 
 // messageBlock is the message→block mapping every frontend shares (GUI live,
@@ -103,6 +116,23 @@ func messageBlock(m model.Message, header, task string, clearStream func(), jobs
 	if r, ok := m["reasoning_content"].(string); ok {
 		b.reasoning = r
 	}
+	// The streamed buffers belong to one model call, and *any* row reaching the
+	// transcript means that call is over: the loop appends between calls, never
+	// during one. Retiring them only on the assistant row was the bug - a turn
+	// that ends without one (esc pressed mid-thinking, a refused batch, a
+	// cancelled generation, an API error) left its partial text in the buffer,
+	// and the next call's chunks appended to it, so the following card streamed
+	// "previous turnthis turn" and the thinking marker counted both.
+	//
+	// The callback's own ordering matters and is not visible from here: it posts
+	// the retirement rather than performing it, so it lands behind the chunks of
+	// the ending turn that are already queued and ahead of the next call's
+	// (ui/fyneui.go blockFor). And the view no longer reads these buffers when it
+	// retires a card - it keeps the text in the live area (liveStream.src) - which
+	// is what makes retiring here safe: reading the buffers from the toolkit
+	// goroutine was the second half of this bug, and it is what turned an
+	// interrupted turn's card blank.
+	clearStream()
 	switch role {
 	case "assistant":
 		b.title = header
@@ -113,7 +143,6 @@ func messageBlock(m model.Message, header, task string, clearStream func(), jobs
 				b.stats.Tokens = asIntDefault(u["completion_tokens"])
 			}
 		}
-		clearStream()
 	case "tool", "user":
 		if extra, ok := m["extra"].(map[string]any); ok {
 			b.subtype, _ = extra["interrupt_type"].(string)

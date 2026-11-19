@@ -534,6 +534,112 @@ func TestGUINextTurnAtTheReadyLineIsTheHuman(t *testing.T) {
 	}
 }
 
+// badCall is a turn the harness cannot let repeat forever: an assistant message
+// whose tool call is malformed, so the parser refuses it and the loop counts it.
+func badCall() model.Message {
+	return model.Message{
+		"role":    "assistant",
+		"content": "",
+		"extra":   map[string]any{"format_error": true, "billed": true, "cost": 1.0},
+	}
+}
+
+// areaLabelFor names the side of the transcript the first area carrying text was
+// put on: "user" for the human's own words, "harness" for the harness talking
+// about an exchange.
+func areaLabelFor(p *guiPane, text string) string {
+	var label string
+	p.do(func() {
+		var walk func(o fyne.CanvasObject) bool
+		walk = func(o fyne.CanvasObject) bool {
+			if a, ok := o.(*area); ok {
+				// transcriptText renders an area the same way p.transcript does,
+				// header and body: a.stack alone misses the line the label is
+				// attached to.
+				if strings.Contains(transcriptText(o), text) {
+					label = a.label
+					return true
+				}
+			}
+			if c, ok := o.(*fyne.Container); ok {
+				for _, ch := range c.Objects {
+					if walk(ch) {
+						return true
+					}
+				}
+			}
+			return false
+		}
+		// The committed rows, which is where a message card lands - the same
+		// starting point transcript() reads.
+		for _, o := range p.v.body.Objects {
+			if walk(o) {
+				return
+			}
+		}
+	})
+	return label
+}
+
+// TestGUIRepeatedFailuresHandToTheUser is the GUI half of the breaker rule. A run
+// whose tool calls kept failing wrote its own exit row, and a finished last
+// session takes the window down with it (guiView.showRunDone) - so the program
+// quit on a human who had been asked nothing at all. The breaker now stops the
+// agent and hands it over instead: the transcript says why, the prompt asks for
+// guidance, and what the human types is what the model reads next.
+func TestGUIRepeatedFailuresHandToTheUser(t *testing.T) {
+	c := newConfig("yolo")
+	c.ConfirmExit = true
+	c.MaxConsecutiveFormatErrors = 2
+	l := &agent.Loop{Cfg: c, Model: outputs(t, badCall(), badCall(), submit("steered")),
+		Env: &env.Local{Timeout: 10 * time.Second}}
+	p := newGUIForTest(t, c, l)
+	done := make(chan struct{})
+	go func() { _, _ = l.Run(context.Background(), "keep failing"); close(done) }()
+
+	waitFor(t, "the guidance prompt", func() bool {
+		return p.HasQuestion() && p.PendingQuestion().Kind == AskNewTask
+	})
+	select {
+	case <-done:
+		t.Fatalf("the run ended instead of handing over\nmessages:\n%s", contentsOf(l.Messages()))
+	default:
+	}
+	if p.sh.quitting {
+		t.Fatal("repeated tool call failures started to quit the program")
+	}
+	if title := p.PendingQuestion().Title; !strings.Contains(title, "repeated tool call failures") {
+		t.Errorf("prompt = %q, want it to say the agent is stuck, not ready", title)
+	}
+	if got := p.transcript(); !strings.Contains(got, "came back malformed") {
+		t.Errorf("the transcript never said why the agent stopped:\n%s", got)
+	}
+	// The note reports on the exchange, so it must not read as something the
+	// human typed - that is how a harness apology becomes the user's problem.
+	if got := areaLabelFor(p, "came back malformed"); got != "harness" {
+		t.Errorf("the failure note was shown as %q, want the harness's own line", got)
+	}
+
+	p.typeText("call bash with a command argument")
+	p.enter()
+	// The run continues: the next thing the model sees is the human's guidance,
+	// and the prompt that follows is the ordinary ready one, which is the proof
+	// the breaker re-armed rather than ending on the next slip.
+	waitFor(t, "the ready prompt after the guidance", func() bool {
+		return p.HasQuestion() && strings.Contains(p.PendingQuestion().Title, "Agent is ready")
+	})
+	if !containsContent(l.Messages(), "call bash with a command argument") {
+		t.Errorf("the guidance never reached the history:\n%s", contentsOf(l.Messages()))
+	}
+	p.typeText("/quit")
+	p.enter()
+	select {
+	case <-done:
+	case <-time.After(15 * time.Second):
+		t.Fatalf("/quit at the ready line did not end the run\ntranscript:\n%s", p.transcript())
+	}
+}
+
 func TestGUIEscCancelsTheTurn(t *testing.T) {
 	c := newConfig("yolo")
 	c.ConfirmExit = false
@@ -815,6 +921,12 @@ func TestGUISteeringLandsInTheHistory(t *testing.T) {
 	waitFor(t, "the run to start", func() bool { return l.Running() })
 	p.typeText("check the README first")
 	p.enter()
+	// Queued, not yet delivered: the message waits below the work in flight and
+	// its card says so, which is what the transcript used to spell out in a note
+	// beside a card cut into the middle of the running turn.
+	waitFor(t, "the waiting card", func() bool {
+		return strings.Contains(p.transcript(), "pending user")
+	})
 	<-done
 	if !containsContent(l.Messages(), "check the README first") {
 		t.Errorf("steering never reached the history:\n%s", contentsOf(l.Messages()))
@@ -832,14 +944,172 @@ func TestGUISteeringLandsInTheHistory(t *testing.T) {
 	if idxNext == 0 || idxNext < idxUser {
 		t.Errorf("steering must be delivered before the next model call:\n%s", contentsOf(l.Messages()))
 	}
-	if !strings.Contains(p.transcript(), "(queued for the model's next turn)") {
-		t.Errorf("steering echo missing:\n%s", p.transcript())
+	if got := p.transcript(); strings.Contains(got, "pending user") {
+		t.Errorf("the card was still marked pending after delivery:\n%s", got)
+	}
+	if got := p.transcript(); !strings.Contains(got, "check the README first") {
+		t.Errorf("the delivered message never entered the stream:\n%s", got)
 	}
 	if got := strings.Count(p.transcript(), "check the README first"); got != 1 {
 		t.Errorf("steering shows %d times, want the typed bubble only (commit must not duplicate it):\n%s", got, p.transcript())
 	}
 	if a := p.firstArea("user"); a == nil {
 		t.Error("steering bubble is not a right-justified user area")
+	}
+}
+
+// TestGUIWaitingRegionHoldsAndReleasesItsCards is the region's own contract, with
+// no loop in the way: a queued card is marked, a delivered one is not, and two
+// queued messages retire oldest-first - because the loop drains its queue in order,
+// so pairing a delivery with the newest look-alike would leave the cards out of step
+// with the messages.
+func TestGUIWaitingRegionHoldsAndReleasesItsCards(t *testing.T) {
+	c := newConfig("yolo")
+	l := &agent.Loop{Cfg: c, Env: &env.Local{Timeout: 10 * time.Second}, Model: &model.Deterministic{}}
+	p := newGUIForTest(t, c, l)
+	p.setTask("T")
+	p.do(func() { p.prepareTranscript() })
+
+	queued := model.Message{"role": "user", "content": "steer",
+		"extra": map[string]any{"interrupt_type": "UserSteering"}}
+	first, _, _ := messageBlock(queued, "hdr", "T", func() {}, nil)
+	second := first
+	second.text = "steer again"
+
+	p.do(func() {
+		p.v.appendPending(first)
+		p.v.appendPending(second)
+	})
+	if p.v.pendingCount() != 2 {
+		t.Fatalf("waiting = %d, want 2", p.v.pendingCount())
+	}
+	if len(p.v.committed) == 0 {
+		t.Fatal("setup: nothing for the region to sit below")
+	}
+	scroll := p.transcript()
+	if !strings.Contains(scroll, "pending user") {
+		t.Errorf("no waiting card was marked:\n%s", scroll)
+	}
+	if !strings.Contains(scroll, "steer") {
+		t.Errorf("the waiting cards show no text:\n%s", scroll)
+	}
+
+	// The thinking toggle rebuilds everything, and the waiting region is part of
+	// everything: a card that kept the old visibility would be the one place /t
+	// quietly fails.
+	p.do(func() { p.v.rebuildAll() })
+	if p.v.pendingCount() != 2 || !strings.Contains(p.transcript(), "pending user") {
+		t.Errorf("a rebuild lost the waiting region:\n%s", p.transcript())
+	}
+
+	take := func(b block) bool {
+		var got bool
+		p.do(func() { got = p.v.takePending(b) })
+		return got
+	}
+	// Delivery, oldest first. The delivered form carries no mark, and that is
+	// what lets it match its waiting card while rendering as an ordinary one.
+	delivered := first
+	delivered.queued = false
+	if !take(delivered) {
+		t.Fatal("the delivered message matched no waiting card")
+	}
+	if p.v.pendingCount() != 1 {
+		t.Errorf("waiting = %d after one delivery, want 1", p.v.pendingCount())
+	}
+	second.queued = false
+	if !take(second) {
+		t.Error("the second delivery did not clear its card")
+	}
+	if p.v.pendingCount() != 0 {
+		t.Errorf("waiting = %d after both deliveries, want 0", p.v.pendingCount())
+	}
+	if strings.Contains(p.transcript(), "pending user") {
+		t.Errorf("the region left a marked card behind:\n%s", p.transcript())
+	}
+	// A delivery with nothing waiting is not an error: a resumed session, or a
+	// message queued before the view had a card for it.
+	if take(delivered) {
+		t.Error("takePending matched an empty region")
+	}
+}
+
+// TestGUIQueuedMessagesWaitBelowTheWorkInFlight is the transcript's three
+// regions, in order: completed cards, then the work actually in flight, then what
+// is waiting on it.
+//
+// Queued messages used to be cut into the middle of the running turn - appended to
+// the committed stream, above the live area, with a sentence beside them saying
+// they had not been delivered. That made the transcript lie about the conversation:
+// a message the model has not seen sat between two turns it has, and the only way
+// to tell was to read the note. Now the position says it, the label says it, and
+// nothing needs explaining. A parent's message to a running child (the harness's
+// own queued row) waits in the same place, because to the transcript the two are
+// the same thing: text the model has not been shown yet.
+func TestGUIQueuedMessagesWaitBelowTheWorkInFlight(t *testing.T) {
+	c := newConfig("yolo")
+	c.ConfirmExit = false
+	l := &agent.Loop{Cfg: c, Env: &env.Local{Timeout: 10 * time.Second},
+		Model: outputs(t, "sleep 1", submit("done"))}
+	p := newGUIForTest(t, c, l)
+	p.setTask("T")
+	p.do(func() { p.prepareTranscript() })
+	done := make(chan struct{})
+	go func() { _, _ = l.Run(context.Background(), "T"); close(done) }()
+
+	waitFor(t, "the command to be running", func() bool {
+		return strings.Contains(p.transcript(), "$ sleep 1")
+	})
+	// An active streaming turn on top of the running card, so the live row is
+	// real and not merely absent.
+	l.Handler.Reasoning("thinking-live")
+	l.Handler.Content("prose-live")
+
+	p.typeText("steer one")
+	p.enter()
+	l.QueueMessage(model.Message{"role": "user", "content": "parent says turn left",
+		"extra": map[string]any{"interrupt_type": "ParentMessage"}})
+
+	waitFor(t, "both waiting cards", func() bool {
+		return strings.Contains(p.transcript(), "pending harness")
+	})
+	scroll := p.transcript()
+	iLive, iWait := strings.Index(scroll, "prose-live"), strings.Index(scroll, "pending user")
+	if iWait < 0 || iLive < 0 || iWait < iLive {
+		t.Errorf("the waiting cards do not sit below the work in flight:\n%s", scroll)
+	}
+	if strings.Contains(scroll, "queued for the model") {
+		t.Errorf("the delivery note is still being printed:\n%s", scroll)
+	}
+	p.do(func() {
+		if len(p.v.pending) != 2 || len(p.v.committed) == 0 {
+			t.Errorf("waiting = %d, committed = %d, want two waiting below the history",
+				len(p.v.pending), len(p.v.committed))
+		}
+	})
+
+	// Delivery: the command ends, the next Query drains the queue, and each card
+	// loses the mark and joins the stream where its message sits - once, not
+	// twice, and never still pending.
+	waitFor(t, "the run to finish", func() bool { return isClosed(done) })
+	end := p.transcript()
+	if strings.Contains(end, "pending") {
+		t.Errorf("a card stayed marked pending after delivery:\n%s", end)
+	}
+	p.do(func() {
+		if len(p.v.pending) != 0 {
+			t.Errorf("%d cards stayed in the waiting region", len(p.v.pending))
+		}
+	})
+	for _, want := range []string{"steer one", "parent says turn left"} {
+		if got := strings.Count(end, want); got != 1 {
+			t.Errorf("%q shows %d times, want exactly one card:\n%s", want, got, end)
+		}
+	}
+	// Position: both messages were meant to steer the turn that follows them, so
+	// they enter the stream above it - not where the waiting card happened to be.
+	if iSteer, iNext := strings.Index(end, "steer one"), strings.Index(end, "LLM output · $1.00\ndone"); iSteer < 0 || iNext < 0 || iSteer > iNext {
+		t.Errorf("the delivered messages did not enter the stream before the turn they steer:\n%s", end)
 	}
 }
 
@@ -1450,6 +1720,172 @@ func TestGUILiveCardsAreCreatedAndGrownPerTurn(t *testing.T) {
 	}
 }
 
+// liveText is what the streaming row is holding right now, read from the live
+// area itself - the same source a retired card is written from.
+func liveText(p *guiPane) (reasoning, content string) {
+	p.do(func() {
+		if p.v.live == nil {
+			return
+		}
+		if p.v.live.thinking != nil {
+			reasoning = p.v.live.thinking.src
+		}
+		if p.v.live.content != nil {
+			content = p.v.live.content.src
+		}
+	})
+	return
+}
+
+// TestGUIInterruptedTurnStartsTheNextOneFresh is the esc-mid-thinking bug, and it
+// has two halves that were the same root cause.
+//
+// The streamed buffers belong to one model call, but they were retired only when
+// an *assistant* row committed. A turn cut off mid-generation never produces one,
+// so the next call's chunks appended to the previous turn's text and the following
+// card streamed "previous turnthis turn" - thinking and output visibly accumulating
+// into the card already on screen instead of starting a new one.
+//
+// The other half was the blank card: committing the interrupting row finalized the
+// live area by reading those buffers from the toolkit goroutine, while the next
+// assistant row cleared them on the agent one. Whichever got there first decided
+// whether the interrupted turn kept its text, so the turn the human had just
+// watched think out loud could be replaced by an empty card.
+func TestGUIInterruptedTurnStartsTheNextOneFresh(t *testing.T) {
+	c := newConfig("yolo")
+	l := &agent.Loop{Cfg: c, Env: &env.Local{Timeout: 10 * time.Second}, Model: &model.Deterministic{}}
+	p := newGUIForTest(t, c, l)
+	p.setTask("T")
+	p.do(func() { p.prepareTranscript() })
+
+	l.Handler.Reasoning("thinking-one")
+	l.Handler.Content("content-one")
+
+	// What arrives instead of the assistant row is the human's interruption.
+	p.Message(model.Message{"role": "user", "content": "steer here",
+		"extra": map[string]any{"interrupt_type": model.KindUserInterruption, userTypedKey: true}})
+
+	after := p.transcript()
+	if !strings.Contains(after, "content-one") {
+		t.Errorf("the interrupted turn's streamed text vanished:\n%s", after)
+	}
+	if got := areaLabelFor(p, "steer here"); got != "user" {
+		t.Errorf("the interrupting prompt was shown as %q, want the human's own card", got)
+	}
+	// A turn that stopped mid-sentence says so: kept as its own card it otherwise
+	// reads as an answer that chose to be short, and which of the two it was is
+	// exactly what the human needs to know before typing again. Both halves of
+	// the turn carry it, because being cut off is one event.
+	for _, want := range []string{"thinking · interrupted", "LLM output · interrupted"} {
+		if !strings.Contains(after, want) {
+			t.Errorf("the retired card is not marked (%q missing):\n%s", want, after)
+		}
+	}
+
+	l.Handler.Reasoning("thinking-two")
+	l.Handler.Content("content-two")
+
+	if r, ct := liveText(p); r != "thinking-two" || ct != "content-two" {
+		t.Errorf("the new turn is streaming %q/%q, want only its own text", r, ct)
+	}
+	if got := p.transcript(); strings.Contains(got, "content-onecontent-two") {
+		t.Errorf("one card carries both turns:\n%s", got)
+	}
+	// The retired turn and the live one: two output cards, neither merged.
+	if got := strings.Count(p.transcript(), "LLM output"); got != 2 {
+		t.Errorf("output areas = %d, want the interrupted card plus the new live one:\n%s",
+			got, p.transcript())
+	}
+
+	p.Message(model.Message{"role": "assistant", "content": "second answer",
+		"extra": map[string]any{"actions": []model.Action{{Command: "echo done", ToolCallID: "z"}}, "cost": 1.0}})
+	end := p.transcript()
+	if !strings.Contains(end, "second answer") || strings.Count(end, "LLM output") != 2 {
+		t.Errorf("the commit did not take the live card's place:\n%s", end)
+	}
+	// The mark belongs to the turn that was cut off, and to nothing else: a turn
+	// that committed normally must not arrive wearing it.
+	if strings.Contains(end[strings.Index(end, "second answer"):], "interrupted") {
+		t.Errorf("the committed turn was marked interrupted:\n%s", end)
+	}
+}
+
+// streamModel streams through the Handler the way Sushi does, and can hold the
+// call open until the turn is cancelled - which is how a test presses esc while
+// thinking is genuinely on screen.
+type streamModel struct {
+	*model.Deterministic
+	hold  bool
+	calls int
+}
+
+func (m *streamModel) Query(ctx context.Context, msgs []model.Message, h *model.Handler) (model.Message, error) {
+	m.calls++
+	tag := string(rune('0' + m.calls))
+	if h != nil && h.Reasoning != nil {
+		h.Reasoning("thinking-" + tag)
+		h.Content("content-" + tag)
+	}
+	if m.hold && m.calls == 1 {
+		<-ctx.Done()
+		return model.Message{}, ctx.Err()
+	}
+	return m.Deterministic.Query(ctx, msgs, h)
+}
+
+// TestGUIEscDuringThinkingHandoversIsItsOwnTurn drives the same defect through
+// the real path: esc pressed while the model is streaming, the interruption
+// prompt answered, and the run carried on. Everything the human watched has to
+// stay where it was - the aborted turn as its own card, their prompt as a user
+// card - and the next turn has to arrive in cards of its own.
+func TestGUIEscDuringThinkingHandoversIsItsOwnTurn(t *testing.T) {
+	c := newConfig("yolo")
+	c.ConfirmExit = false
+	base := &model.Deterministic{CostPerCall: 1,
+		ObsTemplate: "{{ .output.returncode }}|{{ .output.output }}",
+		Outputs: []model.Message{
+			{"role": "assistant", "content": "second turn",
+				"extra": map[string]any{"actions": []model.Action{{Command: "echo hi", ToolCallID: "a1"}}, "cost": 1.0}},
+			submit("done"),
+		}}
+	l := &agent.Loop{Cfg: c, Model: &streamModel{Deterministic: base, hold: true},
+		Env: &env.Local{Timeout: 10 * time.Second}}
+	p := newGUIForTest(t, c, l)
+	p.setTask("T")
+	p.do(func() { p.prepareTranscript() })
+
+	done := make(chan struct{})
+	go func() { _, _ = l.Run(context.Background(), "T"); close(done) }()
+
+	waitFor(t, "turn 1 streaming on screen", func() bool {
+		return strings.Contains(p.transcript(), "content-1")
+	})
+	p.esc()
+	waitFor(t, "the interruption prompt", func() bool {
+		return p.HasQuestion() && p.PendingQuestion().Kind == AskInterrup
+	})
+	p.typeText("steer here")
+	p.enter()
+	waitFor(t, "the run to finish", func() bool { return isClosed(done) })
+
+	end := p.transcript()
+	if got := areaLabelFor(p, "steer here"); got != "user" {
+		t.Errorf("the prompt after esc was shown as %q, want the human's own card:\n%s", got, end)
+	}
+	if !strings.Contains(end, "content-1") {
+		t.Errorf("the interrupted turn lost what it had streamed:\n%s", end)
+	}
+	if strings.Contains(end, "content-1content-2") {
+		t.Errorf("turn 2 streamed into turn 1's card:\n%s", end)
+	}
+	// The thinking marker counts the turn it belongs to, not the session: it
+	// reads "[thinking hidden: N chars]", and 20 was the tell that two turns had
+	// been merged into one card.
+	if strings.Contains(end, "thinking hidden: 20 chars") {
+		t.Errorf("one thinking card counted both turns:\n%s", end)
+	}
+}
+
 // TestGUITaskIsARightJustifiedUserEntry: the un-built instance row never
 // shows; the task typed into the input box reads as the first user bubble.
 func TestGUITaskIsARightJustifiedUserEntry(t *testing.T) {
@@ -1492,10 +1928,23 @@ func TestGUIEmptyTurnHasNoBubble(t *testing.T) {
 // in the body's own font; text the human typed trails on the right,
 // harness-authored feedback and everything else stays left.
 func TestGUIAreaHeadersAndAlignment(t *testing.T) {
-	if got := cardHeaderText("LLM output", metrics{Tokens: 254, Elapsed: 1.5, Cost: 0.03}); got != "LLM output · 254 tok · 1.5s · $0.03" {
+	if got := cardHeaderText("", "LLM output", "", metrics{Tokens: 254, Elapsed: 1.5, Cost: 0.03}); got != "LLM output · 254 tok · 1.5s · $0.03" {
 		t.Errorf("header = %q", got)
 	}
-	if got := cardHeaderText("user", metrics{}); got != "user" {
+	// A card's mark is its own word, slotted between the kind and the metrics:
+	// the label stays the message kind, because the bubble's outline and its
+	// colour are keyed to it, and a mark that changed the kind would move the
+	// card into a different vocabulary to save one word.
+	if got := cardHeaderText("", "LLM output", interruptedMark, metrics{Cost: 0.02}); got != "LLM output · interrupted · $0.02" {
+		t.Errorf("marked header = %q", got)
+	}
+	// A waiting card's word runs into the kind, because it is a word about the
+	// kind: the header has to read "pending user", not "user · pending", which
+	// would scan as a user turn that had a state appended to it.
+	if got := cardHeaderText(pendingPrefix, "user", "", metrics{}); got != "pending user" {
+		t.Errorf("pending header = %q", got)
+	}
+	if got := cardHeaderText("", "user", "", metrics{}); got != "user" {
 		t.Errorf("zero-metric header = %q, want just the kind", got)
 	}
 

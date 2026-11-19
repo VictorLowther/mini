@@ -95,22 +95,33 @@ func parseToolCallActions(toolCalls []map[string]any, errTemplate string, allowe
 
 		var errMsgs []string
 		var args map[string]any
+		// Whether the call carried a name at all, kept because the messages
+		// below need to be honest about which tool they are complaining about.
+		named := name != ""
 		if err := json.Unmarshal([]byte(orNull(rawArgs)), &args); err != nil {
 			errMsgs = append(errMsgs, fmt.Sprintf("Error parsing tool call arguments: %s.", err))
 			args = map[string]any{}
 		}
-		if name == "" {
+		if !named {
 			name = ToolBash
 		}
 		// Membership in the advertised set rather than a hardcoded list. The
 		// per-tool argument checks below stay keyed on name, because those are
 		// about what a given tool needs, not about what this session was offered.
 		if !allowed.accepts(name) {
-			errMsgs = append(errMsgs, fmt.Sprintf("Unknown tool '%s'.", name))
+			errMsgs = append(errMsgs, unknownToolHint(allowed, name))
 		}
 		if name == ToolBash {
 			if _, ok := args["command"]; !ok {
-				errMsgs = append(errMsgs, "Missing 'command' argument in bash tool call.")
+				// The unnamed case says so rather than accusing the model of
+				// misusing a tool it never picked. The default to bash stays
+				// exactly where it was: this is about the sentence, not the
+				// ruling.
+				msg := "Missing 'command' argument in bash tool call."
+				if !named {
+					msg = "The tool call carried no function name, and the bash default needs a 'command'."
+				}
+				errMsgs = append(errMsgs, msg)
 			}
 		}
 		if name == ToolJobKill {
@@ -122,6 +133,13 @@ func parseToolCallActions(toolCalls []map[string]any, errTemplate string, allowe
 			}
 		}
 		if len(errMsgs) > 0 {
+			// One shape per rejected call, not one per complaint: a call with
+			// bad JSON and a missing key failed twice, and repeating the same
+			// argument object in the same message is noise that pushes the
+			// rest of the conversation out of the model's view.
+			if hint := argsHint(allowed, name); hint != "" {
+				errMsgs = append(errMsgs, hint)
+			}
 			return nil, formatError(errTemplate, strings.Join(errMsgs, " "), true, ctx)
 		}
 		action := Action{Tool: name, ToolCallID: id, Args: args}
@@ -150,6 +168,38 @@ func parseToolCallActions(toolCalls []map[string]any, errTemplate string, allowe
 		actions = append(actions, action)
 	}
 	return actions, nil
+}
+
+// unknownToolHint is the refusal for a name outside the advertised set, worded so
+// the next call can actually be right. A bare "Unknown tool 'x'." names the
+// symptom and leaves the repair to inference; the harness holds both the list of
+// what this session was offered and the spelling of every name in it, so it can
+// answer "then what should I have called?" - the closest match first, and the
+// full list after, because a near miss by coincidence is worse than no guess at
+// all and the list is the part that cannot be wrong.
+func unknownToolHint(allowed ToolSet, name string) string {
+	msg := fmt.Sprintf("Unknown tool '%s'.", name)
+	if near := allowed.nearest(name, 2); len(near) > 0 {
+		quoted := make([]string, 0, len(near))
+		for _, n := range near {
+			quoted = append(quoted, "`"+n+"`")
+		}
+		msg += " Did you mean " + strings.Join(quoted, " or ") + "?"
+	}
+	return msg + " The tools you were offered are: " + allowed.offeredList() + "."
+}
+
+// argsHint spells the argument object one advertised tool takes, or returns ""
+// when the name is not one this session was given - where unknownToolHint has
+// already said the useful thing, and repeating a shape for a tool that does not
+// exist would only teach the model to call it harder.
+func argsHint(allowed ToolSet, name string) string {
+	tool, ok := allowed.find(name)
+	if !ok {
+		return ""
+	}
+	// No leading space: errMsgs are joined with one already.
+	return "Call it with arguments " + tool.shape() + "."
 }
 
 func orNull(s string) string {

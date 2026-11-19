@@ -68,6 +68,11 @@ func confirmationTitle(n int, why string) string {
 }
 
 const newTaskTitle = "Agent is ready. Type a new task."
+
+// stuckTitle is the same AskNewTask prompt worded for the one case where the
+// agent is not ready but stalled: its tool calls kept failing, and the harness
+// stopped asking the model and started asking the human.
+const stuckTitle = "Agent stopped after repeated tool call failures. Type what it should do instead."
 const interruptionTitle = "Interrupted. Type a comment or command (/h for available commands)"
 
 // TaskPrompt is the opening question when no -t/--task was given.

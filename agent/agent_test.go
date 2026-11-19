@@ -300,6 +300,217 @@ func TestRepeatedFormatErrorsTerminate(t *testing.T) {
 	}
 }
 
+// breakerHooks is the human at the ready prompt: each time the harness asks
+// whether the run really ends it hands back the next piece of guidance, and once
+// those are spent it agrees the run is over. It also records which exit row it
+// was shown, which is how a test can tell a hand-back apart from an exit.
+type breakerHooks struct {
+	stubHooks
+	guidance []error
+	asked    int
+	statuses []string
+}
+
+func (h *breakerHooks) OnSubmit(context.Context, model.Message) error {
+	if len(h.guidance) > h.asked {
+		err := h.guidance[h.asked]
+		h.asked++
+		return err
+	}
+	return nil
+}
+
+// guidance is what the window builds when a human types at the ready line: their
+// own words, marked as typed, as an interrupt the loop appends and continues with.
+func guidance(text string) error {
+	return &model.Interrupt{Kind: model.KindUserInterruption, Messages: []model.Message{{
+		"role":    "user",
+		"content": text,
+		"extra":   map[string]any{"interrupt_type": model.KindUserInterruption, model.UserTypedKey: true},
+	}}}
+}
+
+func exitStatusOf(m model.Message) string {
+	extra, _ := m["extra"].(map[string]any)
+	status, _ := extra["exit_status"].(string)
+	return status
+}
+
+func contentText(m model.Message) string {
+	text, _ := m["content"].(string)
+	return text
+}
+
+// TestRepeatedFormatErrorsHandTheSessionToTheHuman is the rule the breaker was
+// missing: a model that cannot call its tools is not a run that has nothing left
+// to do, and it used to end with an exit row while a human sat at a window that
+// had been asked nothing - which in the GUI takes the program down with it.
+// queueNotifierHooks is a front end that wants to know about a message before the
+// loop takes it. It is deliberately also a check that QueueMessage announces
+// *outside* its lock: the callback reads the transcript back through the loop, so
+// if QueueMessage held l.mu across the notification this would hang rather than
+// fail - which is the failure mode of a queued keystroke deadlocking the agent.
+type queueNotifierHooks struct {
+	stubHooks
+	loop   *Loop
+	seen   []model.Message
+	queued int
+}
+
+func (h *queueNotifierHooks) OnMessageQueued(m model.Message) {
+	h.seen = append(h.seen, m)
+	h.queued = len(h.loop.Messages()) // takes the lock; deadlocks if QueueMessage holds it
+}
+
+func TestQueueMessageNotifiesAFrontEndThatWantsIt(t *testing.T) {
+	m := &model.Deterministic{CostPerCall: 1, Outputs: []model.Message{done("ok")}}
+	l := newLoop(t, m, &env.Local{Timeout: 5 * time.Second})
+	hooks := &queueNotifierHooks{loop: l}
+	l.Hooks = hooks
+
+	msg := model.Message{
+		"role":    "user",
+		"content": "turn left",
+		"extra":   map[string]any{"interrupt_type": "ParentMessage"},
+	}
+	l.QueueMessage(msg)
+
+	if len(hooks.seen) != 1 {
+		t.Fatalf("the front end was notified %d times, want once", len(hooks.seen))
+	}
+	if got, _ := hooks.seen[0]["content"].(string); got != "turn left" {
+		t.Errorf("notice carried %q, want the queued message itself", got)
+	}
+	// Announced after the enqueue, and nothing delivered: the message is still
+	// waiting for the next step boundary, which is the whole point.
+	if got := len(l.Messages()); got != hooks.queued {
+		t.Errorf("the notice saw %d messages in the history, now %d: it fired across the enqueue", got, hooks.queued)
+	}
+	if len(l.queued) != 1 {
+		t.Fatalf("queued = %d, want the message still waiting", len(l.queued))
+	}
+
+	// One delivery, and the notice does not put it in the history twice.
+	if got := l.drainQueued(); len(got) != 1 {
+		t.Errorf("drain returned %d messages, want 1", len(got))
+	}
+	if got := l.drainQueued(); got != nil {
+		t.Errorf("the queue re-delivered %d messages", len(got))
+	}
+}
+
+// TestQueueMessageWorksWithoutANotifier is the optional half: a front end that
+// says nothing about queued messages - print mode, every test stub, a subagent's
+// bubblingHooks - must still be able to be spoken to.
+func TestQueueMessageWorksWithoutANotifier(t *testing.T) {
+	m := &model.Deterministic{CostPerCall: 1, Outputs: []model.Message{done("ok")}}
+	l := newLoop(t, m, &env.Local{Timeout: 5 * time.Second})
+	l.Hooks = &stubHooks{}
+	l.QueueMessage(model.Message{"role": "user", "content": "quiet"})
+	if got := l.drainQueued(); len(got) != 1 {
+		t.Errorf("drain returned %d messages, want the queued one", len(got))
+	}
+}
+
+func TestRepeatedFormatErrorsHandTheSessionToTheHuman(t *testing.T) {
+	m := &model.Deterministic{CostPerCall: 1, Outputs: []model.Message{
+		formatErrorTurn(), formatErrorTurn(), done("recovered"),
+	}}
+	hooks := &breakerHooks{guidance: []error{guidance("use bash with a command argument")}}
+	l := newLoop(t, m, &env.Local{Timeout: 5 * time.Second},
+		func(c *Config) { c.MaxConsecutiveFormatErrors = 2 })
+	l.Hooks = hooks
+	info, err := run(t, l, "Test the breaker handing over")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info["exit_status"]; got != model.KindSubmitted {
+		t.Fatalf("exit_status = %v, want the run to carry on and submit", got)
+	}
+	if hooks.asked != 1 {
+		t.Errorf("the human was asked %d times, want one hand-back", hooks.asked)
+	}
+	msgs := l.Messages()
+	if !hasContent(msgs, "2 tool calls in a row came back malformed") {
+		t.Errorf("no note about the repeated failures: %s", dumpHistory(l))
+	}
+	if !hasContent(msgs, "use bash with a command argument") {
+		t.Errorf("the guidance never reached the history: %s", dumpHistory(l))
+	}
+	for _, msg := range msgs {
+		if exitStatusOf(msg) == model.KindRepeatedFormatErr {
+			t.Errorf("the breaker still wrote its exit row: %s", dumpHistory(l))
+		}
+	}
+	// system, instance, two format errors, the note, the guidance, the answer,
+	// and the exit the run reached by submitting.
+	if got := roles(msgs); got != "system,user,user,user,user,user,assistant,exit" {
+		t.Errorf("roles = %s", got)
+	}
+}
+
+// TestFormatErrorBreakerReArmsAfterGuidance is what stops the hand-back from
+// being a slower way to die: the counter resets, so a model that fails again
+// earns a second trip and a second question rather than ending on the spot - and
+// a model that keeps failing keeps asking, which cannot spin because every trip
+// past the first costs a keystroke.
+func TestFormatErrorBreakerReArmsAfterGuidance(t *testing.T) {
+	m := &model.Deterministic{CostPerCall: 1, Outputs: []model.Message{
+		formatErrorTurn(), formatErrorTurn(),
+		formatErrorTurn(), formatErrorTurn(),
+		done("recovered at last"),
+	}}
+	hooks := &breakerHooks{guidance: []error{
+		guidance("try again more carefully"),
+		guidance("no: call bash, with a command"),
+	}}
+	l := newLoop(t, m, &env.Local{Timeout: 5 * time.Second},
+		func(c *Config) { c.MaxConsecutiveFormatErrors = 2 })
+	l.Hooks = hooks
+	info, err := run(t, l, "Test re-arming")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info["exit_status"]; got != model.KindSubmitted {
+		t.Fatalf("exit_status = %v, want the run to survive two trips", got)
+	}
+	if hooks.asked != 2 {
+		t.Errorf("the human was asked %d times, want one hand-back per trip", hooks.asked)
+	}
+	if !hasContent(l.Messages(), "call bash, with a command") {
+		t.Error("the second piece of guidance never reached the history")
+	}
+}
+
+// TestFormatErrorBreakerEndsWhenNobodyIsAsked keeps the batch behaviour, and the
+// subagent's: host.childHooks answers the hand-back with nil because a
+// conversation whose human is somebody else's cannot be parked waiting for a
+// keystroke. A run that cannot be steered must still stop rather than query a
+// model that is only producing errors forever.
+func TestFormatErrorBreakerEndsWhenNobodyIsAsked(t *testing.T) {
+	m := &model.Deterministic{CostPerCall: 1, Outputs: []model.Message{
+		formatErrorTurn(), formatErrorTurn(), formatErrorTurn(),
+	}}
+	hooks := &breakerHooks{} // guidance spent: agrees the run ends
+	l := newLoop(t, m, &env.Local{Timeout: 5 * time.Second},
+		func(c *Config) { c.MaxConsecutiveFormatErrors = 2 })
+	l.Hooks = hooks
+	info, _ := run(t, l, "Test the breaker ending anyway")
+	if got := info["exit_status"]; got != model.KindRepeatedFormatErr {
+		t.Fatalf("exit_status = %v, want the breaker to still end the run", got)
+	}
+	// The note is still posted, and still true: a human may have read it and
+	// chosen to leave, and a child that was never asked reads the same sentence.
+	if !hasContent(l.Messages(), "came back malformed") {
+		t.Error("the run ended without saying why")
+	}
+	// system, instance, two format errors, the note, and the exit - which stays
+	// last, because the human's answer here was to let the run end.
+	if got := roles(l.Messages()); got != "system,user,user,user,user,exit" {
+		t.Errorf("roles = %s, want the exit row to stay last", got)
+	}
+}
+
 func TestFormatErrorCounterResetsOnSuccess(t *testing.T) {
 	m := &model.Deterministic{CostPerCall: 1, Outputs: []model.Message{
 		formatErrorTurn(),

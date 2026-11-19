@@ -2173,6 +2173,24 @@ actually changed. A subagent running a twenty-minute training job and a subagent
 has gone quiet must not read identically, and the strip is the only place a session
 that is not on screen can say anything at all.
 
+**A tab's name is clipped to 20 runes; the state markers are not.** A session's
+name is whatever tells its tabs apart - the repository, the model, a subagent's
+spawner-given name, and for a session loaded with `-r` its stored title, which is
+the first line of the prompt that started it and is capped at 200 runes by
+`session.cappedFirstLine`. `container.TabItem` carries one text field and no
+tooltip slot, so the width has to be taken by the text itself: `clipLabel` folds
+the name onto one line, cuts at `maxTabLabel` on a **rune** boundary - these names
+are user text, and slicing a multi-byte character in half writes mojibake into the
+one place the human reads to tell sessions apart - and marks the cut with an
+ellipsis. Without it a single long initial prompt pushes every other tab into
+DocTabs' overflow, which is exactly the "see every session at once" the previous
+paragraph undertook to keep, lost to width. The **⚠**, **⏸** and `· 2 jobs`
+decorations are added outside the budget: they are two runes each, and dropping a
+pending prompt to buy back one character of a task nobody can read at this width
+would trade a cosmetic problem for a real one. A name that folds to nothing - a
+subagent left unnamed - falls through to the next candidate rather than producing
+an empty tab.
+
 **Both debts were then closed, by ruling rather than by argument.** The maintainer
 asked for pause with a definition - *"a paused session should simply not continue
 once it hits the next step boundary, and resuming just carries on"* - which is §8.7,
@@ -2645,7 +2663,219 @@ mode."` and the format-error prompts are harness-authored and render as harness
 cards - correctly, and unchanged. Legacy transcripts still classify through the
 §8.14 fallback. Print mode remains blind to all of it (`Print.Message` labels
 every user-role row `User:`), which is the §7 drift, narrowed but not closed.
-The human-facing prompt still reads "Agent is ready. Type a new task."
+The human-facing prompt still reads "Agent is ready. Type a new task." -
+which §8.16 narrows for the one case where the agent is stalled rather than done.
+
+### 8.16 Repeated tool-call failures teach, and hand back; they do not end the run
+
+**The symptom was the program exiting.** A session whose model kept producing
+malformed tool calls quit the window, and the human had been asked nothing on the
+way out. The chain was four links long and each of them was sensible on its own:
+`Loop.handleFormatError` counted the failures, and at `max_consecutive_format_errors`
+(3) appended an `exit` row with `exit_status=RepeatedFormatError`; `Run` saw
+`lastRole() == "exit"` and broke; `GUI.drive` returned to `finish`; and
+`guiView.showRunDone` treats a finished last session as the end of the app. The
+link that was not sensible was the first. A model that cannot call its tools is not
+a run that has nothing left to do, and it is very often one sentence from being
+fine.
+
+**A refusal now carries the repair, when the harness knows it.**
+`model/callhint.go` exists because `Unknown tool 'python'.` and
+`Missing 'command' argument in bash tool call.` name a symptom and leave the model
+to guess the cure - and guessing three times in a row used to be fatal. The
+guessing is mechanical: the harness is holding the exact `ToolSet` it advertised
+and the JSON schema of every name in it, so a rejected call is answered with the
+closest thing to what was written (`Did you mean \`job_kill\`?`), the complete list
+this session may call, and the argument object spelled out from the schema
+(`Call it with arguments {"command": <string>} (optional: ...)`). Every hint is
+*derived*, never written beside the parser: a hand-authored example is a second
+copy of the schema, and second copies are what §5.6's ToolSet was built to end.
+Three decisions keep the guesses honest - the offered list always appears, a
+near-miss is only named when it is inside one edit per three characters (a
+confident wrong tool is worse than no guess), and a subagent's hint lists its own
+set, so an error message can never offer a capability §5.6 deliberately withheld.
+One shape per call, not one per complaint: bad JSON that also missed a key failed
+twice, and repeating the hint is noise that displaces the conversation.
+
+**The breaker hands over instead of exiting.** At the threshold the loop posts a
+note saying how many calls failed and that the harness stopped, then asks the same
+question a submission asks - `Hooks.OnSubmit`, the `confirm_exit` seam that already
+refuses to treat the model stopping as the human being done. If the human answers,
+their words continue the run and the counter **re-arms**: guidance is a fresh start,
+and a model that fails again earns another trip and another question. That cannot
+spin, because every trip past the first costs a keystroke. If nobody can be asked -
+no hooks, `confirm_exit` off, stdin exhausted, or `host.childHooks` declining on a
+subagent's behalf because its human is somebody else's - `OnSubmit` returns nil,
+the exit row is appended, and the run ends exactly as it always did. The batch and
+child paths are therefore unchanged in both history shape and outcome, which is
+what makes this safe to do at all.
+
+**This is why the seam is `OnSubmit` and not a new hook.** The window cannot run a
+second `Loop.Run` - `drive` closes `runDone` once - so a hand-back that ended the
+loop would have had to restart it, and the only honest way to park a session in
+front of a human is the path that already parks it there. It also inherits
+`Print`'s EOF rule for free (`errNoInput` at an `AskNewTask` prompt is the explicit
+`/quit`), which is what keeps a non-interactive run from looping on a question that
+will never be answered. Adding a fifth method to `Hooks` would have needed four
+implementations and a fifth reason to get them wrong.
+
+**One sentence in §8.15 changes shape.** It closed by noting "the human-facing
+prompt still reads *Agent is ready. Type a new task.*" When the breaker hands over
+it now reads *Agent stopped after repeated tool call failures. Type what it should
+do instead.* - same `AskNewTask` kind, so the tab still raises its marker and every
+slash command still works at it, but the window no longer calls a stalled agent
+ready. The note is a `user`-role message with `interrupt_type=RepeatedFormatError`,
+which is how a harness statement reaches the model inside the conversation and
+still renders as the harness talking rather than the human (§8.14), so it needs no
+second copy painted onto the canvas.
+
+**Tested.** `TestRepeatedFormatErrorsHandTheSessionToTheHuman`,
+`TestFormatErrorBreakerReArmsAfterGuidance` and
+`TestFormatErrorBreakerEndsWhenNobodyIsAsked` hold the three outcomes at the loop;
+`TestGUIRepeatedFailuresHandToTheUser` holds the window - asked, not quit, note
+visible and attributed to the harness, guidance continued, and `/quit` the only
+thing that ended it. `TestRepeatedFormatErrorsTerminate` still pins the
+no-hooks shape, unchanged, and it is the test that says this change did not make
+batch runs unkillable. On the teaching side: `TestRejectionTeachesTheRepair`,
+`TestSubagentHintNeverOffersWhatWasWithheld`,
+`TestNearestSuggestsOnlyPlausibleTypos`, `TestToolShapeIsDerivedAndStable`.
+`TestExactErrorStrings` had its pinned sentence widened, deliberately, rather than
+being loosened into a `Contains`.
+
+### 8.17 The stream belongs to a call, and every row ends one
+
+**The symptom was an interruption eating its own transcript.** Press esc while the
+model was thinking, type the new prompt, and the turn that followed streamed into
+the card already on screen instead of starting a new one - the output card reading
+`previous turnthis turn`, the collapsed thinking marker counting both - while the
+interrupted turn's card went blank, so the human's prompt appeared to have replaced
+the text they had just watched being written.
+
+**One cause, two faces.** `streamState` is retired by the callback
+`GUI.blockFor` hands to `messageBlock`, and that callback was called from the
+assistant branch of the role switch alone. It was the only branch that needed it -
+an assistant row is the committed form of what just streamed - but a turn does not
+always end with one. Esc mid-generation, a refused batch, a cancelled call, an API
+error: `Loop.Query` returns before `addMessages(msg)`, so **no assistant row is ever
+appended**, the buffers keep the aborted turn's text, and the next call's chunks
+append to it. That is the concatenated card. The blank card was the same buffers
+seen from the other side: `finalizeLive` read `GUI.StreamText()` on the toolkit
+goroutine while the next assistant row cleared them on the agent one, so which text
+the retired card got depended on which got there first - sometimes the previous
+turn's, often nothing at all.
+
+**So the rule is now "any row ends the call that was streaming."** `messageBlock`
+retires the buffers for every role it shows, not just the assistant's - sound
+because the loop appends only at step boundaries, never during a call, so a row
+reaching the transcript is proof that whatever was streaming is finished. And
+`finalizeLive` reads `liveStream.src` instead of the GUI: the live area already
+holds the full text of both sections, even while thinking is collapsed, so what the
+human was watching is exactly what the card carries, with no cross-goroutine read
+left to race.
+
+**Posting the clear is the part worth keeping.** Retiring the buffers where
+`messageBlock` runs - synchronously, on the agent goroutine - was wrong, and the
+test caught it: this session's own chunks are still sitting in the post queue, each
+one painting from those buffers, and `streamChunk` returns early when they are
+empty. Clear first and the pending chunks paint nothing, the live area is never
+created, and an interrupted turn's text is lost outright - a worse bug wearing the
+same clothes. The clear is therefore *posted*, which puts it behind every chunk
+already promised and ahead of any the next call will send, in the order the queue
+already guarantees.
+
+**The retired card says what it is.** Kept as its own entry, the interrupted turn
+otherwise reads as an answer that chose to stop short - and which of the two it was
+is exactly what the human needs before typing again. So `block.interrupted` marks
+it, and `finalizeLive` sets the flag, giving the header one extra word between the
+kind and the metrics: `thinking · interrupted`, `LLM output · interrupted`. Both of
+the turn's cards carry it, because being cut off is one event, and the mark is text
+rather than a glyph because the tab strip already spends ⚠ on "a prompt is waiting
+here" (decision 15) - a second meaning for the same character in the same window is
+how a marker stops being readable. The area's `label` stays the message kind, since
+the bubble outline and its colour are keyed to it: a mark qualifies a card's header
+without moving the card into a different vocabulary.
+
+**Tested on both halves.** `TestGUIInterruptedTurnStartsTheNextOneFresh` drives the
+sequence directly (stream, interruption row, stream again) and asserts the new live
+area holds only the new turn's text and that the two turns are two cards;
+`TestGUIEscDuringThinkingHandoversIsItsOwnTurn` drives the real path - `esc` during
+a streaming call, the interruption prompt answered, the run carried on - and
+asserts the prompt lands as a `user` card, the interrupted turn keeps what it had
+streamed, and neither `[thinking hidden: 20 chars]` nor a merged card shows up.
+`TestGUIInterruptedTurnStartsTheNextOneFresh` also asserts both cards are marked and
+that the turn which commits normally afterwards is not, and
+`TestGUIAreaHeadersAndAlignment` pins the marked header's word order.
+Each fix was verified to fail against its own half reverted, and
+`TestGUILiveCardsAreCreatedAndGrownPerTurn` still pins the ordinary per-turn
+lifecycle that this must not disturb.
+
+### 8.18 The transcript has three regions, and a waiting card says so
+
+**What the window used to do with a queued message was put it in the wrong place
+and then apologize.** Steering typed mid-turn was appended to the committed stream -
+so it rendered *above* the turn still running, between two turns the model has
+already seen - and a note was pinned beside it: `(queued for the model's next turn)`.
+A parent's `job_send` to a running child drew nothing at all until the boundary. In
+both cases the transcript was claiming a message was part of the conversation when
+the model had not been shown it, and the only thing correcting the claim was prose.
+
+**Now the order of the transcript is the order of the conversation.** Top to bottom:
+completed cards, the work in flight, what is waiting on it. The waiting region is
+`guiView.pending`, materialized as `pendingRow` - a tail after the live row, attached
+and detached by the same window rule that carries `liveRow`, so scrolling away from
+the working edge takes it with the live area rather than leaving a stale card
+behind. Each of its cards carries `block.queued`, and that puts the word
+`pending` in front of the kind: `pending user`, `pending harness`. When the loop
+delivers the message the mark is stripped and the card moves into the committed
+stream at the position its message occupies in the history - one card, never two,
+because delivery removes the waiting card before it commits the delivered one.
+
+**Prefix, not suffix, and not a new kind.** `cardHeaderText` composes
+`[region] [kind] [qualifier] [metrics]`, which is why it now takes both `pre` and
+`mark`: `pending` runs into the kind with a space because it is a word *about the
+kind* - "pending user" is a user turn that has not happened - while `interrupted`
+(§8.17) is a separate fact and takes the bullet. Neither touches the area's
+`label`, which stays the bare message kind, because the label keys the outline
+colour, the bubble, and every lookup that finds a card by what it is. A state that
+redefines the kind is how a taxonomy quietly doubles.
+
+**The region is not virtualized, and that is deliberate.** `committed` keeps its
+index space - `blockH`, `winFirst/winLast`, `newRow(i)`, the card-rewriting lookups
+by index - describing committed history and nothing else. The waiting region is a
+handful of rows at the working edge, rebuilt wholesale when it changes. Folding
+ephemeral rows into the virtual window would mean every one of those indices can
+shift under a running job, to save rendering a few cards nobody scrolls to.
+
+**One producer, one drawing.** Both kinds of queued message now arrive through the
+loop: `Loop.QueueMessage` announces what it accepted to an optional
+`agent.QueueNotifier` on the hooks, so the GUI draws the card and print mode says
+nothing - it prints the message when it lands, and a printed line cannot sit waiting
+out of order. Steering dropped its local echo for the same reason: two call sites
+drawing the same card is two rules about when it appears, and they had already
+drifted (one drew, one did not). The notifier is the first Hooks method that can
+arrive on **another goroutine** - a parent's `job_send` reaches a child's loop from
+the parent's tool call - so its contract is "record or post, never paint, never
+block", and `TestQueueMessageNotifiesAFrontEndThatWantsIt` enforces the
+never-block half by reading the transcript back from inside the callback, which
+hangs rather than passes if `QueueMessage` announces under `l.mu`.
+
+**Forwarding is by hand, so it was checked by hand.** `host.childHooks` names every
+hook it wraps, which means an unforwarded optional seam degrades to silence instead
+of an error - exactly how a feature that works in the session you are typing into
+can do nothing in the one the message is addressed to. `childHooks` forwards it
+conditionally, the way it forwards `OnCallOpened` (§8.12); `bubblingHooks` answers
+it with an explicit nothing, because an unattended child has no canvas of its own
+and the parent's transcript must not grow rows the parent never spoke.
+
+**Tested.** `TestGUIQueuedMessagesWaitBelowTheWorkInFlight` runs the real thing - a
+command executing, a turn streaming over it, steering typed, a parent message
+queued - and asserts the waiting cards sit below the live text, that neither the
+`queued for the model` sentence nor any `pending` mark survives delivery, and that
+each message ends up exactly once, above the turn it was meant to steer.
+`TestGUIWaitingRegionHoldsAndReleasesItsCards` pins the region's own mechanics,
+including the rebuild that a thinking toggle triggers and oldest-first retirement of
+look-alike messages. `TestGUISteeringLandsInTheHistory` was rewritten rather than
+deleted: it asserted the note, and now asserts the mark and its removal.
 ## 9. Open questions
 
 Organised by whether implementation can start without the answer, because that

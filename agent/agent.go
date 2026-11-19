@@ -179,6 +179,25 @@ type CallOpener interface {
 	OnCallOpened(action model.Action, path string)
 }
 
+// QueueNotifier is the optional half of Hooks: it says a message has entered the
+// steering queue and will reach the history at the next step boundary, so a front
+// end can show it waiting rather than showing nothing until it lands.
+//
+// Optional for the reason CallOpener is: a front end that prints text prints the
+// message when it arrives and has no card standing in for a turn not yet taken,
+// and an empty method on every implementation is the dead-code shape this package
+// keeps deleting elsewhere.
+//
+// Unlike every other Hooks method this one can arrive on any goroutine, because
+// QueueMessage does: it is how a parent's job_send reaches a running child and how
+// a keystroke reaches a loop that is mid-call. An implementation may record or
+// post, and must neither touch a canvas nor block - a notifier that waits on the
+// toolkit would let a typing human stall the agent goroutine, and a queued message
+// is supposed to cost nothing until the boundary.
+type QueueNotifier interface {
+	OnMessageQueued(m model.Message)
+}
+
 // Recorder is the session store's write side. One call records one thing;
 // every method is called from the agent goroutine only. *session.Session
 // satisfies it structurally; agent never imports session, only model, so
@@ -1035,6 +1054,11 @@ func (l *Loop) QueueMessage(m model.Message) {
 	l.mu.Lock()
 	l.queued = append(l.queued, m)
 	l.mu.Unlock()
+	// Queued first, then announced: a front end that reads the queue while
+	// handling the notice must never find a card with no message behind it.
+	if n, ok := l.Hooks.(QueueNotifier); ok {
+		n.OnMessageQueued(m)
+	}
 }
 
 // refusedObservations unwraps the results a hook that stopped a batch supplied
@@ -1440,15 +1464,29 @@ func (l *Loop) Run(ctx context.Context, task string, kwargs ...map[string]any) (
 		case err == nil:
 			l.consecutiveFormatErrors = 0
 		case errors.As(err, &in) && in.Kind == model.KindFormatError:
-			l.handleFormatError(in)
+			// handleFormatError answers with a non-nil error only when the
+			// breaker tripped and the human took the wheel: their guidance is an
+			// interrupt like any other, appended here so the loop asks the model
+			// again with it in the history. Anything else that comes back is a
+			// prompt that could not be asked, and unwinds the way an uncaught
+			// error already does.
+			if back := l.handleFormatError(ctx, in); back != nil {
+				var steer *model.Interrupt
+				if errors.As(back, &steer) {
+					l.acceptInterrupt(steer)
+				} else {
+					l.handleUncaught(back)
+					l.save()
+					return nil, back
+				}
+			}
 		case errors.As(err, &in):
 			// The boundary where the agent has just decided it can stop. A job
 			// that ended during the last turn would otherwise be recorded after
 			// the run's final message - which is to say, never read by anyone.
 			// Delivered first, so the exit row stays the last thing in history
 			// and the run's return value keeps its shape.
-			l.addMessages(l.jobWake()...)
-			l.addMessages(in.Messages...)
+			l.acceptInterrupt(in)
 		default:
 			l.handleUncaught(err)
 			l.save()
@@ -1526,20 +1564,99 @@ func (l *Loop) liveJobCount() int {
 	return l.Jobs.StillRunning()
 }
 
-// handleFormatError bills the failed call, counts it, and terminates the run
-// once the consecutive-error threshold is reached.
-func (l *Loop) handleFormatError(in *model.Interrupt) {
+// acceptInterrupt appends what an interrupt brought: first the job results the
+// harness owes, then the messages the front end authored. Both halves of one
+// step-boundary handover, and shared by every producer of them - including the
+// format-error breaker handing a stuck session to the human - so the wake can
+// never be delivered in one path and dropped in the next.
+func (l *Loop) acceptInterrupt(in *model.Interrupt) {
+	if in == nil {
+		return
+	}
+	l.addMessages(l.jobWake()...)
+	l.addMessages(in.Messages...)
+}
+
+// handleFormatError bills the failed call, counts it, and deals with the
+// threshold. It answers with a non-nil error only when the trip handed the
+// session to a human who then said something: the caller appends that and the
+// run carries on.
+//
+// Reaching the limit used to mean appending the exit row unconditionally. That is
+// the wrong response to what this actually counts: a model that cannot get its
+// tool calls right is not a run that has nothing left to do, and it is very often
+// one sentence from being fine. Ending was worse in the window than on a terminal,
+// because a finished last session takes the app down with it (guiView.showRunDone)
+// - so a run of malformed calls quit the program out from under a human who had
+// not been asked anything at all.
+//
+// So the trip hands over instead, through the same confirm_exit seam that already
+// refuses to treat a submission as the end of a conversation: the transcript gets
+// a note saying what happened and why the agent stopped, and the human is asked
+// for the next thing. Their answer continues the run and re-arms the counter,
+// because guidance is a fresh start; a model that fails the same way again trips
+// it again and asks again, which cannot spin, since every trip past the first now
+// costs a keystroke. Only an explicit leave - or nobody there to ask: no hooks,
+// confirm_exit off, stdin exhausted - takes the exit row and ends the run exactly
+// as it always did.
+func (l *Loop) handleFormatError(ctx context.Context, in *model.Interrupt) error {
 	if len(in.Messages) > 0 {
 		l.Cost += config.Float(model.Extra(in.Messages[0]), "cost", 0)
 	}
 	l.consecutiveFormatErrors++
 	l.addMessages(in.Messages...)
-	if lim := l.Cfg.MaxConsecutiveFormatErrors; lim > 0 && lim <= l.consecutiveFormatErrors {
-		l.addMessages(model.Message{
-			"role":    "exit",
-			"content": model.KindRepeatedFormatErr,
-			"extra":   map[string]any{"exit_status": model.KindRepeatedFormatErr, "submission": ""},
-		})
+
+	lim := l.Cfg.MaxConsecutiveFormatErrors
+	tripped := lim > 0 && l.consecutiveFormatErrors >= lim
+	if !tripped {
+		return nil
+	}
+	exitMsg := model.Message{
+		"role":    "exit",
+		"content": model.KindRepeatedFormatErr,
+		"extra":   map[string]any{"exit_status": model.KindRepeatedFormatErr, "submission": ""},
+	}
+	if l.Hooks == nil {
+		// Nothing can be asked, which is the batch case this breaker was built
+		// for: end, and end with the history shaped exactly as it was before.
+		l.addMessages(exitMsg)
+		return nil
+	}
+
+	// The note goes in before the prompt rather than after the answer, because
+	// it is what the human reads to work out what to type - and the model reads
+	// the same line, which is what tells it the next call is not another free
+	// attempt at the one that just failed.
+	l.addMessages(repeatedFailureNote(l.consecutiveFormatErrors))
+	l.consecutiveFormatErrors = 0
+	if err := l.Hooks.OnSubmit(ctx, exitMsg); err != nil {
+		return err
+	}
+	l.addMessages(exitMsg)
+	return nil
+}
+
+// repeatedFailureNote is what the harness records when the breaker trips.
+//
+// It is a user-role message carrying its own interrupt_type for the same reason
+// every other harness statement is (ui/slash.go interruptUser): the line has to
+// reach the model inside the conversation, and the front ends already know how to
+// render such a message as the harness speaking rather than the human - so the
+// note needs no second copy painted onto the screen.
+func repeatedFailureNote(n int) model.Message {
+	return model.Message{
+		"role": "user",
+		// Worded for whoever reads it, because four different front ends do:
+		// a window that is being asked, a terminal that is, a batch whose stdin
+		// ran out, and a subagent nobody can ask (host.childHooks answers nil,
+		// and its parent model reads this history). Only the count, the stop,
+		// and what to do with a next message are asserted - and a child that
+		// has no next message is not told a human was consulted.
+		"content": fmt.Sprintf(
+			"%d tool calls in a row came back malformed, so the harness stopped rather than "+
+				"continuing. Do not repeat the failed call unchanged: the next message, if one comes, "+
+				"is guidance from whoever is steering this session, and it is there to be taken.", n),
+		"extra": map[string]any{"interrupt_type": model.KindRepeatedFormatErr},
 	}
 }
 

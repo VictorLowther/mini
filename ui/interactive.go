@@ -226,8 +226,17 @@ func (h *Interactive) OnSubmit(ctx context.Context, exitMsg model.Message) error
 	if !h.Cfg.ConfirmExit {
 		return nil
 	}
+	// The prompt normally means "the agent finished talking, what next?". When
+	// the format-error breaker handed the session over it means something else,
+	// and saying "ready" over a stalled agent is the kind of reassurance that
+	// costs the human a turn: they have to work out from the transcript that
+	// there is a failure to respond to at all.
+	title := newTaskTitle
+	if model.Extra(exitMsg)["exit_status"] == model.KindRepeatedFormatErr {
+		title = stuckTitle
+	}
 	for {
-		ans, woke, err := h.askWaking(ctx, Question{Kind: AskNewTask, Title: newTaskTitle, Cfg: h.Cfg})
+		ans, woke, err := h.askWaking(ctx, Question{Kind: AskNewTask, Title: title, Cfg: h.Cfg})
 		if err != nil {
 			return err
 		}
@@ -303,6 +312,19 @@ func (h *Interactive) NextHumanCommand(ctx context.Context) (string, bool) {
 			return "", false
 		}
 		return ans.Text, true
+	}
+}
+
+// OnMessageQueued implements agent.QueueNotifier: the loop has accepted a message
+// it will deliver at the next step boundary, and a window that can show a card
+// waiting should show it. Print mode draws nothing here - it prints the message
+// when it arrives, and a printed line cannot sit waiting out of order.
+//
+// This may be called from another session's goroutine (a parent's job_send
+// reaching its child), which is why the method below only posts.
+func (h *Interactive) OnMessageQueued(m model.Message) {
+	if q, ok := h.UI.(queueObserver); ok {
+		q.MessageQueued(m)
 	}
 }
 

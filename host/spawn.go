@@ -513,6 +513,16 @@ func (c childHooks) OnCallOpened(action model.Action, path string) {
 	}
 }
 
+// OnMessageQueued forwards the waiting-room notice the same way, and for the same
+// reason: a parent's job_send to a running child is exactly the message that has to
+// show up in the child's own tab as pending, and a childHooks that quietly answered
+// nothing would leave that tab silent until the boundary.
+func (c childHooks) OnMessageQueued(m model.Message) {
+	if n, ok := c.inner.(agent.QueueNotifier); ok {
+		n.OnMessageQueued(m)
+	}
+}
+
 // bubblingHooks is a child session's route to a person. It forwards exactly one
 // thing - the gate that stands between a model and a command - to the parent's
 // hooks, and answers everything else the way an unattended session must.
@@ -555,3 +565,10 @@ func (b *bubblingHooks) OnMessage(model.Message) {}
 // OnInterrupt records the interruption in the child's own history through the
 // loop's default, which is nil here - the parent's human pressed nothing.
 func (b *bubblingHooks) OnInterrupt(context.Context) error { return nil }
+
+// OnMessageQueued answers nothing, in words rather than by omission: an
+// unattended child has no canvas of its own to hold a waiting card, and the
+// parent's transcript must not start showing rows the parent never spoke. The
+// message still reaches the child's history at the boundary, which is where a
+// session with nobody watching gets its instructions.
+func (b *bubblingHooks) OnMessageQueued(model.Message) {}

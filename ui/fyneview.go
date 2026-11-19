@@ -114,6 +114,15 @@ type guiView struct {
 	liveRow  *fyne.Container
 	liveSeen bool
 
+	// pending is the transcript's waiting region: messages the loop has been
+	// given but has not taken yet (guiView.appendPending). pendingRow is its
+	// place in the scroll - a tail after the live row, attached and detached by
+	// the same window rule that carries liveRow - so the working edge reads
+	// completed cards, then the work in flight, then what is waiting on it.
+	pending     []block
+	pendingRow  *fyne.Container
+	pendingSeen bool
+
 	// Virtualization state. Fyne walks the whole object tree every repaint
 	// frame (EnsureMinSize + paint), and the driver repaints at frame rate no
 	// matter what changed - so the live tree must stay proportional to the
@@ -243,6 +252,12 @@ func (l virtualLayout) Layout(o []fyne.CanvasObject, s fyne.Size) {
 		v.liveRow.Move(fyne.NewPos(0, y))
 		y += h
 	}
+	if v.pendingSeen && v.pendingRow != nil {
+		h := v.pendingRow.MinSize().Height
+		v.pendingRow.Resize(fyne.NewSize(rw, h))
+		v.pendingRow.Move(fyne.NewPos(0, y))
+		y += h
+	}
 	// Below the window: whatever history is not materialized, plus any
 	// slack when the whole session is shorter than the viewport.
 	below := max(v.totalHeight()-y, 0)
@@ -295,6 +310,7 @@ func (v *guiView) totalHeight() float32 {
 	if v.liveRow != nil {
 		h += v.liveRow.MinSize().Height
 	}
+	h += v.pendingHeight()
 	return h
 }
 
@@ -494,7 +510,8 @@ func (v *guiView) setWindow(first, last int) {
 		}
 		v.winRows = built
 	}
-	if v.setLiveShown(v.liveRow != nil && last == len(v.committed)) || moved {
+	if v.setLiveShown(v.liveRow != nil && last == len(v.committed)) ||
+		v.setPendingShown(v.pendingRow != nil && last == len(v.committed)) || moved {
 		// Rows live in body.Objects by creation order; layout positions from
 		// winRows, so slice order only affects paint order - and the window
 		// never overlaps itself.
@@ -829,6 +846,7 @@ func (v *guiView) relayoutTranscript() {
 	// before measuring it into the content height. Committed rows get the
 	// same treatment inside virtualLayout.Layout each pass.
 	v.layoutLiveRow(v.scroll.Size().Width)
+	v.layoutPendingRow(v.scroll.Size().Width)
 	if vs := v.scroll.Size(); vs.Height > 0 {
 		min := v.body.MinSize()
 		v.body.Resize(fyne.NewSize(max(min.Width, vs.Width), max(min.Height, vs.Height)))
@@ -989,6 +1007,117 @@ func (v *guiView) commitBlock(b block) {
 	v.appendBlock(b)
 }
 
+// ------------------------------------------------------------------ waiting --
+
+// appendPending puts a queued message's card at the bottom of the transcript,
+// below the work in flight. It stays there until the loop delivers the message,
+// which strips the mark and moves it into the committed stream at its own step
+// position (GUI.Message).
+func (v *guiView) appendPending(b block) {
+	b.queued = true
+	v.pending = append(v.pending, b)
+	v.rebuildPendingRow()
+	v.afterContentChange()
+}
+
+// takePending removes the waiting card this delivered message answers, and says
+// whether there was one.
+//
+// Matching is FIFO on the three fields that identify a queued row - kind, subtype
+// and text - because the loop drains its queue in the order the cards were drawn,
+// and a card must leave the waiting region for the message that answers *it*, not
+// for whichever waiting row happens to look alike. Two identical messages queued
+// back to back therefore still retire in pairs, oldest first.
+func (v *guiView) takePending(b block) bool {
+	for i, p := range v.pending {
+		if p.kind == b.kind && p.subtype == b.subtype && p.text == b.text {
+			v.pending = append(v.pending[:i], v.pending[i+1:]...)
+			v.rebuildPendingRow()
+			return true
+		}
+	}
+	return false
+}
+
+// rebuildPendingRow re-materializes the waiting region from v.pending.
+//
+// The whole region is rebuilt rather than virtualized like the committed history,
+// and that is the point: it is a handful of messages sitting at the working edge,
+// while the index space the scroll window, blockH and every card lookup by index
+// are written against stays exactly "committed history". Growing that index space
+// with rows that come and go is how the two would drift apart.
+func (v *guiView) rebuildPendingRow() {
+	if len(v.pending) == 0 {
+		v.detachPending()
+		return
+	}
+	cards := make([]fyne.CanvasObject, 0, len(v.pending)+1)
+	for _, b := range v.pending {
+		cards = append(cards, blockCards(b, v.gui.showReasoning())...)
+	}
+	if v.pendingRow == nil {
+		v.pendingRow = container.NewVBox(append(cards, blockSpacer())...)
+		return
+	}
+	v.pendingRow.Objects = append(cards, blockSpacer())
+	if v.pendingSeen {
+		v.pendingRow.Refresh()
+	}
+}
+
+// pendingCount is how many messages are waiting, independent of whether the row
+// is currently materialized - the region's state is v.pending, and its row is only
+// what the scroll window happens to be showing of it.
+func (v *guiView) pendingCount() int { return len(v.pending) }
+
+// pendingHeight is the waiting region's natural height, 0 when nothing waits.
+func (v *guiView) pendingHeight() float32 {
+	if v.pendingRow == nil {
+		return 0
+	}
+	return v.pendingRow.MinSize().Height
+}
+
+// layoutPendingRow sizes the waiting region to the transcript's content width so
+// its measured height is real before it is summed into the scroll extent.
+func (v *guiView) layoutPendingRow(width float32) {
+	if v.pendingRow == nil || width <= 0 {
+		return
+	}
+	rw := max(width-scrollbarGutter(), 0)
+	v.pendingRow.Resize(fyne.NewSize(rw, v.pendingRow.MinSize().Height))
+	v.pendingRow.Layout.Layout(v.pendingRow.Objects, v.pendingRow.Size())
+}
+
+// setPendingShown attaches or detaches the waiting row as the window reaches or
+// leaves the transcript's end, mirroring setLiveShown. Returns whether that
+// changed anything.
+func (v *guiView) setPendingShown(want bool) bool {
+	if v.pendingSeen == want || v.pendingRow == nil && want {
+		return false
+	}
+	if want {
+		v.body.Add(v.pendingRow)
+	} else {
+		v.body.Remove(v.pendingRow)
+	}
+	v.pendingSeen = want
+	return true
+}
+
+// detachPending takes the waiting region out of the transcript and forgets it.
+func (v *guiView) detachPending() {
+	v.pending = nil
+	if v.pendingRow == nil {
+		return
+	}
+	if v.pendingSeen {
+		v.body.Remove(v.pendingRow)
+		v.pendingSeen = false
+	}
+	v.pendingRow = nil
+}
+
 // detachLive retires the streaming row: the committed card that replaces it
 // arrives through appendBlock, so the transcript swaps the live tail for the
 // finished one in the same scroll region it already occupied.
@@ -1004,9 +1133,26 @@ func (v *guiView) detachLive() {
 	v.liveRow = nil
 }
 
+// finalizeLive turns the streaming row into the committed block it was showing.
+//
+// It reads the live area rather than the GUI's stream buffers on purpose: those
+// are retired on the agent goroutine the moment any row reaches the transcript
+// (ui/blocks.go messageBlock), and this runs later on the toolkit goroutine, so
+// by now the buffers have moved on - to the *next* turn's text, or to empty.
+// liveStream keeps the full source of both sections even while thinking is
+// collapsed, so the card carries exactly what the human was watching.
 func (v *guiView) finalizeLive() block {
-	reasoning, content := v.gui.StreamText()
-	return block{kind: "assistant", text: content, reasoning: reasoning}
+	live := block{kind: "assistant", interrupted: true}
+	if v.live == nil {
+		return live
+	}
+	if v.live.content != nil {
+		live.text = v.live.content.src
+	}
+	if v.live.thinking != nil {
+		live.reasoning = v.live.thinking.src
+	}
+	return live
 }
 
 // streamChunk updates the live surfaces from the stream buffers cheaply (one
@@ -1093,6 +1239,11 @@ func (v *guiView) rebuildAll() {
 		v.blockH[i] = estimateBlockHeight(v.committed[i])
 	}
 	v.detachLive()
+	// Waiting cards are built by the same blockCards, so a thinking toggle that
+	// rebuilt everything else would leave them rendering the old visibility.
+	if len(v.pending) > 0 {
+		v.rebuildPendingRow()
+	}
 	// Every materialized row is stale now (visibility changed what it
 	// renders): evict all of them and let the window rebuild from the new
 	// state.
@@ -1416,10 +1567,17 @@ func areaColor(string) fyne.ThemeColorName { return theme.ColorNameForeground }
 // speech bubble - opaque theme surface inside, the kind's hue on the frame -
 // under a header line that names the kind and the message's tokens, generation
 // time and cost, in the body's own font.
-func areaCard(label string, m metrics, body fyne.CanvasObject, align fyne.TextAlign) *area {
+//
+// pre is the one word naming which region the card is in, printed before the kind
+// ("pending user"), and mark is the one word about what happened to its turn,
+// printed after it ("LLM output · interrupted"). Both are marks on the header
+// rather than the label, because the label is the *kind*: it keys the outline
+// colour, the bubble, and every lookup that finds a card by what it is. Turning a
+// state into a kind would move the card into a different vocabulary to save a word.
+func areaCard(pre, label, mark string, m metrics, body fyne.CanvasObject, align fyne.TextAlign) *area {
 	mine := align == fyne.TextAlignTrailing
 	header := widget.NewRichText(&widget.TextSegment{
-		Text:  cardHeaderText(label, m),
+		Text:  cardHeaderText(pre, label, mark, m),
 		Style: widget.RichTextStyle{ColorName: areaColor(label), Alignment: align},
 	})
 	header.Wrapping = fyne.TextWrapWord
@@ -1447,10 +1605,16 @@ func areaCard(label string, m metrics, body fyne.CanvasObject, align fyne.TextAl
 	return a
 }
 
-// cardHeaderText is an area's header: the message kind, then its generated
-// token count, generation time and cost; zero parts are omitted.
-func cardHeaderText(label string, m metrics) string {
-	parts := []string{label}
+// cardHeaderText is an area's header: the region word, the message kind, the
+// turn's qualifier, then the generated token count, generation time and cost.
+// The prefix runs into the kind with a space, because it is a word about the kind
+// ("pending user"); the rest are separate facts and take the bullet. Empty parts
+// are omitted, and so are zeros.
+func cardHeaderText(pre, label, mark string, m metrics) string {
+	parts := []string{strings.TrimSpace(pre + " " + label)}
+	if mark != "" {
+		parts = append(parts, mark)
+	}
 	if m.Tokens > 0 {
 		parts = append(parts, fmt.Sprintf("%d tok", m.Tokens))
 	}
@@ -1540,18 +1704,40 @@ func exitRT(b block) *widget.RichText {
 	return rt
 }
 
+// interruptedMark is the one word a card carries when its turn was cut off
+// mid-generation. It is deliberately not an icon: the tab strip already uses ⚠
+// for "a prompt is waiting here" (decision 15), and a second meaning for the same
+// glyph in the same window is how a marker stops being readable.
+const interruptedMark = "interrupted"
+
+// pendingPrefix is the word on a waiting card's label: the message is the loop's
+// but not yet the conversation's, and the prefix is what keeps "user" from
+// reading as a turn that already happened.
+const pendingPrefix = "pending"
+
 // blockCards renders one transcript entry as the bordered text areas it
 // contains: an assistant turn becomes a "thinking" area and an "LLM output"
 // area, a tool result is a "tool call" grid, and input-box entries are
 // right-justified "user" areas. Notes, errors and the exit marker stay plain
 // rows: they are UI feedback, not message text.
 func blockCards(b block, showThinking bool) []fyne.CanvasObject {
+	// One word for both of a turn's cards: an interrupted turn is one event, and
+	// marking only the prose while the thinking above it stayed unmarked would
+	// leave half the story to be inferred.
+	mark := ""
+	if b.interrupted {
+		mark = interruptedMark
+	}
+	pre := ""
+	if b.queued {
+		pre = pendingPrefix
+	}
 	if len(b.transcript) > 0 || b.kind == "user" || b.kind == "system" {
 		label, align := messageKindLabel(b)
 		if len(b.transcript) > 0 {
-			return []fyne.CanvasObject{areaCard(label, b.stats, transcriptGrid(b.transcript), align)}
+			return []fyne.CanvasObject{areaCard(pre, label, mark, b.stats, transcriptGrid(b.transcript), align)}
 		}
-		return []fyne.CanvasObject{areaCard(label, b.stats, mdBody(b.text), align)}
+		return []fyne.CanvasObject{areaCard(pre, label, mark, b.stats, mdBody(b.text), align)}
 	}
 	switch b.kind {
 	case "assistant":
@@ -1565,30 +1751,30 @@ func blockCards(b block, showThinking bool) []fyne.CanvasObject {
 			if !showThinking {
 				body = plainRT(hiddenThinkingMarker(b.reasoning))
 			}
-			cards = append(cards, areaCard("thinking", b.stats, body, fyne.TextAlignLeading))
+			cards = append(cards, areaCard(pre, "thinking", mark, b.stats, body, fyne.TextAlignLeading))
 		}
 		// A tool-call-only turn has empty content: no prose to show, so emit
 		// no LLM output bubble rather than an empty violet frame. The turn's
 		// real output is the tool call result that follows.
 		if b.text != "" {
-			cards = append(cards, areaCard("LLM output", b.stats, mdBody(b.text), fyne.TextAlignLeading))
+			cards = append(cards, areaCard(pre, "LLM output", mark, b.stats, mdBody(b.text), fyne.TextAlignLeading))
 		}
 		return cards
 	case "exit":
 		// A card like every other: the ✓ marker and the exit text stay two
 		// colours in one body, and the header says what the row is.
-		return []fyne.CanvasObject{areaCard("exit", metrics{}, exitRT(b), fyne.TextAlignLeading)}
+		return []fyne.CanvasObject{areaCard(pre, "exit", mark, metrics{}, exitRT(b), fyne.TextAlignLeading)}
 	case "compaction":
 		// Its own card, in the transcript's flow: the session's story keeps
 		// one continuous scroll across the boundary.
-		return []fyne.CanvasObject{areaCard(b.title, metrics{}, mdBody(b.text), fyne.TextAlignLeading)}
+		return []fyne.CanvasObject{areaCard(pre, b.title, mark, metrics{}, mdBody(b.text), fyne.TextAlignLeading)}
 	case "error":
 		// The text most likely to be pasted somewhere else, and the one that used
 		// to need retyping: it is selectable like every other body now, in the
 		// same signal colour errorRT painted with.
-		return []fyne.CanvasObject{areaCard("error", metrics{}, signalRT(b.text), fyne.TextAlignLeading)}
+		return []fyne.CanvasObject{areaCard(pre, "error", mark, metrics{}, signalRT(b.text), fyne.TextAlignLeading)}
 	default: // notes: UI feedback, the session header, command results
-		return []fyne.CanvasObject{areaCard("note", metrics{}, dimRT(b.text), fyne.TextAlignLeading)}
+		return []fyne.CanvasObject{areaCard(pre, "note", mark, metrics{}, dimRT(b.text), fyne.TextAlignLeading)}
 	}
 }
 
@@ -1663,7 +1849,9 @@ func (l *liveArea) ensure(stream **liveStream, label string) {
 	s.tail = container.NewVBox(markdownRT(""))
 	s.sec = container.NewVBox(s.tail)
 	*stream = s
-	l.box.Add(areaCard(label, metrics{}, s.sec, fyne.TextAlignLeading))
+	// No mark here: this is the turn in flight, and what it will have been is
+	// not known until it commits.
+	l.box.Add(areaCard("", label, "", metrics{}, s.sec, fyne.TextAlignLeading))
 }
 
 // set renders one section: thinking hidden behind the toggle collapses to
@@ -1893,9 +2081,13 @@ func (v *guiView) handleInput(text string) {
 			v.noteLocal("the run has ended: /quit or " + quitKeyName() + " to leave")
 			return
 		}
+		// Queuing is all this does. The card is drawn by the loop's queue
+		// notice (GUI.MessageQueued), which puts it in the waiting region below
+		// the work in flight - so a typed line no longer cuts in above the turn
+		// that is still being written, and the transcript needs no sentence
+		// explaining that the message has not been delivered: where it is
+		// sitting says so.
 		g.queueSteering(text)
-		v.appendBlock(block{kind: "user", text: text})
-		v.noteLocal("(queued for the model's next turn)")
 		return
 	}
 	switch q.Kind {

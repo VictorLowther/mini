@@ -340,12 +340,17 @@ func TestExactErrorStrings(t *testing.T) {
 		t.Errorf("content = %q, want %q", got, want)
 	}
 
+	// A name the model was never offered is the failure the harness can repair
+	// mechanically, so the pinned sentence includes the repair: what it probably
+	// meant, and the list it should have picked from.
 	srv2, _, _ := newServer(t, "unknown_tool.sse")
 	s2 := newSushi(t, srv2.URL)
 	s2.ErrTemplate = "{{ .error }}"
 	_, err = s2.Query(context.Background(), nil, nil)
-	if got := interruptOf(t, err).Messages[0]["content"]; got != "Unknown tool 'python'." {
-		t.Errorf("content = %q", got)
+	want2 := "Unknown tool 'python'. The tools you were offered are: " +
+		"agent, bash, job_kill, job_send, jobs."
+	if got := interruptOf(t, err).Messages[0]["content"]; got != want2 {
+		t.Errorf("content = %q, want %q", got, want2)
 	}
 }
 

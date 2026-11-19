@@ -99,6 +99,13 @@ type callObserver interface {
 	CallStarted(action model.Action, path string)
 }
 
+// queueObserver is the optional half of UI that shows a message the loop has
+// been given but not yet taken. It pairs with agent.QueueNotifier: the notice can
+// come from another session's goroutine, so an implementation posts.
+type queueObserver interface {
+	MessageQueued(m model.Message)
+}
+
 type Issuer interface {
 	// IssueCalls is called as the step's actions begin executing, after any
 	// confirmation has been answered.

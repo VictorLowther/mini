@@ -8,6 +8,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/container"
@@ -575,6 +576,118 @@ func TestGUITabLabelCarriesWorkInFlight(t *testing.T) {
 	<-waiting
 	if got := b.item.Text; got != "worker · 1 job" {
 		t.Errorf("label = %q after the answer, want the marker gone and the count kept", got)
+	}
+}
+
+// TestGUITabLabelIsClippedToWidth is the strip's width budget. A resumed
+// session's name is its stored title, which is the first line of whatever the
+// human typed to start it - up to 200 runes (session.cappedFirstLine) - and a tab
+// that wide pushes every other tab into DocTabs' overflow, so one long task
+// hides the roster of the whole window.
+func TestGUITabLabelIsClippedToWidth(t *testing.T) {
+	a := newTestWindow(t, "yolo", "alpha")
+	task := "Please fix the bug in the auth middleware where the session cookie is " +
+		"not refreshed on token rotation, and then add a regression test."
+	got := openWithOptions(t, a, GUIOptions{TabLabel: task}).item.Text
+
+	if n := len([]rune(got)); n > maxTabLabel {
+		t.Errorf("tab = %q, %d runes wide; the strip budget is %d", got, n, maxTabLabel)
+	}
+	if !strings.HasPrefix(got, "Please fix the bug") {
+		t.Errorf("tab = %q, want the front of the name, which is what identifies it", got)
+	}
+	if !strings.HasSuffix(got, "…") {
+		t.Errorf("tab = %q, want the cut marked so a clipped name reads as clipped", got)
+	}
+
+	// Under budget the name is passed through exactly: the clip exists for the
+	// runaway prompt, not to rewrite every tab in the window.
+	if short := openWithOptions(t, a, GUIOptions{TabLabel: "survey"}).item.Text; short != "survey" {
+		t.Errorf("tab = %q, want a short name untouched", short)
+	}
+}
+
+// TestGUITabNameFallsBackWhenClippedToNothing covers the case the fold makes
+// reachable: a name that is only whitespace - a subagent whose spawner left the
+// name blank - clips away to nothing, and a tab with no text at all says less
+// than the fallbacks do. The candidate chain has to keep walking.
+func TestGUITabNameFallsBackWhenClippedToNothing(t *testing.T) {
+	a := newTestWindow(t, "yolo", "alpha")
+
+	dir := filepath.Join(t.TempDir(), "checkout")
+	if got := openWithOptions(t, a, GUIOptions{TabLabel: "   ", Dir: dir}).item.Text; got != "checkout" {
+		t.Errorf("tab = %q, want the repository once the blank name is folded away", got)
+	}
+	// With no usable directory either, the model name carries the tab.
+	if got := openWithOptions(t, a, GUIOptions{TabLabel: "\t\n"}).item.Text; got != "beta" {
+		t.Errorf("tab = %q, want the model name once both the name and the directory are gone", got)
+	}
+	// And with nothing at all, the tab still says something.
+	if got := (&GUI{}).label(); got != "session" {
+		t.Errorf("label() = %q, want the last-resort name", got)
+	}
+}
+
+// TestGUITabDecorationsOutsideTheClip pins which half of a tab's text the budget
+// governs. The marker and the job count say what state a session is in, and they
+// are added outside the name's allowance: saving one rune of a task the human
+// cannot read at this width anyway, by dropping the sign that a prompt is
+// waiting unanswered, trades the cosmetic problem for the real one.
+func TestGUITabDecorationsOutsideTheClip(t *testing.T) {
+	a := newTestWindow(t, "yolo", "alpha")
+	b := openWithOptions(t, a, GUIOptions{TabLabel: strings.Repeat("task ", 20), Jobs: &busyJobs{live: 2}})
+	b.setAttention(true)
+
+	got := b.item.Text
+	if !strings.HasPrefix(got, "⚠ ") {
+		t.Errorf("tab = %q, want the attention marker kept", got)
+	}
+	if !strings.HasSuffix(got, "· 2 jobs") {
+		t.Errorf("tab = %q, want the work in flight kept", got)
+	}
+	name := strings.TrimSuffix(strings.TrimPrefix(got, "⚠ "), " · 2 jobs")
+	if n := len([]rune(name)); n > maxTabLabel {
+		t.Errorf("name part %q is %d runes, over the %d budget", name, n, maxTabLabel)
+	}
+	if strings.Contains(name, "\n") || strings.Contains(name, "  ") {
+		t.Errorf("name part %q is not folded onto one line", name)
+	}
+}
+
+// TestClipLabelCutsOnRunes is the helper's own contract. The strings reaching it
+// are user text - an initial prompt, a model-chosen subagent name - so the
+// budget counts characters and not bytes, and a cut through a multi-byte rune
+// would write mojibake into the one place the human uses to tell sessions apart.
+func TestClipLabelCutsOnRunes(t *testing.T) {
+	for _, tt := range []struct {
+		name, in, want string
+	}{
+		{"short", "worker", "worker"},
+		{"at budget", "exactly-twenty-abcde", "exactly-twenty-abcde"},
+		{"one over", "exactly-twenty-abcdef", "exactly-twenty-abcd…"},
+		{"marks the cut", strings.Repeat("x", 200), strings.Repeat("x", 19) + "…"},
+		{"folds newlines", "first line\nsecond line\ttabbed", "first line second l…"},
+		{"trims padding", "   padded    name   ", "padded name"},
+		{"no mark after a space", "one two three four five", "one two three four…"},
+		{"astral rune", strings.Repeat("\U0001F680", 30) + " done", strings.Repeat("\U0001F680", 19) + "…"},
+	} {
+		got := clipLabel(tt.in)
+		if got != tt.want {
+			t.Errorf("%s: clipLabel(%q) = %q, want %q", tt.name, tt.in, got, tt.want)
+		}
+		if n := len([]rune(got)); n > maxTabLabel {
+			t.Errorf("%s: clipLabel produced %d runes, over the %d budget", tt.name, n, maxTabLabel)
+		}
+		if !utf8.ValidString(got) {
+			t.Errorf("%s: clipLabel(%q) = %q, which is not valid UTF-8", tt.name, tt.in, got)
+		}
+	}
+
+	// A wide-script name gets the same character allowance, not a smaller one
+	// carved out of its bytes.
+	cjk := "日本語のセッションタイトルは長くできますよ"
+	if got := clipLabel(cjk); !utf8.ValidString(got) || len([]rune(got)) != maxTabLabel {
+		t.Errorf("clipLabel(%q) = %q, want %d valid runes", cjk, got, maxTabLabel)
 	}
 }
 

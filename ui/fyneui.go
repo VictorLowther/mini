@@ -245,21 +245,60 @@ func (g *GUI) InstallHooks() error {
 	return nil
 }
 
+// maxTabLabel is how much of a session's name the strip is allowed to show.
+//
+// A tab is a fixed-width control in a row that has to hold every session in the
+// window, and DocTabs pushes anything past the window's width into an overflow
+// menu - so one wide tab hides its neighbours entirely. The names arriving here
+// are far wider than that: a resumed session's name is its stored title, which
+// is the first line of whatever the human typed at the start, capped at 200
+// runes (session.cappedFirstLine). Twenty is enough to tell a checkout, a model
+// or a task apart at a glance and narrow enough to keep a strip of several usable.
+const maxTabLabel = 20
+
+// clipLabel fits a name into maxTabLabel runes, marking the cut with an ellipsis
+// so a shortened tab reads as shortened rather than as a mysteriously terse name.
+//
+// It counts runes and not bytes on purpose: these strings are user text - an
+// initial prompt, a model-chosen subagent name - and slicing a multi-byte
+// character in half puts mojibake in the one place the human looks to tell
+// sessions apart. Whitespace is folded to single spaces first, because a tab
+// button does not wrap and a newline in a name would render as a control glyph.
+func clipLabel(text string) string {
+	text = strings.Join(strings.Fields(text), " ")
+	if r := []rune(text); len(r) > maxTabLabel {
+		// Trim before the mark so the ellipsis ends the last real word instead
+		// of hanging off a space, which at this width is a visible gap.
+		return strings.TrimRight(string(r[:maxTabLabel-1]), " ") + "…"
+	}
+	return text
+}
+
 // label is the tab's title: what actually tells two tabs apart. A top-level
 // session names its model until the host hands over a working directory and a
 // name (§5.15, and increment 3 is what makes a second top-level tab possible);
 // a subagent is named by the spawner, and that name is the only thing the human
 // has to go on.
+//
+// The name is clipped to maxTabLabel; the decorations that say *what kind of
+// state* the tab is in - the attention marker, the hold, the work in flight - are
+// added outside that budget, because they are two runes each and dropping a
+// session's pending prompt to make room for a letter of its task would trade a
+// cosmetic problem for a real one.
 func (g *GUI) label() string {
-	text := g.tabLabel
+	// Clipped as each candidate is read rather than once at the end, so that a
+	// name which is only whitespace falls through to the next candidate instead
+	// of becoming a tab with no text at all: clipLabel folds it away, and an
+	// unnamed tab says nothing about the session behind it.
+	text := clipLabel(g.tabLabel)
 	if text == "" {
 		// The repository is what tells two top-level tabs apart; the model is
 		// already in the transcript header and the footer, and a strip that
 		// repeats it tells nobody which window is which checkout.
 		if base := filepath.Base(g.dir); base != "" && base != "." && base != string(filepath.Separator) {
-			text = base
+			text = clipLabel(base)
 		} else {
-			text = g.modelName
+			text = clipLabel(g.modelName)
 		}
 	}
 	if text == "" {
@@ -447,13 +486,16 @@ func (g *GUI) Message(m model.Message) {
 	if !ok {
 		return
 	}
-	// Steering is echoed the instant it is typed (a right-justified bubble);
-	// the queued message reaching the history is the same text, so it does
-	// not get a second card.
-	if b.kind == "user" && b.subtype == "UserSteering" {
-		return
-	}
-	g.post(func() { g.v.commitBlock(b) })
+	g.post(func() {
+		// A message that has been waiting below the work in flight takes its
+		// place in the stream here: the waiting card goes, the delivered one
+		// arrives unmarked, at the position the history put it. Removing before
+		// committing is what makes this one card rather than two, and it happens
+		// even for a row that was never drawn waiting - a resumed session, or a
+		// queue that predates the card - so no delivered message can go unshown.
+		g.v.takePending(b)
+		g.v.commitBlock(b)
+	})
 }
 
 // blockFor maps one message through the shared messageBlock: live and resumed
@@ -463,10 +505,22 @@ func (g *GUI) blockFor(m model.Message) (block, bool, bool) {
 	task := g.task
 	g.mu.Unlock()
 	return messageBlock(m, g.AssistantHeader(), task, func() {
-		// The live area held the streamed text; this message supersedes it.
-		g.mu.Lock()
-		g.stream = streamState{}
-		g.mu.Unlock()
+		// A row reaching the transcript means the model call that was streaming
+		// is over, and the next call must start from an empty buffer rather than
+		// appending to this one (ui/blocks.go).
+		//
+		// The retirement is *posted* rather than done inline, because the chunks
+		// of the turn just ending are already in this same queue and each one
+		// paints from these buffers. Clearing here could drain them first and
+		// leave the live area never created - which loses an interrupted turn's
+		// text outright, the very thing the retirement is meant to prevent.
+		// Posting puts the clear behind every chunk already promised and ahead
+		// of any the next call will send.
+		g.post(func() {
+			g.mu.Lock()
+			g.stream = streamState{}
+			g.mu.Unlock()
+		})
 	}, g.jobs)
 }
 
@@ -488,7 +542,11 @@ func (g *GUI) note(text string) {
 	g.post(func() { g.v.appendBlock(block{kind: "note", text: text}) })
 }
 
-// queueSteering appends a user message to the loop's steering queue.
+// queueSteering appends a user message to the loop's steering queue. The card is
+// drawn by MessageQueued, which the loop calls for every queued message: steering
+// and a parent's message to a child are the same kind of thing to the transcript -
+// text the model has not been shown yet - and they must not grow two drawings of
+// it with two rules to keep alike.
 func (g *GUI) queueSteering(text string) {
 	if g.loop == nil {
 		return
@@ -498,6 +556,27 @@ func (g *GUI) queueSteering(text string) {
 		"content": text,
 		"extra":   map[string]any{"interrupt_type": "UserSteering"},
 	})
+}
+
+// MessageQueued implements the queueObserver half of UI: the loop has taken a
+// message it will deliver at the next step boundary, so it joins the waiting
+// region below the cards that are actually in flight.
+//
+// It may be called from any goroutine - this is how a parent's job_send reaches a
+// running child - so everything it does is a read under the session's own lock and
+// a post, exactly like the streaming methods.
+func (g *GUI) MessageQueued(m model.Message) {
+	// The stream must NOT be retired here: a message can be queued while a call
+	// is mid-generation, and the text in those buffers belongs to the turn still
+	// being written. Retirement happens when the row reaches the history.
+	g.mu.Lock()
+	task := g.task
+	g.mu.Unlock()
+	b, ok, _ := messageBlock(m, g.AssistantHeader(), task, func() {}, g.jobs)
+	if !ok {
+		return
+	}
+	g.post(func() { g.v.appendPending(b) })
 }
 
 // RetryNotice tells the transcript that a model call is being retried.

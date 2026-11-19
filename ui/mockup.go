@@ -219,6 +219,13 @@ func mockSamples() []mockCard {
 			stats:     metrics{Tokens: 254, Elapsed: 3.2, Cost: 0.07}},
 		{kind: "user", subtype: "UserRejection", typed: true, text: "no, use printf instead - and do not grep outside the working directory"},
 		{kind: "user", subtype: "UserSteering", text: "We are going to do some redesign. Colored backgrounds are out, colored outlines are in."},
+		// The same kind of message while it waits, and the harness's own: the loop
+		// has been told and has not taken it, so the card carries "pending" and
+		// belongs to the region below the work in flight. Both are here because the
+		// difference between a delivered turn and a waiting one is now carried by
+		// the label, and a label worth reading has to be looked at.
+		{kind: "user", subtype: "UserSteering", queued: true, text: "and keep the outline hues - only drop the fills"},
+		{kind: "user", subtype: "ParentMessage", queued: true, text: "stop the training run and report where it got to"},
 		// The pair that used to read alike, and the reason authorship is carried
 		// rather than inferred. Both arrive with no wrapper now - the harness
 		// stopped writing sentences in the human's voice - so what separates them
