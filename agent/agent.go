@@ -313,7 +313,7 @@ type Loop struct {
 	autoCompactOff bool
 	overflowBudget int
 	lastCtxTokens  int
-	tokensSent     int
+	tokensIn       int
 	tokensOut      int
 	costIn         float64
 	costOut        float64
@@ -1124,17 +1124,17 @@ type Snapshot struct {
 	Cost    float64
 	CostIn  float64
 	CostOut float64
-	// TokensOut is what the model wrote across the run: completion tokens are
-	// genuinely additive, so this sums to something a reader can use.
+	// TokensIn is what the run made the model read: each call's prompt minus the
+	// prefix that call served from KV cache (model.UncachedPromptTokens), summed.
+	// prompt_tokens itself cannot be summed and called input - every call re-sends
+	// the whole projected context, so across a 40-step loop that total is about
+	// twenty times the ctx figure beside it - but the uncached suffix of each call
+	// is genuinely additive, and it is the same count cost_in is priced on. So the
+	// money and the token total in this group are two views of one quantity, and a
+	// card's per-step "in:" is one term of it.
+	TokensIn int
+	// TokensOut is what the model wrote across the run.
 	TokensOut int
-	// TokensSent is the prompt tokens of every call added together - what the
-	// run put on the wire. It is NOT the size of the context and must not be
-	// labelled "input": each call re-sends the whole projected context, so over
-	// a 40-step tool loop this figure is roughly twenty times the ctx the same
-	// footer shows, and a reader who is told it is "in" concludes the counter is
-	// broken. It is the same basis the priced input half is computed on, which is
-	// why the two belong together and neither belongs on a card.
-	TokensSent int
 	// ModelTokPerSec is the last call's generation speed. Instantaneous by
 	// nature, unlike the totals above, and labelled tok/s so it cannot be read
 	// as one.
@@ -1178,6 +1178,21 @@ func (l *Loop) Running() bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.running
+}
+
+// InTurn reports whether a step is executing: the model call, or the actions it
+// asked for. It is the same fact the esc key acts on - CancelTurn cancels exactly
+// this handle, and Run clears it the moment the step returns - so it is not a new
+// notion of busyness with a second chance to drift.
+//
+// What it distinguishes is a loop that is *working* from one that is merely still
+// inside Run: a loop parked at a step boundary holding for /resume, or parked on a
+// prompt waiting for a human, has no turn in flight, and nothing is cut short by
+// leaving it.
+func (l *Loop) InTurn() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.cancelTurn != nil
 }
 
 // CancelTurn aborts the command that is running right now, the way Ctrl+C
@@ -1709,7 +1724,19 @@ func (l *Loop) handleUncaught(err error) {
 	})
 }
 
+// exitStatusName classifies an uncaught error for the exit row, the store's
+// exit_status column and the report a parent reads about its child.
+//
+// Cancellation is called what it is. Every interactive quit reaches here as
+// context.Canceled - the answer to a prompt fails the moment the run's context
+// ends - and the fallthrough name made that read "RuntimeError", so a session the
+// human simply left produced a row saying the program had failed, and the exit card
+// printed "✓ RuntimeError" beside "context canceled". Nothing failed, and a report
+// that says otherwise is worse than no report.
 func exitStatusName(err error) string {
+	if errors.Is(err, context.Canceled) {
+		return model.KindCancelled
+	}
 	var api *model.APIError
 	if errors.As(err, &api) {
 		return "APIError"
@@ -1845,11 +1872,12 @@ func (l *Loop) Query(ctx context.Context) (model.Message, error) {
 func (l *Loop) recordCostSplit(extra map[string]any) {
 	l.costIn += config.Float(extra, "cost_in", 0)
 	l.costOut += config.Float(extra, "cost_out", 0)
-	// Per-request usage, summed. prompt_tokens on a request is the entire
-	// context that call re-sent, so this accumulates the whole conversation once
-	// per turn - the reason the footer calls it sent and not in.
+	// Summed per-step usage. Input is the uncached suffix of each request rather
+	// than its whole prompt, for the reason on Snapshot.TokensIn - and because it
+	// is the same count cost_in is priced from, these two totals always describe one
+	// quantity rather than agreeing by luck.
 	usage, _ := extra["model_stats"].(map[string]any)
-	l.tokensSent += int(config.Float(usage, "prompt_tokens", 0))
+	l.tokensIn += model.UncachedPromptTokens(usage)
 	l.tokensOut += int(config.Float(usage, "completion_tokens", 0))
 }
 
@@ -1859,7 +1887,7 @@ func (l *Loop) recordCostSplit(extra map[string]any) {
 // one figure that is legitimately about a single call.
 func progressOf(l *Loop, msg model.Message) Snapshot {
 	snap := Snapshot{Calls: l.NCalls, Cost: l.Cost,
-		TokensSent: l.tokensSent, TokensOut: l.tokensOut,
+		TokensIn: l.tokensIn, TokensOut: l.tokensOut,
 		CostIn: l.costIn, CostOut: l.costOut}
 	extra, _ := msg["extra"].(map[string]any)
 	resp, _ := extra["response"].(map[string]any)

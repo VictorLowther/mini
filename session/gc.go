@@ -162,6 +162,19 @@ func (p GCPlan) Sessions() int {
 	return n
 }
 
+// treeUnitSQL names the tree a session row belongs to: its root, falling back to
+// the row itself when root_id was never backfilled. Every query that asks a
+// question about a tree - the sweep's idleness, the picker's recency column - groups
+// by this one expression, so a row cannot be in one tree for one reader and another
+// tree for the next.
+const treeUnitSQL = `COALESCE(NULLIF(s.root_id, ''), s.id)`
+
+// treeLastUsedSQL is when that tree last moved, in unix milliseconds: the newest
+// updated_at over every member, subagents included. It is deliberately the MAX over
+// the group rather than the root's own column, because a parent whose child is still
+// working is not idle and must not be listed or collected as though it were.
+const treeLastUsedSQL = `MAX(s.updated_at)`
+
 // treeRow is one grouped row of the candidate query.
 type treeRow struct {
 	root     string
@@ -184,13 +197,13 @@ type treeRow struct {
 func (s *Store) PlanGC(cfg GCConfig, liveOwner func(pid int) bool) (GCPlan, error) {
 	plan := GCPlan{Config: cfg}
 	rows, err := s.db.Query(`
-		SELECT COALESCE(NULLIF(s.root_id, ''), s.id) AS unit,
+		SELECT ` + treeUnitSQL + ` AS unit,
 		       COALESCE(NULLIF(r.project, ''), NULLIF(s.project, ''), '') AS project,
-		       MAX(s.updated_at) AS last_used,
+		       ` + treeLastUsedSQL + ` AS last_used,
 		       COUNT(*) AS members,
 		       GROUP_CONCAT(s.id, ',') AS ids
 		FROM sessions s
-		LEFT JOIN sessions r ON r.id = COALESCE(NULLIF(s.root_id, ''), s.id)
+		LEFT JOIN sessions r ON r.id = ` + treeUnitSQL + `
 		GROUP BY unit
 		ORDER BY last_used DESC, unit ASC`)
 	if err != nil {

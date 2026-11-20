@@ -10,9 +10,13 @@ import (
 	"strings"
 	"testing"
 
+	"uuid"
+
 	"github.com/VictorLowther/mini/agent"
+	"github.com/VictorLowther/mini/host"
 	"github.com/VictorLowther/mini/model"
 	"github.com/VictorLowther/mini/session"
+	"github.com/VictorLowther/mini/ui"
 )
 
 func fixtureServer(t *testing.T, names ...string) *httptest.Server {
@@ -602,5 +606,183 @@ func TestNeedsFirstTimeSetup(t *testing.T) {
 	t.Setenv("MINI_CONFIGURED", "true")
 	if needsFirstTimeSetup(unnamed) {
 		t.Error("a completed wizard was ignored")
+	}
+}
+
+// TestRestorePlanSkipsWhatTheWindowAlreadyHolds is the restore's policy on its own,
+// with no store, server or canvas: a displayed session needs a tab unless something
+// in this process is already driving it, because host refuses a second handle on one
+// id rather than let a session be reaped twice and its jobs never swept.
+func TestRestorePlanSkipsWhatTheWindowAlreadyHolds(t *testing.T) {
+	dir := t.TempDir()
+	st, err := session.Open(filepath.Join(dir, "sessions.db"), filepath.Join(dir, "tcr"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	mk := func(title string) session.Row {
+		r := session.Row{ID: uuid.NewV7(), Title: title, Project: "/p", Kind: "top"}
+		sess, err := st.Create(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return sess.Row
+	}
+	primary := mk("the one the CLI opened")
+	gone := mk("closed last time")
+	child := mk("a helper that was open too")
+	rows := []session.Row{primary, gone, child}
+
+	plan := restorePlan(rows, primary.ID.String(), func(id uuid.UUID) bool { return id == child.ID })
+	if len(plan) != 1 || plan[0].ID != gone.ID {
+		t.Errorf("restore plan = %+v, want just %q", plan, gone.Title)
+	}
+	// Order is the strip's, because the point of restoring is that the window
+	// comes back the way it was left.
+	plan = restorePlan([]session.Row{gone, child}, "", nil)
+	if len(plan) != 2 || plan[0].ID != gone.ID || plan[1].ID != child.ID {
+		t.Errorf("restore plan lost the strip order: %+v", plan)
+	}
+	// And a session that was still displayed when the process died comes back
+	// whatever its exit state - the row the plan is built from is selected by the
+	// store for exactly that reason.
+	if empty := restorePlan(nil, "", nil); len(empty) != 0 {
+		t.Errorf("restore plan on nothing displayed = %+v, want empty", empty)
+	}
+}
+
+// TestSessionGUICarriesWhatATabMustReplay pins the line that connects a resumed
+// conversation to the window showing it. host loads the stored turns into the loop
+// for every session it resumes - `mini -r`, the picker, the restore - and sessionGUI
+// is how each of them reaches a tab. It used to carry the model and the identity but
+// not the history, so only the CLI's own first session drew its transcript and every
+// reopened or restored tab opened blank over a conversation the model could already
+// see.
+func TestSessionGUICarriesWhatATabMustReplay(t *testing.T) {
+	msgs := []model.Message{
+		{"role": "user", "content": "the task", "extra": map[string]any{"turn": int64(1)}},
+		{"role": "assistant", "content": "the work it did", "extra": map[string]any{"cost": 1.0}},
+	}
+	hs := &host.Session{ID: uuid.NewV7(), ResumeMsgs: msgs, ResumeNote: "resumed session (2 turns)"}
+
+	o := sessionGUI(hs, "mini")
+	if len(o.Resume) != len(msgs) {
+		t.Errorf("GUIOptions.Resume carried %d turns, want the stored %d", len(o.Resume), len(msgs))
+	}
+	if o.ResumeNote == "" {
+		t.Error("the note naming the session that was loaded was dropped")
+	}
+	// A session with nothing to replay must say so by carrying nothing, rather
+	// than showing whatever the process happened to resume last.
+	if fresh := sessionGUI(&host.Session{ID: uuid.NewV7()}, "mini"); len(fresh.Resume) != 0 {
+		t.Errorf("a new session arrived with %d turns to replay", len(fresh.Resume))
+	}
+}
+
+// TestReopenCandidatesAreTopLevelAndTreeFresh is the picker's list at the source:
+// rows for the conversations a human goes looking for and none for the helpers they
+// made - a child is restored with its parent, not chosen beside it - and each row
+// stamped with when its tree last moved rather than when its own row was written.
+//
+// The second half is the one that decides whether the list is usable: two attempts at
+// the same task in the same checkout are chosen by recency, and the attempt that
+// delegated the work an hour ago is the more recent one, whatever its own row says.
+func TestReopenCandidatesAreTopLevelAndTreeFresh(t *testing.T) {
+	dir := t.TempDir()
+	st, err := session.Open(filepath.Join(dir, "sessions.db"), filepath.Join(dir, "tcr"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	old := int64(1_700_000_000_000)
+	parent, err := st.Create(session.Row{ID: uuid.NewV7(), Workdir: "/w", Project: "/p",
+		ModelName: "test", Title: "the parent", UpdatedAt: old})
+	if err != nil {
+		t.Fatal(err)
+	}
+	quiet, err := st.Create(session.Row{ID: uuid.NewV7(), Workdir: "/w", Project: "/q",
+		ModelName: "test", Title: "no helpers", UpdatedAt: old + 1000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	child, err := st.Create(session.Row{ID: uuid.NewV7(), ParentID: parent.ID.String(),
+		Kind: session.KindSubagent, Workdir: "/w", Project: "/p", ModelName: "test",
+		Title: "the helper", UpdatedAt: old + 60_000})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	r := &miniRun{Store: st}
+	got := r.reopenCandidates()
+	byID := map[string]ui.SessionSummary{}
+	for _, row := range got {
+		if row.ID == child.ID.String() {
+			t.Fatalf("the picker offered %q, and a subagent is not a row to choose", row.Title)
+		}
+		byID[row.ID] = row
+	}
+	if len(got) != 2 {
+		t.Fatalf("the picker offered %d rows, want the two top-level sessions", len(got))
+	}
+	if byID[parent.ID.String()].LastActive != old+60_000 {
+		t.Errorf("the parent is stamped %v, want its child's %v",
+			byID[parent.ID.String()].LastActive, old+60_000)
+	}
+	if byID[quiet.ID.String()].LastActive != quiet.UpdatedAt {
+		t.Errorf("a session with no children lost its own time: %v", byID[quiet.ID.String()].LastActive)
+	}
+}
+
+// TestReopenWithIsTheOpenSubagentsInStripOrder is the composition half of restoring a
+// row: the tabs that were open with the parent come back with it, in the order the
+// strip held them, and the ones the human had already closed do not.
+func TestReopenWithIsTheOpenSubagentsInStripOrder(t *testing.T) {
+	dir := t.TempDir()
+	st, err := session.Open(filepath.Join(dir, "sessions.db"), filepath.Join(dir, "tcr"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	parent, err := st.Create(session.Row{ID: uuid.NewV7(), Workdir: "/w", Project: "/p",
+		ModelName: "test", Title: "the parent"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mk := func(title string) *session.Session {
+		kid, err := st.Create(session.Row{ID: uuid.NewV7(), ParentID: parent.ID.String(),
+			Kind: session.KindSubagent, Workdir: "/w", Project: "/p", ModelName: "test",
+			Title: title})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return kid
+	}
+	left := mk("closed before quitting")
+	first := mk("leftmost")
+	second := mk("rightmost")
+	for _, pair := range []struct {
+		sess *session.Session
+		ord  int
+	}{{second, 3}, {left, 2}, {first, 1}} {
+		if err := st.SetShownOrder(pair.sess.ID.String(), pair.ord); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := st.SetShownOrder(left.ID.String(), 0); err != nil {
+		t.Fatal(err)
+	}
+
+	r := &miniRun{Store: st}
+	got := r.reopenWith(parent.ID.String())
+	want := []string{first.ID.String(), second.ID.String()}
+	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+		t.Errorf("reopenWith = %v, want the two open children in strip order %v", got, want)
+	}
+	// A session nobody displayed beside has nothing to bring back - and no error.
+	if none := r.reopenWith(second.ID.String()); len(none) != 0 {
+		t.Errorf("reopenWith on a childless id = %v, want empty", none)
 	}
 }

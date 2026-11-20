@@ -79,6 +79,26 @@ CREATE TABLE IF NOT EXISTS sessions (
 	-- discarded. A refusal is cheaper than a lease and strictly better than a
 	-- silent wrong answer.
 	opened_by   INTEGER NOT NULL DEFAULT 0,
+	-- shown_order is the desktop's memory of which sessions its tab strip was
+	-- holding: 0 means not displayed, and any positive value means it was, the
+	-- number being its position in the strip when last written. One column
+	-- carries both facts because the second is meaningless without the first,
+	-- and because bringing three tabs back in the order the human left them is
+	-- the difference between "your sessions came back" and "some sessions came
+	-- back". Values need only be monotone, not dense - a closed tab leaves a
+	-- gap, and an ordering survives gaps - but the window renumbers the strip on
+	-- every attach and close regardless, which keeps the column self-healing
+	-- after a crash instead of accumulating positions nothing holds.
+	--
+	-- It is window state, not a claim about the present. A process that died
+	-- leaves nonzero values behind, deliberately: restoring what was running
+	-- regardless of how it ended is exactly the crash case, so this column is
+	-- not filtered by exit_status and must not start to be. A caller deciding
+	-- what to *offer* therefore asks which sessions this window holds right now
+	-- rather than reading this column - a stale nonzero is normal, not a lock.
+	-- Only a GUI writes it: batch and print runs leave 0, so a scripted session
+	-- never resurrects into somebody's window.
+	shown_order INTEGER NOT NULL DEFAULT 0,
 	created_at  INTEGER NOT NULL,
 	updated_at  INTEGER NOT NULL
 );
@@ -225,6 +245,10 @@ func Open(path, tcrBase string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
+	if err := migrateSessionShown(db); err != nil {
+		db.Close()
+		return nil, err
+	}
 	return &Store{db: db, tcrBase: tcrBase, pid: os.Getpid()}, nil
 }
 
@@ -307,6 +331,29 @@ func migrateSessionLineage(db *sql.DB) error {
 		if _, err := db.Exec(idx); err != nil {
 			return fmt.Errorf("session store: lineage index: %w", err)
 		}
+	}
+	return nil
+}
+
+// migrateSessionShown adds the tab-strip column to a sessions table that predates
+// it. A database written before any GUI could hold more than one session has
+// nothing to remember, so every row defaults to 0 - not displayed - and the
+// first window to open a session from it starts the record from there.
+//
+// It reads column presence through sessionColumnsPresent rather than matching the
+// stored DDL the way migrateSessionOwner above does: column presence is a fact,
+// and a string match on spacing is the guess that has already passed its own test
+// and failed against a real database once in this file.
+func migrateSessionShown(db *sql.DB) error {
+	have, err := sessionColumnsPresent(db)
+	if err != nil {
+		return err
+	}
+	if have["shown_order"] {
+		return nil
+	}
+	if _, err := db.Exec(`ALTER TABLE sessions ADD COLUMN shown_order INTEGER NOT NULL DEFAULT 0`); err != nil {
+		return fmt.Errorf("session store: add sessions.shown_order: %w", err)
 	}
 	return nil
 }
@@ -464,6 +511,10 @@ type Row struct {
 	Cost       float64
 	NCalls     int
 	ExitStatus string
+	// ShownOrder is the tab-strip position a GUI last held this session at, 0
+	// when no window is showing it. See the schema note: it is memory, not a
+	// lock, and a stale nonzero after a crash is the point of it.
+	ShownOrder int
 	CreatedAt  int64
 	UpdatedAt  int64
 }
@@ -474,7 +525,10 @@ type Session struct {
 	store *Store
 }
 
-const sessionColumns = "id, parent_id, root_id, kind, title, workdir, project, model, cost, n_calls, exit_status, created_at, updated_at"
+// sessionColumns is the one projection every reader of the table uses, so a new
+// column is added in one place - and scanSession below must gain the matching
+// destination in the same order; that pairing is the whole contract.
+const sessionColumns = "id, parent_id, root_id, kind, title, workdir, project, model, cost, n_calls, exit_status, shown_order, created_at, updated_at"
 
 func scanSession(sc interface{ Scan(dest ...any) error }) (Row, error) {
 	var (
@@ -484,7 +538,7 @@ func scanSession(sc interface{ Scan(dest ...any) error }) (Row, error) {
 	)
 	if err := sc.Scan(&id, &parentID, &r.RootID, &r.Kind, &r.Title,
 		&r.Workdir, &r.Project, &r.ModelName,
-		&r.Cost, &r.NCalls, &r.ExitStatus, &r.CreatedAt, &r.UpdatedAt); err != nil {
+		&r.Cost, &r.NCalls, &r.ExitStatus, &r.ShownOrder, &r.CreatedAt, &r.UpdatedAt); err != nil {
 		return Row{}, err
 	}
 	r.ParentID = parentID.String // a NULL parent - a top-level session - reads ""
@@ -689,6 +743,119 @@ func (s *Store) Children(parentID string) ([]Row, error) {
 WHERE parent_id = ? ORDER BY created_at ASC, id ASC`, parentID)
 	if err != nil {
 		return nil, fmt.Errorf("session store: children: %w", err)
+	}
+	defer rows.Close()
+	var out []Row
+	for rows.Next() {
+		r, err := scanSession(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// TreeActivity is the moment each session tree last moved, keyed by the tree's root
+// id: the newest updated_at over the root and all of its subagents.
+//
+// It is the same aggregate PlanGC groups by, in the same words, so "when was this
+// last active" has one answer in this package. The distinction matters for a list a
+// human chooses from: a parent that dispatched a helper an hour ago and has said
+// nothing since is *not* an hour stale, and showing its own row timestamp would rank
+// the two attempts at a task in the wrong order and invite the human to pick the
+// older one.
+//
+// Every tree is answered, not only the ones listed, because the read is one grouped
+// scan either way; a caller that has the top-level rows in hand looks its own id up.
+func (s *Store) TreeActivity() (map[string]int64, error) {
+	rows, err := s.db.Query(`SELECT ` + treeUnitSQL + ` AS unit, ` + treeLastUsedSQL + ` AS last_used
+FROM sessions s GROUP BY unit`)
+	if err != nil {
+		return nil, fmt.Errorf("session store: tree activity: %w", err)
+	}
+	defer rows.Close()
+	out := map[string]int64{}
+	for rows.Next() {
+		var unit string
+		var at int64
+		if err := rows.Scan(&unit, &at); err != nil {
+			return nil, fmt.Errorf("session store: scan tree activity: %w", err)
+		}
+		out[unit] = at
+	}
+	return out, rows.Err()
+}
+
+// OpenSubagents lists the children a window was displaying when their parent was
+// open, in strip order, oldest position first.
+//
+// This is what makes restoring a top-level session restore the tabs that belonged to
+// it: a helper the human had open beside its parent was being read, and a strip that
+// comes back with the parent alone has lost half of it. "Open" is the strip's own
+// memory - shown_order, the same column Shown reads for the startup restore, and
+// subject to the same caveat: a process that died leaves its values behind, which is
+// exactly the crash case this serves. A child that was closed before the window went
+// away has shown_order 0 and does not come back, because the human shut that tab on
+// purpose.
+//
+// Children only, and only under one parent: `List` never returns a child row (see
+// Find), and a tree is two levels deep by construction, so one query is the whole
+// set.
+func (s *Store) OpenSubagents(parentID string) ([]Row, error) {
+	rows, err := s.db.Query(`SELECT `+sessionColumns+` FROM sessions
+WHERE parent_id = ? AND shown_order > 0 ORDER BY shown_order ASC, id ASC`, parentID)
+	if err != nil {
+		return nil, fmt.Errorf("session store: open subagents: %w", err)
+	}
+	defer rows.Close()
+	var out []Row
+	for rows.Next() {
+		r, err := scanSession(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// SetShownOrder records that a GUI is displaying this session at strip position
+// order, or - with 0 - that no window holds it any more.
+//
+// The window renumbers its whole strip on every attach and close rather than
+// writing only the changed row. That is a handful of UPDATEs on a handful of tabs,
+// and it buys a column that cannot accumulate two tabs claiming one position after
+// a crash, or drift into ordering that no window ever had.
+func (s *Store) SetShownOrder(id string, order int) error {
+	if order < 0 {
+		order = 0
+	}
+	if _, err := s.db.Exec(`UPDATE sessions SET shown_order = ? WHERE id = ?`, order, id); err != nil {
+		return fmt.Errorf("session store: set shown_order: %w", err)
+	}
+	return nil
+}
+
+// Shown lists every session a window was displaying when it last ran, in strip
+// order - top-level conversations and subagents alike, because to the strip a tab
+// is a tab and the human expects the children back beside their parents.
+//
+// It is deliberately unfiltered by exit_status, kind, project and age: the rule is
+// to bring back what was open however it ended. A session that submitted, was
+// cancelled, or died with the process is still one the human was looking at, and
+// "regardless of the exit state" is what makes the restore complete rather than a
+// guess about which endings are worth recovering.
+//
+// The rows can name sessions another process has since claimed - a second GUI, a
+// batch run that resumed one of them with -r. Callers must therefore treat a
+// refused open as an ordinary per-session outcome, not assume the list is theirs to
+// restore; see host for how that is reported.
+func (s *Store) Shown() ([]Row, error) {
+	rows, err := s.db.Query(`SELECT ` + sessionColumns + ` FROM sessions
+WHERE shown_order > 0 ORDER BY shown_order ASC, id ASC`)
+	if err != nil {
+		return nil, fmt.Errorf("session store: shown: %w", err)
 	}
 	defer rows.Close()
 	var out []Row

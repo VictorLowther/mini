@@ -3,6 +3,8 @@ package host
 import (
 	"os"
 	"testing"
+
+	"uuid"
 )
 
 func alwaysAlive(int) bool { return true }
@@ -67,5 +69,38 @@ func TestOpenRefusesASecondDriverAndAllowsResumeAfterClose(t *testing.T) {
 	// A fresh session in the same process is never blocked by this rule.
 	if resumeBlocked(os.Getpid(), os.Getpid(), alwaysAlive) {
 		t.Fatal("our own pid must not block us")
+	}
+}
+
+// TestDeletableRefusesWhatIsBeingDriven is the guard the GUI's collection pane leans
+// on. `mini sessions rm` has never asked this question because it runs and exits; a
+// window intends to keep writing, and Store.Delete takes the subtree and the result
+// directories with it, so deleting a session out from under its own tab leaves a
+// conversation that cannot save its next turn and jobs whose rows vanish mid-flight.
+//
+// The foreign-holder half of the rule is TestResumeBlocked's, reached here by the same
+// function, so only the three cases this method adds are covered below: driven here,
+// closed here, and never held at all.
+func TestDeletableRefusesWhatIsBeingDriven(t *testing.T) {
+	p, base := newProcess(t)
+	top, err := p.Open(Spec{Config: yolo(t, testConfig(t)), Workdir: base, Project: base, Model: scripted(0)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Deletable(top.ID); err == nil {
+		t.Error("a session this process is driving was reported deletable")
+	}
+	// A row no process holds is fair game, and an id the store has never heard of is
+	// not this function's problem to answer - the delete itself will say so.
+	if err := p.Deletable(uuid.NewV7()); err != nil {
+		t.Errorf("an unheld id was refused: %v", err)
+	}
+	// And closing the tab is what makes it deletable: the claim is released on the
+	// way out, and a session the human shut is theirs to collect.
+	if err := top.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	if err := p.Deletable(top.ID); err != nil {
+		t.Errorf("after its tab closed the session is still not deletable: %v", err)
 	}
 }

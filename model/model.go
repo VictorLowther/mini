@@ -186,6 +186,11 @@ const (
 	KindFormatError       = "FormatError"
 	KindRepeatedFormatErr = "RepeatedFormatError"
 	KindUserInterruption  = "UserInterruption"
+	// KindCancelled is a run whose context ended - the human quit, the window
+	// closed, a parent ended the child. It is not a failure, and it is not the
+	// same event as an interruption of one turn: the run is over, and nothing
+	// went wrong.
+	KindCancelled = "Cancelled"
 )
 
 // UserTypedKey is the extra key that says "the human spoke this text themselves".

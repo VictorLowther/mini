@@ -45,13 +45,29 @@ session ran under was never recorded.
 
 By default the config comes from the embedded `mini.yaml`; passing `-c`
 replaces that default file. Point `-m`/`--url` at a sushi server (default
-`http://127.0.0.1:1234`).
+`http://127.0.0.1:1234`), and give it a credential with `model.api_key` /
+`MINI_API_KEY` if the server asks for one — it is sent as `Authorization: Bearer …`
+and is kept out of trajectories, prompt templates, and the log.
+
+Provider configuration lives in the global `.env` (`mini config path`), which is what
+the first-run wizard writes. Run `mini config setup` in a terminal, or let the desktop
+window ask you: endpoint first, then the models that endpoint lists, then a one-word
+test prompt against the model you chose. Nothing is saved until the model answers.
 
 The GUI is compiled into every build, so the toolchain always needs CGO and
 the platform's OpenGL/Metal headers (on linux: `libgl1-mesa-dev xorg-dev`).
 When stdout is not a terminal — or with `-p` — `mini` skips the window and
 runs headless on plain stdout with prompts on stdin, which is what scripts and
 the test suite use.
+
+### Starting
+
+A bare `mini` on a desktop opens a window containing **no conversation**. It does not
+write a session row, claim one, or fetch a context window in whichever directory happened
+to be current before you said what you wanted; the tabs you quit with come back if there
+were any, the setup pane appears if the provider is not configured yet, and otherwise you
+get the form that starts a session wherever you name. `mini -t "…"` and `mini -r` each
+name a conversation, and each still gets one built immediately.
 
 ### The window
 
@@ -75,6 +91,17 @@ Ctrl+Q, or the menu), or closing the window; Enter sends, Shift+Enter (or
 ⌥Enter on macOS) adds a newline — multi-line input is a keystroke, not a mode.
 Thinking toggles with ⌃⌘T on macOS (plain ⌘T stays free for future tabs) and
 Ctrl+T elsewhere.
+
+Session ▸ **Reopen sessions…** lists the conversations this window is not showing —
+top-level only, since a helper is found through the conversation that made it — as four
+columns: a checkbox, the name, the checkout, and when that session's *tree* last moved
+(the same `MAX(updated_at)` the collector uses, so a parent whose helper is still working
+is not listed as idle). Check as many as you like and Restore takes back each one *with*
+the helper tabs that were open beside it. Session ▸ **Delete sessions…** is the same list
+with the other verb: what goes is the session, its subagents, their transcripts and their
+result files, and the first press only arms it. Session ▸ **Set up the model server…**
+reopens the wizard. Every pane lives in one slot in the strip, scrolls, and keeps its
+buttons pinned to the bottom of the pane the way a session keeps its input box.
 
 Two pieces of interface state are sticky, kept in the session database's global
 `settings` table rather than in the config file, which is run configuration that

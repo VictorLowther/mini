@@ -364,16 +364,18 @@ func (h *queueNotifierHooks) OnMessageQueued(m model.Message) {
 }
 
 // pricedTurn is an assistant reply carrying what a real server reports: the usage
-// counts, and the priced halves of the cost the model computed from them.
-func pricedTurn(in, out int, costIn, costOut float64) model.Message {
+// counts, including how much of the prompt the KV cache served, and the priced
+// halves of the cost the model computed from them.
+func pricedTurn(prompt, cached, completion int, costIn, costOut float64) model.Message {
 	m := turn("working", "echo hi")
 	e := model.Extra(m)
 	e["cost"] = costIn + costOut
 	e["cost_in"] = costIn
 	e["cost_out"] = costOut
 	e["model_stats"] = map[string]any{
-		"prompt_tokens": float64(in), "completion_tokens": float64(out),
-		"total_tokens": float64(in + out),
+		"prompt_tokens": float64(prompt), "completion_tokens": float64(completion),
+		"total_tokens":          float64(prompt + completion),
+		"prompt_tokens_details": map[string]any{"cached_tokens": float64(cached)},
 	}
 	return m
 }
@@ -386,9 +388,13 @@ func pricedTurn(in, out int, costIn, costOut float64) model.Message {
 // traffic sent rather than as input size, and the money keeps an in/out split that
 // is genuinely additive because it is billed per request.
 func TestRunTotalsAreCumulativeAndSplit(t *testing.T) {
+	// Two calls on a growing conversation: the second re-sent the first's whole
+	// 1000-token prompt and added 100 tokens of its own. Summing prompt_tokens
+	// would report 2100 read; 1100 is what the run actually made the model read,
+	// and it is the basis the priced input half is computed on.
 	m := &model.Deterministic{CostPerCall: 1, Outputs: []model.Message{
-		pricedTurn(1000, 34, 0.001, 0.0002),
-		pricedTurn(1000, 34, 0.001, 0.0002),
+		pricedTurn(1000, 0, 34, 0.001, 0.0002),
+		pricedTurn(1100, 1000, 68, 0.0001, 0.0004),
 		done("ok"),
 	}}
 	l := newLoop(t, m, &env.Local{Timeout: 5 * time.Second}, func(c *Config) { c.ConfirmExit = false })
@@ -396,16 +402,14 @@ func TestRunTotalsAreCumulativeAndSplit(t *testing.T) {
 		t.Fatal(err)
 	}
 	snap := l.Snapshot()
-	// 2000, not 1000: the two calls each re-sent a 1000-token prompt, so the run
-	// put 2000 tokens on the wire. That is what TokensSent means and why the
-	// footer refuses to call it "input" - the context never grew past 1000 - and
-	// it is the same basis cost_in is priced on, so the two agree.
-	if snap.TokensSent != 2000 || snap.TokensOut != 68 {
-		t.Errorf("tokens = %d sent / %d out, want 2000 / 68 - two calls, not the last one",
-			snap.TokensSent, snap.TokensOut)
+	if snap.TokensIn != 1100 {
+		t.Errorf("TokensIn = %d, want 1100 - the re-sent prefix counted once, not twice", snap.TokensIn)
 	}
-	if math.Abs(snap.CostIn-0.002) > 1e-12 || math.Abs(snap.CostOut-0.0004) > 1e-12 {
-		t.Errorf("cost split = %v in / %v out, want 0.002 / 0.0004", snap.CostIn, snap.CostOut)
+	if snap.TokensOut != 102 {
+		t.Errorf("TokensOut = %d, want 102 across both calls, not the last call's 68", snap.TokensOut)
+	}
+	if math.Abs(snap.CostIn-0.0011) > 1e-12 || math.Abs(snap.CostOut-0.0006) > 1e-12 {
+		t.Errorf("cost split = %v in / %v out, want 0.0011 / 0.0006", snap.CostIn, snap.CostOut)
 	}
 	// The halves have to add up to the figure the limit is compared against, or
 	// the footer shows a breakdown that is not the bill.

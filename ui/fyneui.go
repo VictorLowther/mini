@@ -36,6 +36,11 @@ type GUIOptions struct {
 	// Dir is the working directory this session runs in. It is what tells two
 	// top-level tabs apart, and what the strip's "+" opens a new session beside.
 	Dir string
+	// StartDir is the directory mini was launched in, which a window with no
+	// session uses to suggest where a first one should run. Dir is per-session and
+	// answers "where is this conversation"; this answers "where did the human just
+	// be", and only the second question is still open when the strip is empty.
+	StartDir string
 	// Closer ends this session - its turn, its jobs, its children - and blocks
 	// through the unwind, so its caller runs it off the canvas thread. nil means
 	// the window has no way to stop what it is showing, and closing the tab then
@@ -52,6 +57,63 @@ type GUIOptions struct {
 	// export through, and export then says so instead of writing something nobody
 	// asked for to a path nobody chose.
 	Exporter func(id, path string) (string, error)
+	// SessionID is the sessions row this run writes, shown in the transcript
+	// header, used by /export, and the key the window records tab state against.
+	// It arrives through GUIOptions rather than by a SetSessionID call after
+	// construction because sessionGUI builds every session in the process - the
+	// first one, a spawned child, a sibling from the "+", a reopened one - and an
+	// identity only the CLI's first path remembers is an identity the other three
+	// quietly lack: their headers said nothing, /export answered that there was no
+	// id to export, and a restore could not have written their positions at all.
+	SessionID string
+	// Display records which sessions this window is showing, so the next one can
+	// put them back. nil means nobody is remembering, which is correct for a
+	// window with no store behind it and for every test that does not care.
+	Display Displayed
+	// Resume carries the turns this session continues from, and ResumeNote the
+	// line naming where they came from. They belong to the options for the same
+	// reason SessionID does: sessionGUI assembles every session in the process -
+	// the first one, a spawned child, a sibling from the "+", a reopened one, a
+	// restored one - and a transcript only the CLI's first path could supply is a
+	// transcript every other tab quietly lacks. host loads the stored turns into
+	// the loop for all of them, so a reopened tab had the whole conversation
+	// behind it and a header over an empty window in front: that is the resume
+	// that "lost" the conversation. GUI.Resume stays for a caller building the
+	// front end by hand, which is what --print does.
+	Resume     []model.Message
+	ResumeNote string
+	// Restorer assembles everything one chosen session is worth: itself, and the
+	// subagent tabs that were open beside it when a window was showing it. It is
+	// the picker's whole purpose, and it answers with a set rather than one
+	// GUIOptions because restoring a conversation and leaving its helpers out is
+	// half a restore. Like Opener it blocks - the session row's claim and a
+	// context-window lookup per session - so the window calls it from a goroutine
+	// and posts what comes back.
+	Restorer func(id string) ([]GUIOptions, error)
+	// Candidates lists the sessions that could be reopened - top-level
+	// conversations, newest activity first - for the picker to filter and check.
+	// It runs off the canvas thread for the same reason. It is also what the
+	// collection pane lists: the same rows, the same columns, a different verb.
+	Candidates func() []SessionSummary
+	// Setup writes a provider the wizard validated - the endpoint, the optional
+	// credential and the model that answered a test prompt - to wherever provider
+	// configuration lives, and returns what the file had to say about it. The pane
+	// never touches a config file itself: asking and having are different jobs, and
+	// this one belongs to whoever owns the file. nil means there is nowhere to save,
+	// and the pane says so rather than collecting answers it cannot keep.
+	Setup func(SetupProvider) error
+	// SetupCurrent is what mini would run with as things stand, which is what the
+	// wizard pre-fills: the common first answer to "set your endpoint" is "the one
+	// you already guessed".
+	SetupCurrent SetupProvider
+	// Deleter removes the sessions behind the ids it is given, each with its
+	// subagents, their transcripts and their result files, and answers per id so a
+	// batch of refusals reads as N decisions rather than one abort. It is the
+	// collection pane's whole purpose, it is irreversible, and it blocks on the
+	// database and the filesystem - so the window calls it from a goroutine and
+	// never on the canvas. nil means this window cannot delete, and the pane says
+	// so instead of offering a button that would fail.
+	Deleter func(ids []string) map[string]error
 	// Opener assembles a session for another working directory. It belongs to the
 	// window rather than to the session that carried it first: opening a session
 	// writes to the session store and asks the server for its context window, so
@@ -172,6 +234,63 @@ func NewGUI(o GUIOptions) *GUI {
 // its tab appears as soon as the window gets a turn.
 func (g *GUI) OpenSession(o GUIOptions) (*GUI, error) { return g.sh.openSession(o) }
 
+// ----------------------------------------------------------------- window --
+
+// Window is a mini desktop window seen from outside: the handle needed to open the
+// first session in it, and the thing to block on. A *GUI is one session's front end;
+// a Window owns the shell the front ends live in, and may hold none at all.
+//
+// It exists because a GUI-first start should not have to invent a conversation to
+// have somewhere to put one. `NewGUI` is the older shape - build the window around
+// the session the CLI already opened - and stays that way; `NewWindow` is the one
+// that answers "the human will say what they want next".
+type Window struct{ sh *shell }
+
+// NewWindow builds the window with no session in it.
+//
+// Opening `mini` with no task and no session named used to create a session in
+// whichever directory happened to be current before the human had asked for one: a
+// row written to the store, that row claimed away from any other window, a context
+// window fetched from the server, and a run waiting for a task. None of that is what
+// "I typed mini" means. The window is complete without a session - the strip, the
+// menu bar, the sticky size and the event loop all belong to the shell - so this
+// builds exactly that, and the first tab arrives from the human: from the new-session
+// pane, from the restore, or from a wizard step.
+func NewWindow(o GUIOptions) *Window { return &Window{sh: newShell(o)} }
+
+// OpenSession gives a session a tab in this window. Any goroutine; see
+// GUI.OpenSession for what is made synchronously and what is posted.
+func (w *Window) OpenSession(o GUIOptions) (*GUI, error) { return w.sh.openSession(o) }
+
+// StartRestored and ReportRestoreFailure are the restore's two window-level
+// messages, and they belong to the shell rather than to a tab: the first finds the
+// tab by id instead of being called on it, and the second has to say who failed even
+// when the thing missing is a tab to say it in.
+func (w *Window) StartRestored(id string)                      { w.sh.startRestored(id) }
+func (w *Window) ReportRestoreFailure(label string, err error) { w.sh.reportRestoreFailure(label, err) }
+
+// SessionsOpen is how many conversations this window is holding, which is how a
+// caller decides whether the window arrived on a pane or on a restored tab.
+func (w *Window) SessionsOpen() int { return w.sh.liveSessions() }
+
+// ShowNewSession puts the new-session pane in front of the human: the same form the
+// strip's "+" opens, arrived at by the window rather than by a click. Posted, because
+// the CLI calls it from the goroutine that is doing the restore, and a pane is
+// widget work.
+func (w *Window) ShowNewSession() { w.sh.post(w.sh.newSessionPane) }
+
+// ShowSetup puts the first-run provider wizard in front of the human, posted for the
+// same reason. It is what a bare `mini` opens when the config cannot yet say what
+// model to run: the terminal wizard used to print its questions to the launching
+// terminal and return, which on a desktop is a program asking questions in a window
+// nobody is looking at.
+func (w *Window) ShowSetup() { w.sh.post(w.sh.openSetup) }
+
+// Run shows the window and blocks in the toolkit's event loop until the human leaves
+// it. No task is driven and no session is required: with the window empty, the next
+// move is the human's, and the panes are how they make it.
+func (w *Window) Run(ctx context.Context) { w.sh.runEmpty(ctx) }
+
 func (sh *shell) openSession(o GUIOptions) (*GUI, error) {
 	g := newSession(sh, o)
 	if err := g.InstallHooks(); err != nil {
@@ -197,6 +316,9 @@ func newSession(sh *shell, o GUIOptions) *GUI {
 		configName: o.ConfigName,
 		jobs:       o.Jobs,
 		tabLabel:   o.TabLabel,
+		sessionID:  o.SessionID,
+		resume:     o.Resume,
+		resumeNote: o.ResumeNote,
 		dir:        o.Dir,
 		closer:     o.Closer,
 		jobEnd:     o.JobEnd,
@@ -216,6 +338,15 @@ func newSession(sh *shell, o GUIOptions) *GUI {
 	if o.Loop != nil {
 		o.Loop.Handler = &model.Handler{Content: g.Content, Reasoning: g.Reasoning}
 	}
+	// A stalled window with no explanation is indistinguishable from a crash, so the
+	// retry schedule goes into the transcript - and it is installed here, beside the
+	// streaming handler, for the reason SessionID is: the CLI used to wire it onto
+	// the one model client it had built, which was the first session's. Every other
+	// tab - a sibling, a reopened one, the first session of a window that started
+	// empty - had a client whose retries nobody was told about.
+	if o.Model != nil {
+		o.Model.OnRetry = g.RetryNotice
+	}
 	return g
 }
 
@@ -225,6 +356,10 @@ func (sh *shell) attach(g *GUI) *GUI {
 	g.item = container.NewTabItem(g.label(), g.v.root())
 	sh.sessions = append(sh.sessions, g)
 	sh.tabs.Append(g.item)
+	// The strip changed, so the store's memory of the strip is stale. Attach is
+	// also the first moment a restored or reopened session has a position that
+	// means anything.
+	sh.recordDisplayed()
 	return g
 }
 
@@ -312,6 +447,14 @@ func (g *GUI) label() string {
 	}
 	return text
 }
+
+// StartRestored gives the tab holding that session id the run its tab exists to
+// show. See shell.startRestored for the ordering it is posted for.
+func (g *GUI) StartRestored(id string) { g.sh.startRestored(id) }
+
+// ReportRestoreFailure says out loud, in the transcript the human is looking at,
+// that a session did not come back. See shell.reportRestoreFailure.
+func (g *GUI) ReportRestoreFailure(label string, err error) { g.sh.reportRestoreFailure(label, err) }
 
 // statusLabel is what the tab carries right now: the name, plus how much work this
 // session has handed off and cannot finish without a while. Decision 15 kept the
@@ -406,12 +549,23 @@ func (g *GUI) prepareTranscript() {
 		if _, built := msg["extra"]; !built {
 			continue
 		}
+		// So is the previous run's ending. An exit row is a boundary between
+		// runs, not a turn in the conversation, and a session resumed twice
+		// carries one per ending - the last of them routinely being the
+		// cancellation this window caused. The human is about to write a new
+		// ending, and the store keeps the old one for `mini sessions` and for
+		// export regardless of what this draws.
+		if role, _ := msg["role"].(string); role == "exit" {
+			continue
+		}
 		if b, ok, _ := g.blockFor(msg); ok {
 			g.v.appendBlock(b)
 		}
 	}
 	if g.resumeNote != "" {
-		g.v.noteLocal(g.resumeNote)
+		// Transient: it names the session that was loaded and where it stopped,
+		// which is worth one read, and then it is in the way.
+		g.v.noteLocalTransient(g.resumeNote)
 	}
 	g.v.refreshStatus()
 }
@@ -525,7 +679,9 @@ func (g *GUI) blockFor(m model.Message) (block, bool, bool) {
 }
 
 // Resume queues a stored transcript for replay, with a note naming where it
-// came from. Call before Run.
+// came from. Call before Run. A session assembled through GUIOptions already
+// carries the same pair in o.Resume, which is how every tab in the window gets
+// them rather than only the one the CLI started on.
 func (g *GUI) Resume(msgs []model.Message, note string) { g.resume, g.resumeNote = msgs, note }
 
 // SetSessionID labels the transcript header with the session this run writes
@@ -764,6 +920,48 @@ func (g *GUI) export(path string) {
 		return
 	}
 	g.v.noteLocal("exported this session's trajectory to " + written)
+}
+
+// working reports whether this session has something in flight that leaving would
+// cut short: a turn actually running, or work handed off that has not reported back.
+//
+// It is deliberately not loopRunning(). A loop parked on a prompt - the ready line,
+// a confirmation, the interruption comment - is running in the sense that Run has not
+// returned, but it is waiting on the human, which is a clean termination point and the
+// ordinary state of a session that has finished what it was asked. Requiring a second
+// press to leave one made the guard protest on every idle window, and a guard that is
+// always protesting is a guard nobody reads; this is why quitting a session that was
+// only ever waiting for a task now just quits.
+//
+// Pause is read through the same lens rather than treated as a state of its own:
+// /pause means *finish the running turn, then hold*, so a paused session with a
+// command still burning has work in flight and is not idle, while one parked at its
+// step boundary is waiting on /resume - a human, in the same sense as the ready line.
+// InTurn says which of the two it is; the pause flag alone cannot, and taking it for
+// the answer would let one keystroke end a twenty-minute run that merely held the
+// pause switch. Work handed off to the registry is never idle, on either reading.
+func (g *GUI) working() bool {
+	// Work handed off and not yet reported - a training job, a subagent - is
+	// never idle, whatever the loop itself is doing.
+	if g.liveJobs() > 0 {
+		return true
+	}
+	if !g.loopRunning() {
+		return false // the run has ended: a clean termination point
+	}
+	// Parked on the human is idle, whether that is the ready line, a confirmation
+	// awaiting a yes, or the interruption comment. Asking twice to leave a session
+	// whose only activity is waiting for a keystroke is what made the guard noise.
+	if g.HasQuestion() {
+		return false
+	}
+	if g.loop == nil {
+		return false
+	}
+	// A job that has finished without its result reaching the conversation is
+	// unfinished work, even while the loop sits at a boundary - leaving now would
+	// strand the report the harness owes the model.
+	return g.loop.OwedDeliveries() > 0 || g.loop.InTurn()
 }
 
 // loopRunning reports whether the agent is inside Loop.Run.

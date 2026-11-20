@@ -238,6 +238,44 @@ func (s *Sushi) ContextWindowNote() string {
 	return fmt.Sprintf("%d tok (%s)", s.ContextWindow, source)
 }
 
+// ListModels is the server's own model list, for a human to look at: the
+// first-run setup wizard shows it as the picklist and checks a typed name
+// against it (MatchModel) before offering to save it. It is listModels exported
+// unchanged - the same three accepted body shapes, the same no-retry policy -
+// and it adds no cache and no timeout of its own, so asking twice shows what the
+// server says now rather than what it said at startup. That is the difference
+// from ServerContextWindow, whose result the process pays for once and keeps;
+// neither reads nor writes that cache here.
+//
+// A caller has to tell three outcomes apart, and they are three different
+// sentences to show a person:
+//
+//   - err != nil - the question failed. Nothing was listening, the connection
+//     was refused, the status was not 200 (a 401 here means a missing or wrong
+//     api_key), or the body was not a model list at all, which is what an HTML
+//     error page from a proxy in front of the server looks like. This says
+//     nothing about what the server has: do not clear or mark down a name the
+//     human already typed, and say that the server could not be asked.
+//   - err == nil with an empty slice - the server answered and said nothing
+//     usable: {"object":"list","data":[]}, or entries carrying no id. Not a
+//     failure and not "unreachable"; the honest wording is that the server
+//     reports no models, and the wizard should still let a known id through,
+//     because plenty of servers answer this question with an empty list and
+//     complete the request anyway.
+//   - err == nil with entries - the list, in the server's own order. Each entry
+//     may know its window and whether it is resident, or neither; both are
+//     optional in the protocol, so a wizard must not read a zero as a no
+//     (see ModelInfo).
+//
+// The caller owns the deadline. The shared HTTP client has no Timeout (streams
+// go legitimately quiet for minutes, so cancellation is context-only), which
+// means an unbounded context here can hang on a server that accepts the
+// connection and never answers. Reuse the client's InfoTimeout - the 3s the
+// startup lookup budgets for this exact request - or pass your own.
+func (s *Sushi) ListModels(ctx context.Context) ([]ModelInfo, error) {
+	return s.listModels(ctx)
+}
+
 // listModels performs GET {base}/v1/models and decodes the entries. No retry
 // loop: this is an optional startup question, and the backoff schedule belongs
 // to the calls a run cannot do without.
@@ -248,6 +286,11 @@ func (s *Sushi) listModels(ctx context.Context) ([]ModelInfo, error) {
 		return nil, err
 	}
 	req.Header.Set("Accept", "application/json")
+	// A server started with --api-key refuses this too, so the listing is
+	// authenticated with the same credential as the chat requests: a wizard that
+	// could not send it here would show an empty or failed model list for a server
+	// it can talk to perfectly well. No key, no header - see Sushi.authorize.
+	s.authorize(req)
 	res, err := s.client().Do(req)
 	if err != nil {
 		return nil, &APIError{Message: fmt.Sprintf("could not read %s: %v", url, err), Retryable: ctx.Err() == nil}
@@ -434,6 +477,83 @@ func soleLoadedContext(candidates []ModelInfo) int {
 		return loaded[0].ContextWindow
 	}
 	return 0
+}
+
+// MatchModel answers a different question from matchModel, and needs its own
+// function to answer it: "is the name the human typed a model this server
+// actually has?" It returns the entry it matched, so a caller can show the id it
+// is about to send and the window the server published for it, plus whether the
+// match is there at all.
+//
+// matchModel cannot be reused for this. It is a context-window guesser whose
+// tiers deliberately reach past the name - a substring hit, the sole loaded
+// model when the list never named the requested one at all - because for a
+// window an educated guess beats the built-in default, and its return value is a
+// number, which cannot express "I did not find it" any differently from "it
+// exists and is quiet about its extent". A name check that guesses is worse than
+// useless: a false "yes" sends the wizard's verify step to a 404 the human was
+// told could not happen. So the tiers here stop where the evidence does, and the
+// answer is a verdict.
+//
+// Tiers, first one with any hit wins:
+//
+//  1. byte-exact id equality with the trimmed input - the only form the server
+//     will accept verbatim in a request's model field, so it can never be wrong;
+//  2. the name forms info.go already compares on (namesEqual): the folded whole
+//     id, or the last "/"-segment of either side, which is what makes "qwen3.6"
+//     describe "sushi/qwen3.6-35b";
+//  3. a prefix in either direction on those same two forms (onePrefixesOther),
+//     for the typed abbreviation of a longer served id.
+//
+// Substring matching (oneContainsOther) is not a tier on purpose: it is how "35b"
+// reaches "qwen3.6-35b-awq" in a window guess, and here it would offer to save an
+// id that merely appears inside a name the server may route somewhere else.
+//
+// When one tier hits several entries - the everyday case being a typed prefix of
+// two served variants, "qwen3.6" against "qwen3.6-35b" and "qwen3.6-235b" - the
+// shortest id wins, and a tie goes to the earlier entry in the server's order.
+// Shortest is the deterministic reading of "closest to what was typed": it is the
+// match that adds the fewest characters the human did not ask for, and both
+// halves of that rule depend only on the list, never on map iteration or on time.
+//
+// A blank name never matches anything, including an empty list and an entry whose
+// id is blank (modelInfos drops those), so a wizard can call this on the field as
+// it stands.
+func MatchModel(models []ModelInfo, name string) (ModelInfo, bool) {
+	want := strings.TrimSpace(name)
+	if want == "" {
+		return ModelInfo{}, false
+	}
+	lower := strings.ToLower(want)
+	for _, tier := range []func(ModelInfo) bool{
+		func(m ModelInfo) bool { return m.ID == want },
+		func(m ModelInfo) bool { return namesEqual(m, lower) },
+		func(m ModelInfo) bool { return onePrefixesOther(m, lower) },
+	} {
+		if best, ok := pickModel(models, tier); ok {
+			return best, true
+		}
+	}
+	return ModelInfo{}, false
+}
+
+// pickModel is one tier's answer, already tie-broken: the shortest matching id,
+// first occurrence winning an equal length, so MatchModel's choice is a function
+// of the list and nothing else.
+func pickModel(models []ModelInfo, tier func(ModelInfo) bool) (ModelInfo, bool) {
+	var (
+		best  ModelInfo
+		found bool
+	)
+	for _, m := range models {
+		if !tier(m) {
+			continue
+		}
+		if !found || len(m.ID) < len(best.ID) {
+			best, found = m, true
+		}
+	}
+	return best, found
 }
 
 func filterModelInfos(in []ModelInfo, keep func(ModelInfo) bool) []ModelInfo {

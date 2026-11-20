@@ -21,6 +21,8 @@ import (
 	"syscall"
 	"time"
 
+	"uuid"
+
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/app"
 
@@ -44,6 +46,11 @@ Usage:
 
 With no -p, mini opens its desktop window; -p (or a stdout that is not a
 terminal) runs headless on plain stdout with prompts on stdin.
+
+A bare mini opens the window with no conversation in it: the tabs you quit with
+come back, or the window asks what you want to start (and, the first time, for the
+model server to talk to). mini -t "..." and mini -r name a conversation, and open
+it immediately.
 
 Flags:
 `
@@ -288,7 +295,14 @@ func run(args []string, stdin *os.File, stdout, stderr io.Writer) int {
 		a = app.New()
 	}
 
-	r, err := buildRun(o, stdin, stdout, logTarget)
+	// Does this invocation name a conversation? A task, a resume, and the headless
+	// front end (which has no pane to ask in) each answer yes. A bare `mini` on a
+	// desktop answers no - and the window it opens creates nothing until the human
+	// says what they want, which is the difference between a GUI-first tool and a
+	// terminal tool that happens to draw a window.
+	openPrimary := o.printMode || o.task != "" || o.resume.present
+
+	r, err := buildRun(o, stdin, stdout, logTarget, openPrimary)
 	if err != nil {
 		if o.printMode {
 			fmt.Fprintln(stderr, "mini: "+err.Error())
@@ -300,7 +314,13 @@ func run(args []string, stdin *os.File, stdout, stderr io.Writer) int {
 	}
 	defer r.closeStore()
 
-	printBanner(stdout, o.printMode, r.ConfigName, r.Model)
+	// The banner names the model this run will use, and a window that opened with no
+	// conversation has no model client to name yet - the run that follows the human's
+	// first choice will have one, and it says so in its own transcript header.
+	// Printing "model @" to the launching terminal would be a lie with extra steps.
+	if r.Model != nil {
+		printBanner(stdout, o.printMode, r.ConfigName, r.Model)
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -332,23 +352,18 @@ func run(args []string, stdin *os.File, stdout, stderr io.Writer) int {
 		return reportEnd(stdout, stderr, r, info, err)
 	}
 
-	// `o` is the parsed CLI options here, so the front end's own gets a word.
+	if r.HS == nil {
+		// Nothing was named, so nothing was opened: the window arrives empty and
+		// the first tab is the human's decision.
+		return runEmptyWindow(ctx, r, a, logTarget)
+	}
+
+	// `o` is the parsed CLI options here, so the front end's own gets a word. The
+	// window's own wiring is the same in both branches - see windowOptions - and
+	// the session's half rides on top of it.
 	guiOpts := sessionGUI(r.HS, r.ConfigName)
-	guiOpts.LogWriter, guiOpts.App, guiOpts.Settings = logTarget, a, r.Store
-	// What the strip's "+" does: opens another top-level session beside this one.
-	guiOpts.Opener = r.openSibling
-	// And what /export does: rebuilds one session's trajectory from the store. The
-	// project the session belongs to is fixed here rather than passed from the
-	// window, so a tab can only ever export its own conversation.
-	guiOpts.Exporter = func(id, path string) (string, error) {
-		return exportSession(r.Store, r.Sess.Project, id, path)
-	}
+	r.windowInto(&guiOpts, a, logTarget)
 	g := ui.NewGUI(guiOpts)
-	// A stalled window with no explanation is indistinguishable from a crash,
-	// so the retry schedule goes into the transcript.
-	r.Model.OnRetry = func(attempt, max int, err error, wait time.Duration) {
-		g.RetryNotice(attempt, max, err, wait)
-	}
 	// The window is the UI, not the confirmation logic: without the same
 	// Interactive adapter --print gets, the loop never calls OnMessage and
 	// the transcript never commits a turn.
@@ -366,8 +381,12 @@ func run(args []string, stdin *os.File, stdout, stderr io.Writer) int {
 		_, err := g.OpenSession(sessionGUI(cs, r.ConfigName))
 		return err
 	}
-	g.SetSessionID(r.Sess.ID.String())
-	g.Resume(r.ResumeMsgs, r.ResumeNote)
+	// Restore the tabs this window was holding, however they ended. Off the canvas
+	// and before the event loop: each open claims its row and asks the server for
+	// its context window, which is exactly the work the "+" does in a goroutine.
+	// The session the CLI handed this invocation is already in the strip, so it is
+	// named here to keep the restore from opening a second handle on it.
+	go r.restoreDisplayed(g, r.Sess.ID.String())
 
 	info, err := g.Run(ctx, o.task)
 	return reportEnd(stdout, stderr, r, info, err)
@@ -396,6 +415,20 @@ func sessionGUI(hs *host.Session, configName string) ui.GUIOptions {
 	m, _ := hs.Model.(*model.Sushi)
 	return ui.GUIOptions{
 		Cfg: hs.Cfg, Loop: hs.Loop, Model: m, ConfigName: configName,
+		// The id travels with the session, not with the one call site that
+		// happened to know it. sessionGUI is how every session in this process
+		// reaches a window - the first one, a spawned child, a sibling from the
+		// "+", a reopened one - and until now only the CLI's first path set it, so
+		// every other tab had a header that did not name its session, an /export
+		// that answered "no stored id", and no key to record its place in the
+		// strip against.
+		SessionID: hs.ID.String(),
+		// And the transcript it continues, for the tab to draw. host.Open loads
+		// these into the loop for every resumed session, whoever asked for it;
+		// only this call's own first session used to reach the window, so a
+		// restored or reopened tab opened on an empty transcript with its
+		// conversation already loaded behind it (ui/fyneui.go GUIOptions.Resume).
+		Resume: hs.ResumeMsgs, ResumeNote: hs.ResumeNote,
 		Jobs:     jobReader(hs.Jobs, hs.Process()),
 		JobEnd:   jobEnder(hs.Jobs),
 		Dir:      hs.Workdir,
@@ -426,16 +459,455 @@ func jobEnder(m *job.Manager) func(string) error {
 // drawn. The window calls it from a goroutine for exactly that reason.
 func (r *miniRun) openSibling(dir string) (ui.GUIOptions, error) {
 	workdir, project := projectOf(dir)
-	hs, err := r.HS.OpenSibling(workdir, project)
+	// The process, not r.HS: a window that started with no conversation can still
+	// start its first one, which is precisely the case this seam exists for.
+	hs, err := r.Proc.OpenTop(r.configs(), workdir, project)
 	if err != nil {
 		return ui.GUIOptions{}, err
 	}
 	return sessionGUI(hs, r.ConfigName), nil
 }
 
+// configs reads the merged configuration in whatever state it is in right now.
+func (r *miniRun) configs() map[string]any {
+	r.cfgMu.RLock()
+	defer r.cfgMu.RUnlock()
+	return r.Configs
+}
+
+// currentProvider is the answer the setup pane starts from, resolved exactly the way a
+// session's model client resolves it, so "the endpoint mini would use" means one thing
+// in this file.
+func (r *miniRun) currentProvider() ui.SetupProvider {
+	m := model.NewSushi(config.Sub(r.configs(), "model"))
+	return ui.SetupProvider{BaseURL: m.BaseURL, APIKey: m.APIKey, Model: m.Model}
+}
+
+// saveSetup is the wizard's Save: the provider it proved becomes the configuration
+// every later session reads.
+//
+// It writes the same keys into the same file the terminal wizard does, because there is
+// one configuration and two front ends: a provider saved by the GUI that the terminal
+// ignored - or the reverse - would be a program with two settings, which is worse than
+// either being missing. So the base URL keeps the terminal rule of not freezing the
+// default into the file (somebody who never typed an endpoint should still follow a
+// future default), and the sentinel that stops mini asking again is written the same
+// way for the same reason.
+//
+// The values also go into this process's environment, because the merged config reads
+// them from there and the window is about to open a session with them: saving for the
+// next run while lying to this one is not an acceptable pair of outcomes.
+//
+// The context window the probe learned is deliberately NOT saved. A session asks the
+// server for it when it opens and falls back to the config when the server says
+// nothing, so a number written here would be a second answer to a question that has
+// one - and the staler of the two.
+func (r *miniRun) saveSetup(p ui.SetupProvider) error {
+	path := config.GlobalConfigFile()
+	if _, err := config.EnsureConfigDir(); err != nil {
+		return err
+	}
+	put := func(key, value string) error {
+		if err := config.SetEnvValue(path, key, value); err != nil {
+			return err
+		}
+		return os.Setenv(key, value)
+	}
+	if p.BaseURL != "" && p.BaseURL != model.DefaultBaseURL {
+		if err := put("MINI_BASE_URL", p.BaseURL); err != nil {
+			return err
+		}
+	}
+	if p.Model != "" {
+		if err := put("MINI_MODEL_NAME", p.Model); err != nil {
+			return err
+		}
+	}
+	if p.APIKey != "" {
+		if err := put("MINI_API_KEY", p.APIKey); err != nil {
+			return err
+		}
+	} else if err := config.DeleteEnvValue(path, "MINI_API_KEY"); err != nil {
+		// Blank means "no key", and leaving an earlier one in the file would mean
+		// the wizard had saved something it never tested.
+		return err
+	} else if err := os.Unsetenv("MINI_API_KEY"); err != nil {
+		// And the same answer out of this process. Deleting only the line would
+		// leave the credential `loadGlobalEnv` exported at startup sitting in the
+		// environment, where NewSushi reads it as the fallback - so the very next
+		// tab would send the key the human just cleared, to a server the wizard had
+		// tested without it. The file and the process have to be told the same
+		// thing, which is the rule the rest of this function already follows.
+		return err
+	}
+	if err := put("MINI_CONFIGURED", "true"); err != nil {
+		return err
+	}
+
+	// Re-merge exactly as buildRun does after the terminal wizard returns: the
+	// endpoint typed a moment ago has to reach the session the human opens next, not
+	// only the next process.
+	merged, _, err := buildConfig(r.O)
+	if err != nil {
+		return err
+	}
+	r.cfgMu.Lock()
+	r.Configs = merged
+	r.cfgMu.Unlock()
+	slog.Info("provider configured", "base_url", p.BaseURL, "model", p.Model, "with_key", p.APIKey != "")
+	return nil
+}
+
+// windowInto lays the window's own wiring over whatever options a caller is
+// assembling, and it is the only place that wiring is written. The window holds these
+// seams rather than the session that happened to carry them first, because any tab can
+// reach any session - and because a window that starts with no conversation at all has
+// to be able to open its first one, which is the case the old shape made impossible by
+// construction: every seam was attached to a session that had to exist before the
+// window did.
+//
+// Everything here blocks - the store, the filesystem, the server - so the UI calls
+// each one from a goroutine and posts what comes back.
+func (r *miniRun) windowInto(o *ui.GUIOptions, a fyne.App, logTarget *ui.LogTarget) {
+	o.App, o.LogWriter, o.Settings = a, logTarget, r.Store
+	// Which tabs this window is showing is worth remembering, so the next one can
+	// put them back (ui/shell.go recordDisplayed).
+	o.Display = r.Store
+	// Session > Reopen: the list to choose from, and the assembly of the set each
+	// chosen row opens.
+	o.Restorer = r.reopenSet
+	o.Candidates = r.reopenCandidates
+	// Session > Delete: the collection pane's verb. It answers per id because a
+	// batch of four with one session open in another window is three deletions and
+	// one refusal, and the human deserves to be told which.
+	o.Deleter = r.deleteSessions
+	// What the strip's "+" does, and what an empty window does to begin: start a
+	// top-level session in a directory the human named.
+	o.Opener = r.openSibling
+	o.StartDir = r.StartDir
+	// The wizard's Save, and the answers it starts from. The current provider is
+	// read the way the model client reads it - through the resolved config - so the
+	// pane pre-fills what mini would actually have used rather than what one
+	// environment variable happens to say.
+	o.Setup = r.saveSetup
+	o.SetupCurrent = r.currentProvider()
+	// And what /export does: rebuild one session's trajectory from the store. The
+	// project scope is empty on purpose - it used to be the CLI's first session's
+	// project, which quietly meant a tab opened in a second checkout could not
+	// export its own conversation. The id the window hands back is exact, so the row
+	// names its own project and any tab can export itself.
+	o.Exporter = func(id, path string) (string, error) {
+		return exportSession(r.Store, "", id, path)
+	}
+}
+
+// restoreTarget is what the startup restore needs from the front end: give a session
+// a tab, start the one named by id, and say out loud when one did not come back. Both
+// a window built around a session and a window that started empty answer to it, which
+// is what keeps the restore one function instead of a copy per entry point.
+type restoreTarget interface {
+	OpenSession(ui.GUIOptions) (*ui.GUI, error)
+	StartRestored(id string)
+	ReportRestoreFailure(label string, err error)
+}
+
+// runEmptyWindow opens the desktop with no conversation in it.
+//
+// This is what a bare `mini` does now: the window appears, and the first thing in it
+// is whatever the human asks for next - the tabs they quit with coming back if there
+// were any, the setup pane if the provider has not been configured yet, and otherwise
+// the form that starts a session. Nothing is written to the store, claimed, or run
+// before that decision, so a start that leads nowhere costs no session row and holds
+// no conversation open against every other window that might want it.
+func runEmptyWindow(ctx context.Context, r *miniRun, a fyne.App, logTarget *ui.LogTarget) int {
+	var opts ui.GUIOptions
+	r.windowInto(&opts, a, logTarget)
+	w := ui.NewWindow(opts)
+	// A subagent gets a tab of its own whoever opened it: the window is the same one
+	// whether the session that spawned it arrived from a pane or from the restore.
+	r.Proc.OnChild = func(cs *host.Session) error {
+		_, err := w.OpenSession(sessionGUI(cs, r.ConfigName))
+		return err
+	}
+	// The restore and the arrival pane are one decision, in order: what the human
+	// was reading comes back first, and the invitation to start something appears
+	// only when there is nothing to come back to. A window that restored four tabs
+	// and then covered them with a directory prompt would have forgotten why it
+	// opened.
+	//
+	// Off the canvas, because opening a session claims its row and asks the server
+	// for its context window - the same work the "+" does in a goroutine.
+	go func() {
+		if r.restoreDisplayed(w, "") > 0 {
+			return
+		}
+		if needsFirstTimeSetup(r.configs()) {
+			w.ShowSetup()
+			return
+		}
+		w.ShowNewSession()
+	}()
+	w.Run(ctx)
+	return 0
+}
+
+// reopenSession is Session > Reopen and the startup restore's shared entry point:
+// the session behind id, continued by the host and handed to a window with the
+// rest of the wiring a session needs. It resolves by id rather than by name, so it
+// reaches a subagent too - which store.Find deliberately will not, and which is
+// why the picker keys its rows on project, date and title instead (host.Reopen).
+func (r *miniRun) reopenSession(id string) (ui.GUIOptions, error) {
+	hs, err := r.Proc.Reopen(r.configs(), id)
+	if err != nil {
+		return ui.GUIOptions{}, err
+	}
+	return sessionGUI(hs, r.ConfigName), nil
+}
+
+// reopenCandidates is what the picker offers: every top-level session in the store,
+// from whichever checkout it belongs to, each stamped with when its tree last moved.
+//
+// Top-level only, because that is what a row means here. A subagent is not something
+// a human goes looking for on its own - they are looking for the conversation that
+// made it - and store.Find keeps it out of `mini -r` for the same reason (§5.4). The
+// child still comes back when its parent is chosen: that is reopenSet's business, and
+// making it a row of its own would be a list where picking one session could silently
+// pick its neighbour too.
+//
+// Recency is per tree, from Store.TreeActivity - the same MAX(updated_at) grouping
+// PlanGC decides idleness by - so a parent that delegated the work an hour ago is not
+// listed as an hour stale. The list a human reads to choose between two attempts at
+// the same task has to rank them the way the work actually went.
+//
+// Sessions this window already shows are left in the list rather than filtered here:
+// the strip is the only thing that knows what it is holding, and it drops them when
+// it renders (ui/shell.go holding).
+func (r *miniRun) reopenCandidates() []ui.SessionSummary {
+	rows, err := r.Store.List("", true, reopenListLimit)
+	if err != nil {
+		slog.Warn("session store: could not list sessions to reopen", "err", err)
+		return nil
+	}
+	// The activity read is one grouped scan over the whole table, so it is taken
+	// once for the list rather than once per row. A failure leaves every row on its
+	// own timestamp, which is the answer this gave before the column existed -
+	// older-looking than it may be, but never a missing row.
+	activity, err := r.Store.TreeActivity()
+	if err != nil {
+		slog.Warn("session store: could not read when the sessions last moved", "err", err)
+		activity = nil
+	}
+	out := make([]ui.SessionSummary, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, sessionSummary(row, activity))
+	}
+	return out
+}
+
+// reopenSet is the picker's restore unit: everything the human gets when they check
+// one row - the top-level session first, then every subagent tab that was open with
+// it, in the strip order they had.
+//
+// The fan-out is read here, at the moment of restoring, rather than carried on the
+// row from when the list was fetched: which children were open is a fact about the
+// window that closed, and it is worth being current. Each member then goes through
+// the same reopenSession the single case always did, so a restored child is claimed,
+// ledgered and transcripted exactly like a restored parent.
+//
+// A member that will not open - held by another process, usually - does not abort the
+// set. The window that was reading four tabs of one conversation should get back the
+// three it can, which is the rule restoreDisplayed already follows.
+func (r *miniRun) reopenSet(id string) ([]ui.GUIOptions, error) {
+	out, err := r.reopenAppend(nil, id)
+	if err != nil {
+		// The parent itself is the choice; nothing else is worth opening without
+		// it, and the picker reports the refusal once rather than N times.
+		return nil, err
+	}
+	for _, one := range r.reopenWith(id) {
+		out, err = r.reopenAppend(out, one)
+		if err != nil {
+			slog.Warn("restore: could not reopen a subagent", "session", one, "err", err)
+		}
+	}
+	return out, nil
+}
+
+// reopenWith names the tabs a checked row brings back beyond itself: the subagents
+// that were open with this session, in the strip order they had. It is a list of ids
+// rather than a list of assembled sessions so the composition - which children, in
+// what order, and none of them when the store cannot say - is testable without a
+// model, a server or a window; reopenSet is the loop that turns ids into tabs.
+func (r *miniRun) reopenWith(id string) []string {
+	kids, err := r.Store.OpenSubagents(id)
+	if err != nil {
+		// A read that failed is not a reason to restore the parent with no help
+		// and no explanation, but it is also not a reason to abandon the parent:
+		// the window is told about the missing children by the store's own error,
+		// and the conversation the human chose still comes back.
+		slog.Warn("session store: could not read the subagents to restore", "session", id, "err", err)
+		return nil
+	}
+	out := make([]string, 0, len(kids))
+	for _, kid := range kids {
+		out = append(out, kid.ID.String())
+	}
+	return out
+}
+
+// reopenAppend assembles one session and adds it to the set, returning the set that
+// was there before on failure so a batch carries on.
+func (r *miniRun) reopenAppend(out []ui.GUIOptions, id string) ([]ui.GUIOptions, error) {
+	o, err := r.reopenSession(id)
+	if err != nil {
+		return out, err
+	}
+	return append(out, o), nil
+}
+
+// restoreDisplayed puts back the tabs a window was holding when it last ran -
+// regardless of how each session ended, since the row that submitted and the row
+// that died mid-turn were both being read by the human.
+//
+// It runs on its own goroutine, sequentially, so the tabs land in strip order, and
+// it carries on past a session it cannot open. One locked conversation is not a
+// reason to abandon the rest: a refusal means another process is driving that row
+// right now, and the sessions either side of it are untouched by that. Stopping
+// instead would make the whole restore hostage to whichever tabulator key happened
+// to be in use - which, for a human reopening the conversation they are still
+// reading in another window, is the common case rather than the corner.
+// It answers with how many tabs it opened, which is how a window that started empty
+// knows whether to invite the human to begin something or to leave them reading what
+// came back.
+func (r *miniRun) restoreDisplayed(g restoreTarget, primary string) int {
+	// primary is an id string, matching how the strip and the store both name it.
+	rows, err := r.Store.Shown()
+	if err != nil {
+		slog.Warn("session store: could not read the sessions to restore", "err", err)
+		return 0
+	}
+	opened := 0
+	for _, row := range restorePlan(rows, primary, func(id uuid.UUID) bool {
+		_, live := r.Proc.Get(id)
+		return live
+	}) {
+		id := row.ID.String()
+		opts, err := r.reopenSession(id)
+		if err != nil {
+			slog.Warn("restore: could not reopen a session", "session", id,
+				"title", row.Title, "err", err)
+			g.ReportRestoreFailure(restoreLabel(row), err)
+			continue
+		}
+		if _, err := g.OpenSession(opts); err != nil {
+			slog.Warn("restore: could not give a session a tab", "session", id, "err", err)
+			g.ReportRestoreFailure(restoreLabel(row), err)
+			continue
+		}
+		// The tab exists, so the run it needs exists; a restored session with no
+		// loop driven into it reads to its own input as one that ended.
+		opened++
+		g.StartRestored(id)
+	}
+	return opened
+}
+
+// restoreLabel names a session the way a human would: by what it was called. It is
+// only ever used to report a session that could NOT be opened, so the one thing it
+// must not need is for the reader to recognise a uuid.
+func restoreLabel(r session.Row) string {
+	if title := strings.TrimSpace(r.Title); title != "" {
+		return title
+	}
+	return "(untitled session in " + r.Project + ")"
+}
+
+// restorePlan is the restore's whole decision: of the sessions a window was
+// displaying, which ones still need a tab, in the order the strip had them.
+//
+// Two rows are skipped, and both for the same reason - a second handle on a session
+// that is already open here is refused by host on purpose, because the duplicate
+// would be reaped twice and its jobs never swept. One is the session this invocation
+// was started on, which is already in the strip; the other is any row the process is
+// driving, which catches the spawned child that got its own tab when the model
+// created it. The filter is a callback rather than a Process so the policy is
+// testable without a store, a server or a window.
+func restorePlan(rows []session.Row, primary string, live func(uuid.UUID) bool) []session.Row {
+	out := make([]session.Row, 0, len(rows))
+	for _, row := range rows {
+		if row.ID.String() == primary {
+			continue
+		}
+		if live != nil && live(row.ID) {
+			continue
+		}
+		out = append(out, row)
+	}
+	return out
+}
+
+// sessionSummary is one row of the picker. `activity` is the tree recency map from
+// Store.TreeActivity and may be nil, in which case the row falls back to its own
+// update time and says so by being that date.
+func sessionSummary(r session.Row, activity map[string]int64) ui.SessionSummary {
+	return ui.SessionSummary{
+		ID: r.ID.String(), Title: r.Title, Project: r.Project, UpdatedAt: r.UpdatedAt,
+		LastActive: activity[r.ID.String()],
+	}
+}
+
+// deleteSessions is the collection pane's Delete: each checked session, with its
+// subagents and their result files, gone.
+//
+// Every id handed in gets an entry in the answer, and an entry nobody is told about
+// would read as a success, so the map is filled as it goes rather than only on
+// failure. The order is the list's, which is the order the failures are reported in.
+//
+// Each one passes Process.Deletable first, and that check is not a courtesy to the
+// human: Store.Delete cascades to the subtree and removes the directories derived from
+// those rows, so deleting a session this process is driving - or that another live
+// process has claimed - would leave a tab that cannot save its next turn and jobs
+// whose rows vanish mid-flight. `mini sessions rm` skips the question because it is a
+// command that exits; a window intends to keep writing, which is exactly why the pane
+// lists only sessions nobody is holding and this refuses again anyway. Between the
+// listing and the press, a tab can have opened.
+func (r *miniRun) deleteSessions(ids []string) map[string]error {
+	out := make(map[string]error, len(ids))
+	for _, one := range ids {
+		parsed, err := uuid.Parse(strings.TrimSpace(one))
+		if err != nil {
+			out[one] = fmt.Errorf("not a session id: %w", err)
+			continue
+		}
+		if err := r.Proc.Deletable(parsed); err != nil {
+			out[one] = err
+			continue
+		}
+		if err := r.Store.Delete(parsed); err != nil {
+			out[one] = err
+			continue
+		}
+		out[one] = nil
+		slog.Info("deleted session", "session", parsed)
+	}
+	return out
+}
+
+// reopenListLimit bounds what the picker reads in one pass. It is a list a human
+// filters by typing, not an archive browser: two hundred of the most recent
+// sessions is already more than the window can usefully show, and an unbounded
+// scan of a store that has been collecting for months would make the read the
+// slowest thing about opening the dialog.
+const reopenListLimit = 200
+
 // The store's settings table is the front ends' sticky state (ui/prefs.go):
 // one row per key of interface state that is nobody's session.
 var _ ui.Settings = (*session.Store)(nil)
+
+// The same binding for the tab strip's memory: the store is what remembers which
+// sessions a window was showing, and the assertion is here rather than in ui so the
+// two cannot drift apart silently - ui names the interface, session owns the row.
+var _ ui.Displayed = (*session.Store)(nil)
 
 // miniRun is a fully configured run, ready for whichever frontend owns it:
 // everything `mini` does before it opens a UI (config, model, environment,
@@ -461,9 +933,24 @@ type miniRun struct {
 	// subagent (§7 step 7.4). Holding it here is what lets a second session be
 	// opened without one CLI invocation per conversation.
 	Proc *host.Process
+	// StartDir is the directory mini was launched in, resolved the same way the
+	// first session's working directory is. A window with no session has nothing
+	// else to suggest when it asks where a conversation should run.
+	StartDir string
 	// HS is this run's session inside Proc: what a second session is cloned from
 	// and how the tab's × stops this one.
-	HS         *host.Session
+	HS *host.Session
+	// cfgMu guards Configs, which every goroutine that opens a session reads and the
+	// setup wizard rewrites when it saves a provider the human just proved. Without
+	// the pair, a window restoring tabs while a wizard finished saving would be a
+	// data race on a map - and the loser would open a session against the endpoint
+	// the human had just replaced.
+	cfgMu sync.RWMutex
+	// Configs is the merged configuration this invocation resolved, kept because it
+	// is what every session after the first is built from. HS carries the same map
+	// for the session the CLI opened, but a GUI that starts with no conversation
+	// has no HS to ask - and the window still has to be able to start one.
+	Configs    map[string]any
 	ResumeMsgs []model.Message
 	ResumeNote string
 	ConfigName string
@@ -474,9 +961,6 @@ type miniRun struct {
 // buildRun prepares a run exactly as mini always has, in the same order,
 // printing nothing: every failure comes back unprefixed so the frontend that
 // owns the terminal prints "mini: "+err like before.
-// buildRun prepares a run exactly as mini always has, in the same order,
-// printing nothing: every failure comes back unprefixed so the frontend that
-// owns the terminal prints "mini: "+err like before.
 //
 // What changed is that the assembly itself belongs to host now. This function is
 // the CLI half - global environment, first-run setup, flag-derived config, the
@@ -484,7 +968,12 @@ type miniRun struct {
 // `host.Process.Open` for the six objects that used to be built here. That split
 // is the prerequisite (§5): a subagent has no flags and no terminal, so anything
 // it needs to become a session must live below this function.
-func buildRun(o *options, stdin *os.File, stdout io.Writer, logTarget *ui.LogTarget) (r *miniRun, err error) {
+// openPrimary says whether this invocation names a conversation to open - a task to
+// run, a session to resume, or a front end that cannot work without either. When it
+// is false, buildRun assembles everything a window needs and NO session: no row
+// written, no claim taken, no context window fetched, because none of that is what
+// "I typed mini" asked for (ui.NewWindow).
+func buildRun(o *options, stdin *os.File, stdout io.Writer, logTarget *ui.LogTarget, openPrimary bool) (r *miniRun, err error) {
 	loadGlobalEnv()
 
 	merged, configName, err := buildConfig(o)
@@ -498,7 +987,11 @@ func buildRun(o *options, stdin *os.File, stdout io.Writer, logTarget *ui.LogTar
 	// which meant a saved config that specifies model.model_name and model.base_url
 	// satisfied nothing, and the wizard asked for a model and provider on every
 	// start - the very config it was supposed to use.
-	if needsFirstTimeSetup(merged) {
+	// The terminal wizard only belongs to a run that is about to build a session
+	// from this config, because that is the only case where its answer has to be in
+	// the merge before the next line. A window that starts empty asks the same
+	// question in its own pane, where the human can see it.
+	if openPrimary && needsFirstTimeSetup(merged) {
 		if err := runFirstTimeSetup(stdin, stdout); err != nil {
 			return nil, err
 		}
@@ -556,6 +1049,21 @@ func buildRun(o *options, stdin *os.File, stdout io.Writer, logTarget *ui.LogTar
 		spec.Resume = found
 	}
 
+	if !openPrimary {
+		// Everything above belongs to the process; everything below belongs to a
+		// conversation. A GUI start that named none gets the store, the process,
+		// the resolved config and the GC pass, and stops there - the first
+		// session arrives from a pane, on the human's side of that line.
+		return &miniRun{
+			O: o, Store: store, Proc: proc, Configs: merged, StartDir: startDir,
+			ConfigName: configName, LogTarget: logTarget,
+			closeStore: func() {
+				_ = proc.Close()
+				_ = store.Close()
+			},
+		}, nil
+	}
+
 	hs, err := proc.Open(spec)
 	if err != nil {
 		_ = store.Close()
@@ -582,6 +1090,7 @@ func buildRun(o *options, stdin *os.File, stdout io.Writer, logTarget *ui.LogTar
 	return &miniRun{
 		O: o, AgentCfg: hs.Cfg, Model: sushi, Env: hs.Env, Loop: hs.Loop,
 		Sess: hs.Sess, Store: store, Jobs: hs.Jobs, Proc: proc, HS: hs,
+		Configs: merged, StartDir: startDir,
 		ResumeMsgs: hs.ResumeMsgs, ResumeNote: hs.ResumeNote,
 		ConfigName: configName, LogTarget: logTarget,
 		// Reaping rides the one cleanup path both front ends already share, and
@@ -911,12 +1420,38 @@ func needsFirstTimeSetup(merged map[string]any) bool {
 // needsFirstTimeSetup's question - and that one can only be asked once the config
 // has been merged.
 func runFirstTimeSetup(stdin *os.File, stdout io.Writer) error {
-	fi, err := stdin.Stat()
-	if err != nil || fi.Mode()&os.ModeCharDevice == 0 {
+	if !canPrompt(stdin) {
 		fmt.Fprintln(os.Stderr, "mini: no model configured. Run `mini config setup`, or pass -m/--model.")
 		return nil
 	}
 	return setupWizard(stdin, stdout, false)
+}
+
+// canPrompt is the whole question - is there a person on this file who could answer
+// a wizard - and it needs more than a character-device test because /dev/null IS one.
+// A script that redirects stdin there used to be told "enter your default model",
+// read nothing, and die with a bare EOF where the useful sentence was: the difference
+// between a program that says what it needs and one that stops.
+func canPrompt(f *os.File) bool {
+	if f == nil {
+		return false
+	}
+	fi, err := f.Stat()
+	if err != nil || fi.Mode()&os.ModeCharDevice == 0 {
+		return false
+	}
+	// The same file as the null device is not a terminal however it is typed: it
+	// accepts writes and answers nothing, which is the worst possible interviewee.
+	null, err := os.OpenFile(os.DevNull, os.O_RDONLY, 0)
+	if err != nil {
+		return true // cannot tell; keep the old behaviour rather than go silent
+	}
+	defer null.Close()
+	nfi, err := null.Stat()
+	if err != nil {
+		return true
+	}
+	return !os.SameFile(fi, nfi)
 }
 
 func setupWizard(stdin *os.File, stdout io.Writer, force bool) error {
@@ -934,9 +1469,11 @@ The config is written to %s
 (You can leave any setting blank to skip it.)
 
 `, path)
-	if !force {
-		defer os.Setenv("MINI_CONFIGURED", "true")
-	}
+	// No deferred sentinel. It belongs at the end of this function, where the
+	// answers actually went to the file: armed on entry, it fired on every failure
+	// path too, so a wizard that was cut off before its first question left this
+	// process - and anything later in it - looking configured when nobody had
+	// configured a thing. `needsFirstTimeSetup` reads that env value as an answer.
 	modelName, err := prompt(in, stdout, "Enter your default model", os.Getenv("MINI_MODEL_NAME"))
 	if err != nil {
 		return err

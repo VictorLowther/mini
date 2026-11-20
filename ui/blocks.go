@@ -153,16 +153,23 @@ func messageBlock(m model.Message, header, task string, clearStream func(), jobs
 		b.title = header
 		if extra, ok := m["extra"].(map[string]any); ok {
 			b.stats.Elapsed, _ = extra["elapsed_seconds"].(float64)
-			// The header's in/out pair is the server's usage for this one
-			// request. "in" is the whole projected context that call re-sent -
-			// the conversation so far, not what arrived new this turn - which is
-			// why the footer counts what was sent rather than summing this field.
-			// It is reported as the model saw it, cached tokens included, even
-			// though the priced input term excludes them: how much did it read and
-			// what did the read cost are different questions, and only the second
-			// is priced.
+			// "in" is what this step made the model read, not how big the
+			// conversation is. sushi re-sends the whole projected context every
+			// call, so prompt_tokens grows monotonically until a compaction; the
+			// prefix served from KV cache is reported beside it as
+			// prompt_tokens_details.cached_tokens, and the difference is the new
+			// suffix - the same arithmetic sushi uses for its own prefill rate
+			// (prefillTokensPerSec: "the tokens actually pushed through the model
+			// (prompt minus the prefix served from KV cache)"). Observed on a live
+			// 36k-token session: 249-300 new tokens a step against a 36k prompt, so
+			// printing prompt_tokens here would overstate a step's input about a
+			// hundredfold. It also puts the card's two numbers on one basis: the
+			// priced input half subtracts the same cached prefix, so "in: 249" and
+			// the money that step cost finally describe the same quantity. A cold
+			// call reports cached 0, and then every prompt token really was read -
+			// the right answer, not a bug.
 			if u, ok := extra["model_stats"].(map[string]any); ok {
-				b.stats.In = asIntDefault(u["prompt_tokens"])
+				b.stats.In = model.UncachedPromptTokens(u)
 				b.stats.Out = asIntDefault(u["completion_tokens"])
 				b.stats.Tokens = asIntDefault(u["total_tokens"])
 			}
@@ -242,26 +249,15 @@ func runStatsText(snap agent.Snapshot, mode string, thinking bool, contextWindow
 	}
 	parts = append(parts, mode,
 		map[bool]string{true: "thinking: on", false: "thinking: off"}[thinking])
-	// The run's two token totals. Neither is called "in", and that is the whole
-	// point of the wording: prompt_tokens is reported per request, and every
-	// request re-sends the entire projected context, so summing it across a tool
-	// loop yields about twenty times the very "ctx" figure a few fields later and
-	// reads as a broken counter rather than as traffic. "sent:" says what it
-	// counts - the same basis the priced input half is computed on, so the two
-	// agree - while output tokens really are additive and keep their own number.
-	// This replaced a single "1254 tok" read off the last reply's total_tokens,
-	// which looked like the sum of the cards above it and was in fact one call's
-	// prompt plus completion.
-	var tok []string
-	if snap.TokensSent > 0 {
-		tok = append(tok, fmt.Sprintf("sent: %d", snap.TokensSent))
+	// The run's token totals, in the same tense as the step count and the cost
+	// beside them. Input is the summed uncached suffix of each request, which is
+	// what makes it safe to call "in" at all: the raw prompt counts could not be
+	// added, being each the whole conversation, and a footer that tried would show
+	// twenty times its own ctx figure two fields later.
+	if t := tokenText(snap.TokensIn, snap.TokensOut, 0); t != "" {
+		parts = append(parts, t)
 	}
-	if snap.TokensOut > 0 {
-		tok = append(tok, fmt.Sprintf("out: %d", snap.TokensOut))
-	}
-	if len(tok) > 0 {
-		parts = append(parts, strings.Join(tok, " "))
-	}
+
 	if snap.ModelTokPerSec > 0 {
 		parts = append(parts, fmt.Sprintf("%.1f tok/s", snap.ModelTokPerSec))
 	}

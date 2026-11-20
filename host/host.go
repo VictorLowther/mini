@@ -361,28 +361,18 @@ func (p *Process) Open(spec Spec) (*Session, error) {
 	// every session, so a subagent inherits the same unboundedness simply by
 	// there being no limit left to inherit (§5.14).
 
-	sess, err := p.row(spec, modelCfg)
-	if err != nil {
-		return nil, err
-	}
-	log := spec.Logger
-	if log == nil {
-		log = p.logger().With("session", sess.ID.String())
-	}
-
-	e := NewEnvironment(envCfg)
-	if spec.Workdir != "" {
-		e.CWD = spec.Workdir
-	}
-	if e.CWD == "" {
-		e.CWD = sess.Workdir
-	}
-	e.Logger = log
-
-	// One tool set per session kind, and it reaches all three renderings from
-	// here: the request array (client.Tools), the parser's acceptance (same
-	// client), and the prompt listing (loop.Tools). Setting one without the other
-	// is the drift §5.6 exists to prevent, so both are assigned from one value.
+	// The model is resolved BEFORE the conversation exists, and the order is the
+	// point. Assembling a session used to create the row first and only then ask
+	// whether a model was even nameable - so every refusal from `modelClientOf`
+	// ("no model set. Pass -m NAME or run `mini config setup`.") left behind a
+	// top-level row that no process owns, no run will ever write, and the desktop's
+	// collection pane lists as a session the human never started. An assembly that
+	// cannot begin has no business having begun.
+	//
+	// Nothing here depends on the row: the tool set comes from the kind, the client
+	// from the config, and the context-window lookup is cached per (base URL, model)
+	// - so the only thing the reorder risks is one wasted lookup when row creation
+	// itself fails, which is the rarer error and a cached request at worst.
 	tools := model.TopLevelTools()
 	if spec.Kind == session.KindSubagent {
 		tools = model.SubagentTools()
@@ -406,6 +396,29 @@ func (p *Process) Open(spec Spec) (*Session, error) {
 		// stands.
 		agentCfg.ContextWindow, _ = sushi.DiscoverContextWindow(p.processCtx(), agentCfg.ContextWindow)
 	}
+
+	sess, err := p.row(spec, modelCfg)
+	if err != nil {
+		return nil, err
+	}
+	log := spec.Logger
+	if log == nil {
+		log = p.logger().With("session", sess.ID.String())
+	}
+
+	e := NewEnvironment(envCfg)
+	if spec.Workdir != "" {
+		e.CWD = spec.Workdir
+	}
+	if e.CWD == "" {
+		e.CWD = sess.Workdir
+	}
+	e.Logger = log
+
+	// One tool set per session kind, and it reaches all three renderings from
+	// here: the request array (client.Tools), the parser's acceptance (same
+	// client), and the prompt listing (loop.Tools). Setting one without the other
+	// is the drift §5.6 exists to prevent, so both are assigned from one value.
 	agentCfg.OutputPath = p.explicitOutputPath(spec, agentCfg.OutputPath)
 
 	l := &agent.Loop{
@@ -593,6 +606,45 @@ func (p *Process) Get(id uuid.UUID) (*Session, bool) {
 	defer p.mu.Unlock()
 	s, ok := p.sessions[id]
 	return s, ok
+}
+
+// Deletable reports whether this session's rows and files can be removed from under
+// the process - the question a GUI asks before offering `mini sessions rm`'s
+// irreversible cascade to a click.
+//
+// `sessions rm` has never asked it, and gets away with it: that command runs and
+// exits, so at worst it deletes a conversation a *different* process is still
+// writing, which notices on its next RecordMessage. A window is the opposite case. It
+// has the session open, has a tab showing it, and intends to keep writing to it, so
+// removing the tree from underneath it leaves a tab that cannot save, jobs whose rows
+// vanish mid-flight, and - because Delete walks the subtree by parent_id - children
+// this process is still driving.
+//
+// Two answers, one per holder:
+//
+//   - this process is driving it: refuse, and say so. The strip can close the tab
+//     first, and then the row is nobody's but the human's again.
+//   - another live process holds the owner stamp: refuse, by exactly the rule resume
+//     already applies (resumeBlocked), so "open somewhere else" means one thing in
+//     this package instead of two. A stale stamp from a crashed holder is not a
+//     block - collecting a dead session's leftovers is precisely what this is for -
+//     and on a platform that cannot answer liveness the refusal disables itself
+//     rather than locking the row away forever.
+//
+// An unknown id is deletable: the store will say what it means about that, and a row
+// that does not exist has no holder to protect.
+func (p *Process) Deletable(id uuid.UUID) error {
+	if _, live := p.Get(id); live {
+		return fmt.Errorf("host: session %s is open in this window; close its tab before deleting it", id)
+	}
+	holder, err := p.Store.Owner(id.String())
+	if err != nil {
+		return err
+	}
+	if resumeBlocked(holder, os.Getpid(), ProcessAlive) {
+		return fmt.Errorf("host: session %s is open in another mini process (pid %d); close it before deleting it", id, holder)
+	}
+	return nil
 }
 
 // Close ends every session in the process, children before their parents.

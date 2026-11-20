@@ -1461,3 +1461,157 @@ func TestChildNeverAsksItsOwnHumanForTheNextTask(t *testing.T) {
 		t.Errorf("the attending front end saw %d gates, want 1: a child's confirmations still belong to it", gates)
 	}
 }
+
+// TestReopenRestoresTheConversationItStopped is the host half of the desktop's
+// restore and picker: a session chosen by id comes back with its transcript, its
+// ledger and its identity, ready to be run again.
+func TestReopenRestoresTheConversationItStopped(t *testing.T) {
+	p, base := newProcess(t)
+	merged := testConfig(t)
+	top, err := p.Open(Spec{Config: yolo(t, merged), Workdir: base, Project: base, Model: scripted(0)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range []model.Message{
+		{"role": "user", "content": "the task"},
+		{"role": "assistant", "content": "the answer"},
+	} {
+		if _, err := top.Sess.RecordMessage(m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := top.Sess.RecordProgress(1.25, 3); err != nil {
+		t.Fatal(err)
+	}
+	// Close first: that is the case Reopen exists for. A session still open in
+	// this process is refused, and TestReopenRefusesWhatIsAlreadyDriving pins
+	// that refusal rather than working around it.
+	if err := top.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+
+	again, err := top.Reopen(top.ID.String())
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	if again.ID != top.ID {
+		t.Errorf("reopened id = %s, want %s", again.ID, top.ID)
+	}
+	if again.Workdir != base || again.Project != base {
+		t.Errorf("reopened lands in %q/%q, want the stored workdir and project", again.Workdir, again.Project)
+	}
+	// The transcript reaches the front end the same way `mini -r` delivers it, so
+	// a restored tab shows the conversation rather than an empty window that
+	// happens to have the right history behind it.
+	if len(again.ResumeMsgs) < 2 {
+		t.Errorf("ResumeMsgs carried %d turns, want the stored conversation back", len(again.ResumeMsgs))
+	}
+	if again.ResumeNote == "" {
+		t.Error("the restore lost the note that names the session it loaded")
+	}
+	if again.Loop.Cost != 1.25 || again.Loop.NCalls != 3 {
+		t.Errorf("ledger = %v/%v, want the stored 1.25/3 - a reopened session must not restart its bill",
+			again.Loop.Cost, again.Loop.NCalls)
+	}
+}
+
+// TestReopenReachesASubagentTab is why the picker may offer a child at all. The
+// kind filter on store.Find keeps a human from resuming or deleting a delegation by
+// name (§5.4) and stays exactly where it is - but a child that had its own tab was
+// being read, and the strip that comes back must be the strip that was there.
+func TestReopenReachesASubagentTab(t *testing.T) {
+	p, base := newProcess(t)
+	merged := testConfig(t)
+	parent, err := p.Open(Spec{Config: yolo(t, merged), Workdir: base, Project: base, Model: scripted(0)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	kid, err := p.Open(Spec{
+		Config: merged, Workdir: base, Project: base, Kind: session.KindSubagent,
+		ParentID: parent.ID.String(), Name: "worker", Model: scripted(0),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := kid.Close(); err != nil {
+		t.Fatalf("close the child: %v", err)
+	}
+	again, err := parent.Reopen(kid.ID.String())
+	if err != nil {
+		t.Fatalf("reopen a child: %v", err)
+	}
+	if again.Kind != session.KindSubagent {
+		t.Errorf("reopened kind = %q, want it to stay a subagent", again.Kind)
+	}
+	if again.Name != "worker" {
+		t.Errorf("reopened name = %q, want the title the parent chose", again.Name)
+	}
+	// The child's lineage is the row's, not the spec's, and it survived.
+	if again.Parent != parent.ID {
+		t.Errorf("reopened parent = %s, want %s", again.Parent, parent.ID)
+	}
+}
+
+// TestReopenRefusesWhatIsAlreadyDriving keeps the one-driver rule intact through
+// the new door. Open already refuses a second in-process handle on one id, because
+// the duplicate would be reaped twice and its jobs never swept; the picker must not
+// be able to talk its way past that.
+func TestReopenRefusesWhatIsAlreadyDriving(t *testing.T) {
+	p, base := newProcess(t)
+	merged := testConfig(t)
+	top, err := p.Open(Spec{Config: yolo(t, merged), Workdir: base, Project: base, Model: scripted(0)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := top.Reopen(top.ID.String()); err == nil {
+		t.Fatal("reopening a session that is already open here succeeded")
+	} else if !strings.Contains(err.Error(), "already open") {
+		t.Errorf("err = %v, want the duplicate refusal", err)
+	}
+	// And a malformed id is an error, not a panic and not a new session.
+	if _, err := top.Reopen("not-a-uuid"); err == nil {
+		t.Error("Reopen accepted a non-id")
+	}
+}
+
+// TestAFailedAssemblyLeavesNoOrphanRow pins the ordering inside Open: the model is
+// resolved before the conversation is created, because a refusal from modelClientOf
+// used to arrive after the row existed. The debris was visible rather than
+// theoretical - a top-level row that no process owns, that no run will ever write, and
+// that the desktop's collection pane lists as a session the human never started. The
+// GUI-first start makes this path ordinary rather than exotic: a fresh install with no
+// provider configured is exactly a run that refuses to name a model, and it now refuses
+// repeatedly, once per attempt.
+func TestAFailedAssemblyLeavesNoOrphanRow(t *testing.T) {
+	t.Setenv("MINI_MODEL_NAME", "") // NewSushi's fallback must not rescue the config
+	p, base := newProcess(t)
+	merged := testConfig(t)
+	// The shipped mini.yaml names no model at all, which is the state a fresh
+	// install is in before the wizard has run.
+	if config.String(config.Sub(merged, "model"), "model_name", "") != "" {
+		t.Fatal("this config names a model, so the refusal path cannot be reached")
+	}
+
+	before, err := p.Store.List("", true, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(before) != 0 {
+		t.Fatalf("the store starts with %d sessions, want an empty one", len(before))
+	}
+
+	if _, err := p.Open(Spec{Config: merged, Workdir: base, Project: base}); err == nil {
+		t.Fatal("opening a session with no model configured succeeded")
+	} else if !strings.Contains(err.Error(), "no model set") {
+		t.Errorf("err = %v, want the model client's refusal", err)
+	}
+
+	after, err := p.Store.List("", true, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(after) != 0 {
+		t.Errorf("a refused assembly left %d rows behind: %s", len(after), after[0].ID)
+	}
+}

@@ -3,6 +3,7 @@ package ui
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"sync"
@@ -57,13 +58,51 @@ type shell struct {
 	// carried one: like the opener it belongs to the window, and every tab - a
 	// spawned child included - can use it.
 	exporter func(id, path string) (string, error)
+	// display records which sessions this window is holding, so the next process
+	// can put the same tabs back. It belongs to the window like the opener does,
+	// taken from whichever GUIOptions first carried one.
+	display Displayed
+	// restorer and candidates are the Session > Reopen picker's two seams: the list
+	// of conversations that could be taken back up, and the assembly of *the set*
+	// one chosen by id opens - the session itself and the subagent tabs that were
+	// open beside it. Both belong to the window, so every tab can reach any session
+	// rather than only the one that happened to open it.
+	restorer   func(id string) ([]GUIOptions, error)
+	candidates func() []SessionSummary
+	// startDir is the directory mini was started in. It is the only thing an
+	// empty window can suggest for a first session's working directory, and it
+	// belongs to the window rather than to a session because the window outlives
+	// every suggestion made from it.
+	startDir string
+	// setup is the wizard's seam: write this provider out. The pane asks and
+	// validates; only the caller knows which file and which keys mean "configured".
+	setup func(SetupProvider) error
+	// setupCurrent is what mini would run with today, which is what the wizard
+	// pre-fills. Plain data rather than a getter because it is read once, at the
+	// moment the window is assembled, from a config nobody can change under it.
+	setupCurrent SetupProvider
+	// deleter is the collection pane's seam: remove these sessions, with their
+	// subagents and their result files, and answer per id so a batch can carry on
+	// past one refusal. It blocks on the database and the filesystem, so the window
+	// calls it from a goroutine like every other seam here.
+	deleter func(ids []string) map[string]error
+	// deleteArmed is the set the first Delete press covered and when it happened.
+	// It is a set and a time rather than a bool because "press again to confirm"
+	// means *again on the same thing*: check one more row between the two presses
+	// and the second press must arm afresh rather than delete the row the human
+	// never confirmed. closeArmWindow is the same window the tab's × and the
+	// window's quit answer to.
+	deleteArmed   []string
+	deleteArmedAt time.Time
 	// quitArmed is when quit() last refused to tear down a window with work in
 	// flight; a second press inside closeArmWindow is allowed to.
 	quitArmed time.Time
-	// picker is the "+" tab awaiting a directory, or nil. It is not a session, so
-	// it lives outside sh.sessions and is the only thing removeItem may take out of
-	// the strip on its own.
-	picker *container.TabItem
+	// picker is the strip's one non-session tab: the "+" form awaiting a
+	// directory, or a session list awaiting a choice. It is not a session, so it
+	// lives outside sh.sessions and is the only thing removeItem may take out of the
+	// strip on its own - and it is a pane rather than a bare TabItem because
+	// closing one has to let the *view* go as well as the tab. See pickerPane.
+	picker *pickerPane
 
 	// lastTitle is the window title last applied. It lives on the shell because
 	// it describes the window: a tab that is not visible may not mark its own
@@ -101,9 +140,16 @@ func newShell(o GUIOptions) *shell {
 		logWrite: o.LogWriter,
 		// The thinking toggle comes back from the store; with nothing stored the
 		// transcript opens collapsed, as it always did.
-		thinking: loadThinkingShown(o.Settings),
-		opener:   o.Opener,
-		exporter: o.Exporter,
+		thinking:     loadThinkingShown(o.Settings),
+		opener:       o.Opener,
+		exporter:     o.Exporter,
+		display:      o.Display,
+		restorer:     o.Restorer,
+		startDir:     o.StartDir,
+		candidates:   o.Candidates,
+		deleter:      o.Deleter,
+		setup:        o.Setup,
+		setupCurrent: o.SetupCurrent,
 	}
 	sh.window = a.NewWindow("mini")
 	sh.tabs = container.NewDocTabs()
@@ -193,7 +239,104 @@ func (sh *shell) liveSessions() int { return len(sh.sessions) }
 // background session's status tick would rename the window and steal typing.
 func (sh *shell) isCurrent(g *GUI) bool { return sh.selected() == g }
 
+// ---------------------------------------------------------------- displayed --
+
+// recordDisplayed writes the strip's contents to the store so the next window can
+// restore them in this order. It runs on attach and on close - the only two things
+// that can change the answer - and renumbers every tab rather than writing the one
+// that moved: the write is a handful of UPDATEs against a handful of tabs, and it
+// is what keeps the column a true record instead of a pile of positions no window
+// ever held.
+//
+// A session with no id is skipped, not zeroed. Its row may not exist yet, and
+// writing 0 would be a positive claim that no window holds it - the opposite of
+// the truth, and the kind of wrong that silently deletes somebody's session from
+// next launch.
+func (sh *shell) recordDisplayed() {
+	if sh.display == nil {
+		return
+	}
+	for i, g := range sh.sessions {
+		if g.sessionID == "" {
+			continue
+		}
+		if err := sh.display.SetShownOrder(g.sessionID, i+1); err != nil {
+			// Losing the memory is not worth interrupting a session for: the
+			// transcript, the jobs and the run are all unaffected, and the next
+			// write restates the whole strip.
+			slog.Warn("session store: could not record the open tab",
+				"session", g.sessionID, "err", err)
+		}
+	}
+}
+
+// forgetDisplayed says this session is no longer in the strip, so closing the last
+// tab of a conversation genuinely ends its restore rather than leaving a row that
+// resurrects a session the human deliberately shut.
+func (sh *shell) forgetDisplayed(g *GUI) {
+	if sh.display == nil || g == nil || g.sessionID == "" {
+		return
+	}
+	if err := sh.display.SetShownOrder(g.sessionID, 0); err != nil {
+		slog.Warn("session store: could not clear the closed tab",
+			"session", g.sessionID, "err", err)
+	}
+}
+
+// holding reports whether this window already shows that session, which is the
+// only trustworthy answer to "is it displayed": the store's column can be nonzero
+// from a process that died, and this one cannot.
+// It reads sh.sessions, which is only ever written on the canvas thread - that rule
+// is why neither the slice nor the tabs carry a lock - so this is a canvas-thread
+// reader. A goroutine that needs the same answer takes shell.held's copy instead.
+func (sh *shell) holding(id string) bool {
+	for _, g := range sh.sessions {
+		if g.sessionID == id {
+			return true
+		}
+	}
+	return false
+}
+
 // ------------------------------------------------------------------- running --
+
+// startRestored is the window-level half of the restore: a restored tab needs a
+// run driven into it, and the tab is named by id because the CLI is walking a list
+// of them. Posted, so it lands behind the attach OpenSession queued for the same
+// tab: startSession reaches for the view, and the view is what attach builds.
+//
+// A restored session needs this the way a sibling from the "+" does - see
+// shell.startSession - and for the same reason: without a run the tab's own input
+// treats it as finished, and the first thing the human types to pick the
+// conversation back up is dropped and replaced by "the run has ended".
+func (sh *shell) startRestored(id string) {
+	sh.post(func() {
+		for _, s := range sh.sessions {
+			if s.sessionID == id {
+				sh.startSession(s)
+				return
+			}
+		}
+	})
+}
+
+// reportRestoreFailure names the session that did not come back, in the transcript
+// the human is looking at. The failed one has no tab - that IS the failure - so the
+// note belongs to whichever one does, and it carries the label the caller can read
+// rather than a session id it cannot.
+//
+// Not silent, and not fatal: a restore blocked by another process holding one of
+// these sessions is a real answer about that session and must not take the window
+// or the sessions that did open down with it.
+func (sh *shell) reportRestoreFailure(label string, err error) {
+	sh.post(func() {
+		if sel := sh.selected(); sel != nil {
+			sel.v.noteLocal("not restored: " + label + " - " + err.Error())
+			return
+		}
+		slog.Warn("restore had no tab to report in", "label", label, "err", err)
+	})
+}
 
 // run shows the window, starts the session's loop, and blocks in the toolkit
 // event loop until the human quits. It must be called on the main goroutine:
@@ -236,6 +379,31 @@ func (sh *shell) run(g *GUI, ctx context.Context, task string) (map[string]any, 
 	return g.result()
 }
 
+// runEmpty shows a window that has no session driven in it and blocks until the
+// human leaves.
+//
+// It is shell.run with the conversation taken out: no task asked, no loop driven, no
+// transcript prepared, and nothing to report at the end because nothing ran. What it
+// keeps is everything the window needs to be a window - the log mute, the Show, the
+// footer tick that makes a session opened a minute later say what it is doing, and
+// the one app.Run that owns the toolkit thread.
+//
+// The window may well be empty when this returns. That is not a stuck state: the
+// strip is showing its "+", the menu can reach every pane, and the sessions the
+// restore is still opening land as tabs while this blocks.
+func (sh *shell) runEmpty(ctx context.Context) {
+	if sh.logWrite != nil {
+		defer sh.logWrite.Mute()()
+	}
+	sh.baseCtx = ctx
+	sh.window.Show()
+
+	stop := make(chan struct{})
+	defer close(stop)
+	go sh.tickAll(stop)
+	sh.app.Run()
+}
+
 // tickAll refreshes every session's footer once a second while the window is up.
 //
 // One timer for N sessions, not N timers, because the work is per-window anyway
@@ -268,12 +436,13 @@ func (sh *shell) tickAll(stop <-chan struct{}) {
 	}
 }
 
-// busySessions is the batched cancel's input: which sessions have a turn running or
-// work handed off to the registry.
+// busySessions is the batched cancel's input and the quit guard's whole world:
+// sessions with something in flight. A session at a prompt is not in it, and neither
+// is one whose run has ended - see GUI.working.
 func (sh *shell) busySessions() []*GUI {
 	var busy []*GUI
 	for _, g := range sh.sessions {
-		if g.loopRunning() || g.liveJobs() > 0 {
+		if g.working() {
 			busy = append(busy, g)
 		}
 	}
@@ -400,13 +569,39 @@ func (sh *shell) createTab() *container.TabItem {
 		return nil
 	}
 	if sh.picker != nil {
-		sh.tabs.Select(sh.picker) // one picker at a time; show the one already open
+		sh.tabs.Select(sh.picker.item) // one picker at a time; show the one already open
 		return nil
 	}
+	// The item goes back to DocTabs and it appends: that is the CreateTab contract.
+	return sh.takePicker(newPane("new session", sh.newSessionForm())).item
+}
+
+// newSessionPane opens the same form as a tab the shell itself appended - the way a
+// menu command reaches a pane, and the way an empty window meets the human.
+func (sh *shell) newSessionPane() {
+	if sh.opener == nil {
+		if g := sh.selected(); g != nil {
+			g.v.noteLocal("this window cannot open another session")
+		}
+		return
+	}
+	sh.showPicker(newPane("new session", sh.newSessionForm()))
+}
+
+// newSessionForm builds the pane that starts a conversation: one entry for the
+// directory, and the two buttons - the second of which is the reason a pane is not a
+// prompt, because "I did not mean to open this" has to have somewhere to go.
+func (sh *shell) newSessionForm() fyne.CanvasObject {
 	dir := widget.NewEntry()
 	dir.PlaceHolder = "/path/to/another/checkout"
+	// Suggested from whatever the window is showing, since a second session beside
+	// the one in front of you is the common case; with no session at all - a
+	// window that started empty - the directory mini was launched in is the only
+	// honest guess, and the human is one edit away from any other.
 	if g := sh.selected(); g != nil {
 		dir.Text = g.dir
+	} else {
+		dir.Text = sh.startDir
 	}
 	open := func() {
 		text := strings.TrimSpace(dir.Text)
@@ -415,25 +610,16 @@ func (sh *shell) createTab() *container.TabItem {
 			dir.PlaceHolder = "a directory is needed to open a session"
 			return
 		}
-		item := sh.picker
-		sh.picker = nil
-		sh.removeItem(item)
+		sh.closePicker()
 		go sh.openSessionAt(text)
 	}
 	dir.OnSubmitted = func(string) { open() }
 	buttons := container.NewHBox(
 		widget.NewButtonWithIcon("Open", theme.ConfirmIcon(), open),
-		widget.NewButtonWithIcon("Cancel", theme.CancelIcon(), func() {
-			item := sh.picker
-			sh.picker = nil
-			sh.removeItem(item)
-			sh.restoreFocus()
-		}),
+		widget.NewButtonWithIcon("Cancel", theme.CancelIcon(), sh.closePicker),
 	)
-	content := container.NewBorder(nil, buttons, nil, nil,
+	return container.NewBorder(nil, buttons, nil, nil,
 		container.NewVBox(widget.NewLabel("Open a session in this working directory:"), dir))
-	sh.picker = container.NewTabItem("new session", content)
-	return sh.picker
 }
 
 // openSessionAt opens one session in dir and puts it in a tab. Any goroutine: the
@@ -505,14 +691,12 @@ func (sh *shell) startSession(g *GUI) {
 func (sh *shell) closeTab(item *container.TabItem) {
 	g := sh.sessionOf(item)
 	if g == nil {
-		if item == sh.picker { // an abandoned picker closes like the form it is
-			sh.picker = nil
-			sh.removeItem(item)
-			sh.restoreFocus()
+		if sh.picker != nil && item == sh.picker.item { // an abandoned picker closes like the form it is
+			sh.closePicker()
 		}
 		return
 	}
-	if (g.loopRunning() || g.liveJobs() > 0) && time.Since(g.closeArmed) > closeArmWindow {
+	if g.working() && time.Since(g.closeArmed) > closeArmWindow {
 		g.closeArmed = time.Now()
 		g.v.noteLocal("this session is still working: press × again to stop it and close its tab")
 		return
@@ -532,7 +716,14 @@ func (sh *shell) removeItem(item *container.TabItem) {
 	if item == nil {
 		return
 	}
-	sh.tabs.RemoveIndex(slices.Index(sh.tabs.Items, item))
+	i := slices.Index(sh.tabs.Items, item)
+	if i < 0 {
+		// Already gone - a button pressed twice, or a close racing the ×. The
+		// strip has nothing left to take away, and RemoveIndex(-1) would be a
+		// panic on a double-press of a dismiss button.
+		return
+	}
+	sh.tabs.RemoveIndex(i)
 }
 
 // removeTab takes the tab out and lands the strip on a neighbour, or ends the
@@ -547,6 +738,11 @@ func (sh *shell) removeTab(g *GUI) {
 	sh.sessions = slices.Delete(sh.sessions, i, i+1)
 	sh.removeItem(g.item)
 	g.item = nil
+	// Closed means closed: it must not come back on the next launch. Cleared
+	// before the renumber, and before quit()'s last-tab path, so a window shut by
+	// its final tab leaves no tab to resurrect.
+	sh.forgetDisplayed(g)
+	sh.recordDisplayed()
 	// The run belongs to the tab. Parked at a prompt or between turns, it has no
 	// surface left to be answered on once the tab is gone.
 	g.abandonRun()
@@ -564,6 +760,505 @@ func (sh *shell) restoreFocus() {
 	if g := sh.selected(); g != nil {
 		g.v.focusEditor()
 	}
+}
+
+// sessionRows turns fetched sessions into list rows, and owns the naming rules the
+// list is made of: a session with no title is shown as "(untitled)" rather than as an
+// empty cell, and two rows that would otherwise be indistinguishable - same name,
+// same checkout, same minute - get the head of their id appended on *both* sides of
+// the collision, so neither is addressable by a rule the other does not follow.
+//
+// Kept apart from the view so the rules are testable without a canvas, which is the
+// same reason the old pickerRows existed.
+func sessionRows(summaries []SessionSummary) []SessionRow {
+	rows := make([]SessionRow, 0, len(summaries))
+	shared := map[string]int{}
+	for _, s := range summaries {
+		name := strings.TrimSpace(s.Title)
+		if name == "" {
+			name = "(untitled)"
+		}
+		dir := strings.TrimSpace(s.Project)
+		if dir == "" {
+			dir = "no project"
+		} else {
+			dir = shortenPath(dir)
+		}
+		// A session with no tree activity recorded falls back to its own row time;
+		// 0 is then still 0, and the column says "unknown" rather than inventing a
+		// date the store never held.
+		at := s.LastActive
+		if at == 0 {
+			at = s.UpdatedAt
+		}
+		r := SessionRow{ID: s.ID, Name: name, Dir: dir, LastActive: at}
+		rows = append(rows, r)
+		shared[r.Name+"\x00"+r.Dir+"\x00"+r.stamp()]++
+	}
+	for i, r := range rows {
+		if shared[r.Name+"\x00"+r.Dir+"\x00"+r.stamp()] > 1 {
+			short := r.ID
+			if len(short) > 8 {
+				short = short[:8]
+			}
+			rows[i].Name = r.Name + " [" + short + "]"
+		}
+	}
+	return rows
+}
+
+// pickerDirBudget is how many runes of a checkout path the project column spends
+// before it starts dropping the front.
+const pickerDirBudget = 32
+
+// shortenPath keeps the END of a path, which is the opposite of what a clipped
+// sentence wants and for the opposite reason: a checkout is identified by its last
+// segment - /Users/v/src/llm_stuff/mini is "mini" - so head-clipping every long path
+// shows a column of "/Users/victor/src/l…", which tells a human nothing about which
+// repository a session belongs to. Whole trailing segments are kept while they fit,
+// so the shortened form still reads as a path rather than as a bare word with a
+// slash glued on. The column truncates with an ellipsis on the right if the pane gets
+// narrower still, and by then the identifying part is the part that survives.
+func shortenPath(p string) string {
+	r := []rune(p)
+	if len(r) <= pickerDirBudget {
+		return p
+	}
+	tail := string(r[len(r)-pickerDirBudget:])
+	if i := strings.Index(tail, "/"); i >= 0 && i < len(tail)-1 {
+		tail = tail[i+1:] // drop the partial segment the cut landed in
+	}
+	return "\u2026" + tail
+}
+
+// listPane is what the window needs to put a session list in the strip: the words
+// above the list, the seam that fills it, and the buttons under it.
+//
+// Both panes the window can open - take sessions back up, and collect them for good -
+// are one of these, which is what keeps the second from being a copy of the first
+// with the nouns changed. Everything that was learned about session lists is in
+// openList once: one picker slot, a fetch off the canvas, rows filled by the same
+// naming rules, and a Cancel that works when nothing is checked.
+type listPane struct {
+	// title names the tab.
+	title string
+	// heading is the line above the filter. note is the smaller line under it, for
+	// the thing a row cannot say about itself - that a check here covers more than
+	// the one session it is drawn on.
+	heading, note, placeholder string
+	// fetch reads the rows. It is a database read, so it blocks, so openList runs it
+	// off the canvas. It is a field rather than a fixed seam because the two panes
+	// ask different questions of the store.
+	fetch func() []SessionSummary
+	// actions builds the buttons once the view exists, because a pane that can
+	// redraw its own list - or re-label its own confirm - needs the handle to it.
+	actions func(*sessionPicker) []pickerAction
+}
+
+// openList puts a session list in the strip's one picker slot and fills it.
+func (sh *shell) openList(p listPane) {
+	if sh.picker != nil {
+		sh.tabs.Select(sh.picker.item) // one picker at a time; show the one already open
+		return
+	}
+	view := newSessionPicker(pickerSpec{
+		heading:     p.heading,
+		note:        p.note,
+		placeholder: p.placeholder,
+		skip:        sh.holding,
+	})
+	view.setActions(p.actions(view)...)
+	// The view travels on the pane so closing it can be released, which is the whole
+	// reason the slot holds a pane rather than a tab.
+	pane := newPane(p.title, view.content())
+	pane.view = view
+	sh.showPicker(pane)
+
+	// The candidate list is a database read, so it is fetched off the canvas and
+	// posted back - the same shape as the opener and the exporter.
+	go func() {
+		found := p.fetch()
+		sh.post(func() {
+			if sh.picker != pane {
+				// Cancelled, or replaced by another picker, while the read was in
+				// flight. Filling it would repaint a pane the human has left and,
+				// for a list of two hundred, cost the work of building it.
+				return
+			}
+			view.setRows(sessionRows(found))
+		})
+	}()
+}
+
+// openSetup puts the first-run wizard in the strip's pane slot.
+//
+// One at a time, like every other pane: a wizard, a restore list and a collection list
+// are three uses of one slot, and the human can only be expected to answer one of them
+// at a time. Re-opening it while it is already showing just shows it, so pressing the
+// menu entry twice does not stack two sets of half-answered questions.
+func (sh *shell) openSetup() {
+	if sh.setup == nil {
+		if g := sh.selected(); g != nil {
+			g.v.noteLocal("this window cannot save a provider config")
+		}
+		return
+	}
+	if sh.picker != nil {
+		sh.tabs.Select(sh.picker.item)
+		return
+	}
+	view := sh.newSetupPane(sh.setupCurrent)
+	pane := newPane("set up mini", view.root)
+	pane.setup = view
+	sh.showPicker(pane)
+}
+
+// cancelAction is the dismiss every session pane carries, and the reason the view's
+// selection gate is per-action: it is pressed exactly when nothing is checked.
+func (sh *shell) cancelAction() pickerAction {
+	return pickerAction{Label: "Cancel", Icon: theme.CancelIcon(), Do: func([]SessionRow) string {
+		sh.closePicker()
+		return ""
+	}}
+}
+
+// reopenPicker is Session > Reopen: the strip's one picker slot, filled with the
+// sessions this window could take back up, filtered as you type, each with a box to
+// check and a Restore button pinned to the bottom of the pane.
+//
+// It reuses sh.picker rather than opening a dialog because that is what the "+"
+// established - one picker at a time, in the tab list, dismissible like any tab -
+// and because the list can be long: a dialog that covers the transcript is the
+// wrong shape for choosing among the things in the transcript.
+//
+// What it lists is decided by the caller (cmd/mini's reopenCandidates), and the rule
+// there is top-level sessions only. A subagent is not something you go looking for
+// on its own - you are looking for the conversation that made it - but it is
+// something you expect back when you take that conversation up, so it arrives with
+// its parent rather than as a row of its own.
+func (sh *shell) reopenPicker() {
+	if sh.restorer == nil || sh.candidates == nil {
+		if g := sh.selected(); g != nil {
+			g.v.noteLocal("this window cannot reopen sessions")
+		}
+		return
+	}
+	sh.openList(listPane{
+		title:   "restore sessions",
+		heading: "Restore the sessions this window is not showing:",
+		// The one thing the list cannot show, because a helper is not a row: a
+		// check here is a strip, not a tab.
+		note:        "Each one comes back with the helper tabs that were open beside it.",
+		placeholder: "filter by name, project or date",
+		fetch:       sh.candidates,
+		actions: func(*sessionPicker) []pickerAction {
+			return []pickerAction{
+				{Label: "Restore", Icon: theme.ConfirmIcon(), NeedsSelection: true, Do: sh.restorePicked},
+				sh.cancelAction(),
+			}
+		},
+	})
+}
+
+// pickerPane is one slot in the strip that is not a session: the tab DocTabs holds,
+// the view inside it when there is one, and the moment it closes.
+//
+// The three travel together on purpose. A bare TabItem cannot be released, because
+// nothing can tell what was built inside it; a bare view has no tab to remove. And
+// an in-flight fetch needs to know whether the pane it was reading for is *still*
+// the pane in the slot - a candidate list that arrives after the human cancelled and
+// opened another must not populate the dead one, which is exactly what comparing the
+// pane's identity gives you for free.
+type pickerPane struct {
+	item *container.TabItem
+	view *sessionPicker // nil for a form that has no list, like the "+"
+	// setup is the wizard, when this pane is one. It is a third kind of thing in
+	// the same slot because a wizard is a pane the human can walk away from mid-
+	// flight, and the network requests it started have to notice.
+	setup *setupPane
+}
+
+// deletePicker is the collection pane: the same list, the same columns, the same
+// filter and the same pinned bar, with a verb that cannot be taken back.
+//
+// It is a separate menu entry rather than a mode of the restore pane because the two
+// are not doing the same thing to the same set: the restore lists what this window is
+// not showing, and a delete must list exactly the same thing for the same reason -
+// what is open here is not on offer, because removing the rows under a live tab leaves
+// a conversation that cannot save itself. The generality that matters is in the view
+// (ui/picker.go), which is built from a spec and a set of actions and knows nothing
+// about either verb.
+func (sh *shell) deletePicker() {
+	if sh.deleter == nil || sh.candidates == nil {
+		if g := sh.selected(); g != nil {
+			g.v.noteLocal("this window cannot delete sessions")
+		}
+		return
+	}
+	// A new pane is a new decision: an arm left over from a pane that was closed -
+	// or from a batch that was never confirmed - must not survive into a list the
+	// human has not looked at yet.
+	sh.deleteArmed, sh.deleteArmedAt = nil, time.Time{}
+	sh.openList(listPane{
+		title:   "delete sessions",
+		heading: "Delete these sessions and everything under them:",
+		note:    "A session goes with its subagents, their transcripts and their result files. This cannot be undone.",
+		fetch:   sh.candidates,
+		actions: sh.deleteActions,
+	})
+}
+
+// deleteActions is the collection pane's button row, in whichever of the two states
+// the arm is in. The confirm says what it will do in the button itself rather than
+// leaving it to the status line, because at this particular press the human is
+// looking at the button and not at anything else.
+func (sh *shell) deleteActions(p *sessionPicker) []pickerAction {
+	label, icon := "Delete", theme.DeleteIcon()
+	if len(sh.deleteArmed) > 0 {
+		label = fmt.Sprintf("Delete %d for good", len(sh.deleteArmed))
+	}
+	return []pickerAction{
+		{Label: label, Icon: icon, NeedsSelection: true, Do: func(rows []SessionRow) string {
+			return sh.deletePicked(p, rows)
+		}},
+		sh.cancelAction(),
+	}
+}
+
+// deletePicked is a press of the collection pane's Delete.
+//
+// The first press arms and explains; the second, on the same set and inside
+// closeArmWindow, goes through. This is the tab's × and the window's quit said as one
+// rule: a destructive action does not need a dialog in front of it, it needs the
+// press that means it to be deliberate. Anything else re-arms - a changed selection,
+// an expired window, a different filter - because a confirmation is about the set it
+// named, and the moment the set is not that one the answer no longer applies to it.
+func (sh *shell) deletePicked(p *sessionPicker, rows []SessionRow) string {
+	ids := make([]string, 0, len(rows))
+	for _, r := range rows {
+		ids = append(ids, r.ID)
+	}
+	if !sameIDs(sh.deleteArmed, ids) || time.Since(sh.deleteArmedAt) > closeArmWindow {
+		sh.deleteArmed, sh.deleteArmedAt = ids, time.Now()
+		p.setActions(sh.deleteActions(p)...)
+		return fmt.Sprintf("%d session%s will go with their subagents and result files - press %s again to confirm",
+			len(ids), plural(len(ids)), deleteVerb)
+	}
+	sh.deleteArmed, sh.deleteArmedAt = nil, time.Time{}
+	p.setActions(sh.deleteActions(p)...)
+	go sh.deleteSessions(p, rows)
+	return fmt.Sprintf("%s %d session%s\u2026", deleteVerb, len(ids), plural(len(ids)))
+}
+
+// deleteVerb is the button's word, spelled once so the confirm line, the button and
+// the result of the batch cannot disagree about what was pressed.
+const deleteVerb = "Delete"
+
+// deleteSessions runs the batch off the canvas and redraws the pane from the store
+// afterwards, so what the human sees is what is left rather than what was there when
+// they chose it. Any goroutine.
+func (sh *shell) deleteSessions(p *sessionPicker, rows []SessionRow) {
+	ids := make([]string, 0, len(rows))
+	for _, r := range rows {
+		ids = append(ids, r.ID)
+	}
+	errs := sh.deleter(ids)
+	var failed []string
+	removed := 0
+	for _, r := range rows {
+		// Named by the row the human read, not by the uuid that addressed it: a
+		// refusal that quotes an id back is a failure nobody can act on, which is
+		// the same reason restore failures are reported by title.
+		if err := errs[r.ID]; err == nil {
+			removed++
+			continue
+		} else {
+			failed = append(failed, r.Name+": "+err.Error())
+		}
+	}
+	sh.post(func() {
+		if p.released {
+			return // the pane was closed while the files were going
+		}
+		// The rows that are gone leave the list first, and the result is said after.
+		// Re-reading is the honest version of the refill: a delete that succeeded
+		// for three of four checked rows should not leave all four sitting there
+		// looking untouched. It also rewrites the status line with the row count, so
+		// saying the outcome first would mean the human never reads it - which is
+		// the one message on this pane that must be read.
+		found := sh.candidates()
+		p.setRows(sessionRows(found))
+		if len(failed) > 0 {
+			p.say(fmt.Sprintf("%d deleted \u00b7 %s", removed, strings.Join(failed, "; ")))
+			return
+		}
+		p.say(fmt.Sprintf("%d session%s deleted", removed, plural(removed)))
+	})
+}
+
+// sameIDs compares two selections for equality as sets in the order given. Order is
+// part of the comparison on purpose: the strip is built in the order the list showed,
+// so "the same thing twice" means the same list twice.
+func sameIDs(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// plural is the English the status lines and confirmations all need.
+func plural(n int) string { return map[bool]string{true: "", false: "s"}[n == 1] }
+
+// closePicker takes the picker out of the strip. Everything that ends one - the
+// Cancel button, a restore that started from it, the tab's own × - goes through
+// here, so the slot is cleared the same way whoever left it did.
+func (sh *shell) closePicker() {
+	pane := sh.picker
+	if pane == nil {
+		return
+	}
+	sh.picker = nil
+	// Whatever was built inside the tab gets told it ended - not in removeItem,
+	// which knows only about tabs. A list releases its rows; a wizard retires its
+	// in-flight probes.
+	if pane.view != nil {
+		pane.view.release()
+	}
+	if pane.setup != nil {
+		pane.setup.release()
+	}
+	sh.removeItem(pane.item)
+	sh.restoreFocus()
+}
+
+// takePicker puts a pane in the strip's one picker slot WITHOUT appending it. It
+// exists because the two ways a picker appears differ in exactly that: the "+" hands
+// its tab back to DocTabs, which appends whatever CreateTab returns (appending here
+// as well leaves two copies, and one removal cannot clear them), while a menu command
+// has to append the tab itself.
+func (sh *shell) takePicker(pane *pickerPane) *pickerPane {
+	sh.picker = pane
+	return pane
+}
+
+// newPane is the ordinary case: a title, a widget, and whoever built it holding the
+// view for release and re-filling.
+func newPane(title string, content fyne.CanvasObject) *pickerPane {
+	return &pickerPane{item: container.NewTabItem(title, content)}
+}
+
+// showPicker takes the slot and puts the tab in front of the human, or shows the one
+// already there. Every picker - "+", restore, collection - comes through one of these
+// two, so "one at a time" is a property of the shell rather than something each caller
+// remembers.
+func (sh *shell) showPicker(pane *pickerPane) *pickerPane {
+	if sh.picker != nil {
+		sh.tabs.Select(sh.picker.item) // one picker at a time; show the one already open
+		return sh.picker
+	}
+	sh.takePicker(pane)
+	sh.tabs.Append(pane.item)
+	sh.tabs.Select(pane.item)
+	return pane
+}
+
+// restorePicked is the Restore button. The rows leave the picker and the picker
+// leaves the strip, because what they were chosen from is no longer true of them;
+// the opening itself is a store claim and a context-window lookup per session, which
+// is a goroutine's work, so the button says nothing and returns.
+func (sh *shell) restorePicked(rows []SessionRow) string {
+	// The strip's contents are snapshotted HERE, on the canvas thread, and handed
+	// down to the goroutine. `sh.sessions` is a slice only the canvas ever writes -
+	// that single rule is why neither it nor the tabs carry a lock - so a restore
+	// goroutine asking "is this already a tab?" directly would be reading it beside
+	// an attach. A tab that opens in the meantime is not missed: host refuses a
+	// second handle on the id and the row is reported as the refusal it is.
+	held := sh.held()
+	sh.closePicker()
+	go sh.restoreSessions(rows, held)
+	return ""
+}
+
+// held is the snapshot of the strip taken for a goroutine, in the only form that is
+// safe to read off the canvas: a copy.
+func (sh *shell) held() map[string]bool {
+	out := make(map[string]bool, len(sh.sessions))
+	for _, g := range sh.sessions {
+		if g.sessionID != "" {
+			out[g.sessionID] = true
+		}
+	}
+	return out
+}
+
+// restoreSessions takes up every session the human chose, and with each one the
+// subagent tabs that were open beside it - the set is the restorer's answer, not a
+// guess made here (cmd/mini/main.go reopenSet).
+//
+// Sequentially, in the order they were chosen, so the strip comes back in the order
+// the list showed; and carrying on past anything that will not open, which is the
+// rule the startup restore learned the hard way: one session locked by another
+// process says nothing about the ones either side of it, and abandoning the batch
+// would hold the whole choice hostage to whichever row came first.
+//
+// Any goroutine: only the widget work is posted back.
+func (sh *shell) restoreSessions(rows []SessionRow, held map[string]bool) {
+	var first *GUI
+	for _, r := range rows {
+		set, err := sh.restorer(r.ID)
+		if err != nil {
+			sh.reportRestore(r.Name, err)
+			continue
+		}
+		for _, o := range set {
+			label := o.TabLabel
+			if label == "" {
+				label = r.Name
+			}
+			if held[o.SessionID] {
+				// Already a tab. A parent closed before its child was, most
+				// often: the child stayed open here, and host refusing a second
+				// handle on it is the correct answer, not a failure to report.
+				continue
+			}
+			g, err := sh.openSession(o)
+			if err != nil {
+				sh.reportRestore(label, err)
+				continue
+			}
+			if first == nil {
+				opened := g
+				first = g
+				sh.post(func() { sh.selectTab(opened) })
+			}
+			// The tab is the point of the exercise: a restored session with no
+			// run reads to handleInput as one that ended, and the task the human
+			// types to pick it up would be dropped and replaced by "the run has
+			// ended". startSession is what the "+" already does for exactly this
+			// reason.
+			sh.startSession(g)
+		}
+	}
+}
+
+// reportRestore says, in the transcript the human is looking at, that a session did
+// not come back - naming it the way the list named it, because a failure that quotes
+// a uuid back is a failure nobody can act on. Not fatal, and not silent: the rest of
+// the batch is unaffected by this one.
+func (sh *shell) reportRestore(name string, err error) {
+	msg := "could not restore " + name + ": " + err.Error()
+	sh.post(func() {
+		if g := sh.selected(); g != nil {
+			g.v.noteLocal(msg)
+			return
+		}
+		slog.Warn("restore had no tab to report in", "session", name, "err", err)
+	})
 }
 
 // selectOffset moves the strip by d tabs and wraps, so ⌥→ and ⌥← cycle instead of
@@ -651,9 +1346,25 @@ func (sh *shell) menus() *fyne.MainMenu {
 		}
 	})
 	closeItem.Shortcut = &desktop.CustomShortcut{KeyName: fyne.KeyW, Modifier: fyne.KeyModifierShortcutDefault}
+	// Reopen is the recovery path for everything this window is not currently
+	// showing: sessions whose tabs were closed, ones left over from a process that
+	// died, and - with each one - the subagent tabs that were open beside it. It
+	// sits in the Session menu rather than behind the "+", because the "+" asks for
+	// a directory and this asks for conversations, plural: the list checks as many
+	// as it is told to take back up.
+	reopen := fyne.NewMenuItem("Reopen sessions\u2026", func() { sh.reopenPicker() })
+	// Collection sits beside it rather than behind a slash command: the rows it
+	// offers are the rows this window is not showing, which is the one set a
+	// human can see safely from here, and `mini sessions rm` cannot show them.
+	remove := fyne.NewMenuItem("Delete sessions\u2026", func() { sh.deletePicker() })
+	// Setup is the wizard, reachable after the first run too: a server that moves to
+	// another port is a routine event, and the alternative is finding the env file.
+	setup := fyne.NewMenuItem("Set up the model server\u2026", func() { sh.openSetup() })
 
 	return fyne.NewMainMenu(run, fyne.NewMenu("Edit", copyItem),
-		fyne.NewMenu("Session", next, prev, pause, export, fyne.NewMenuItemSeparator(), closeItem),
+		fyne.NewMenu("Session", next, prev, pause, export,
+			fyne.NewMenuItemSeparator(), reopen, remove, setup,
+			fyne.NewMenuItemSeparator(), closeItem),
 		fyne.NewMenu("View", thinking), fyne.NewMenu("Help", commands))
 }
 

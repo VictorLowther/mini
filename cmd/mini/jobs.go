@@ -75,13 +75,11 @@ func (j jobCards) JobCard(id string) (ui.JobCard, bool) {
 		if child, ok := j.proc.ChildOfJob(row.SessionID, id); ok {
 			snap := child.Loop.Snapshot()
 			card.Kind = row.Kind
-			// Tokens is what the child put on the wire plus what it wrote - the
-			// run's traffic, which grows monotonically and so reads as progress.
-			// It used to be the last call's total_tokens, which made a subagent
-			// look like it had done one call's worth of work however long it had
-			// been running. Deliberately not labelled input: prompt_tokens counts
-			// the whole re-sent context each call (see agent.Snapshot.TokensSent).
-			card.Steps, card.Tokens, card.Cost = snap.Calls, snap.TokensSent+snap.TokensOut, snap.Cost
+			// Tokens is what the child read (uncached) plus what it wrote, which
+			// grows monotonically and so reads as progress. It used to be the last
+			// call's total_tokens, which made a subagent look like it had done one
+			// call's worth of work however long it had been running.
+			card.Steps, card.Tokens, card.Cost = snap.Calls, snap.TokensIn+snap.TokensOut, snap.Cost
 		}
 	}
 	if !card.Running {

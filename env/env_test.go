@@ -32,3 +32,40 @@ func TestResultAsMap(t *testing.T) {
 		t.Error("extra dropped")
 	}
 }
+
+// TestTemplateVarsWithholdCredentials is the other half of adding an API key to
+// mini's configuration. The whole process environment is handed to the prompt
+// template engine so a user's config can reference it - which means the credential
+// the setup wizard just saved is one `{{.MINI_API_KEY}}` away from being rendered
+// into a prompt, sent to the server, and archived in a trajectory. Names that read as
+// credentials are withheld from that map; everything else arrives unchanged, because
+// a template branching on {{system}} or a user's own PATH is the reason the map
+// exists.
+func TestTemplateVarsWithholdCredentials(t *testing.T) {
+	t.Setenv("MINI_API_KEY", "sk-should-never-be-prompted")
+	t.Setenv("aws_secret_access_key", "lowercase-too")
+	t.Setenv("GITLAB_TOKEN", "and-this-one")
+	t.Setenv("MINI_MODEL_NAME", "qwen3:32b")
+	t.Setenv("PATH_TO_SOMETHING", "/usr/bin")
+
+	l := &Local{CWD: t.TempDir()}
+	vars := l.TemplateVars()
+
+	for _, secret := range []string{"MINI_API_KEY", "aws_secret_access_key", "GITLAB_TOKEN"} {
+		if _, ok := vars[secret]; ok {
+			t.Errorf("%s reached the prompt context", secret)
+		}
+	}
+	// The non-credentials still arrive, including one whose NAME contains a
+	// redacted substring in an innocent place only where it is the whole word:
+	// PATH_TO_SOMETHING is kept because "KEY" is not in it.
+	if got, ok := vars["MINI_MODEL_NAME"]; !ok || got != "qwen3:32b" {
+		t.Errorf("an ordinary config variable was withheld: %v", vars["MINI_MODEL_NAME"])
+	}
+	if _, ok := vars["PATH_TO_SOMETHING"]; !ok {
+		t.Error("a non-credential was withheld")
+	}
+	if _, ok := vars["system"]; !ok {
+		t.Error("platform.uname() stopped reaching the template context")
+	}
+}

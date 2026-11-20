@@ -526,6 +526,14 @@ func TestGUINextTurnAtTheReadyLineIsTheHuman(t *testing.T) {
 		t.Errorf("the human's next turn was attributed to the harness: %q", headerText(a))
 	}
 	waitFor(t, "the follow-up turn to run", func() bool { return l.Snapshot().Calls >= 2 })
+	// The counter reaches 2 when the follow-up call *begins*, not when it ends, so
+	// the turn may still be running here - and /quit typed mid-turn takes the
+	// no-prompt path into the quit guard, which is right for a human and a timeout
+	// for a test that never presses again. Wait for the prompt to be standing.
+	// Same race as the one recorded for TestGUITrajectoryMatchesPrintMode in §7.
+	waitFor(t, "the ready prompt after the follow-up", func() bool {
+		return p.HasQuestion() && p.PendingQuestion().Kind == AskNewTask
+	})
 	p.typeText("/quit")
 	p.enter()
 	select {
@@ -922,13 +930,16 @@ func TestGUISteeringLandsInTheHistory(t *testing.T) {
 	waitFor(t, "the run to start", func() bool { return l.Running() })
 	p.typeText("check the README first")
 	p.enter()
-	// Queued, not yet delivered: the message waits below the work in flight and
-	// its card says so, which is what the transcript used to spell out in a note
-	// beside a card cut into the middle of the running turn.
-	waitFor(t, "the waiting card", func() bool {
-		return strings.Contains(p.transcript(), "pending user")
-	})
-	<-done
+	// The waiting card is deliberately not asserted here. It is transient by
+	// construction - the queue drains at the next Query, and this scripted run
+	// reaches it in milliseconds - so a keystroke that lands after that boundary
+	// never produces one, and the assertion raced about once in four under -race.
+	// This test's subject is where the message lands in the history, which is
+	// deterministic; the waiting region has its own test,
+	// TestGUIQueuedMessagesWaitBelowTheWorkInFlight, which first waits for a
+	// command to genuinely be running and so queues into a turn that cannot finish
+	// underneath it.
+	waitFor(t, "the run to finish", func() bool { return isClosed(done) })
 	if !containsContent(l.Messages(), "check the README first") {
 		t.Errorf("steering never reached the history:\n%s", contentsOf(l.Messages()))
 	}
@@ -1578,8 +1589,15 @@ func TestGUITrajectoryMatchesPrintMode(t *testing.T) {
 	c1.OutputPath = guiPath
 	l1 := &agent.Loop{Cfg: c1, Model: outputs(t, commands...), Env: &env.Local{Timeout: 10 * time.Second}}
 	p := newGUIForTest(t, c1, l1)
+	// Cancellable, and cancelled on the way out whatever the assertions did: this
+	// run is driven straight through Loop.Run rather than through the shell, so the
+	// window's own quit path has no cancel handle on it - a test that fails partway
+	// would otherwise leave the loop parked on a prompt with nothing left to answer
+	// it, and wedge the whole package rather than report one failure.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	done := make(chan struct{})
-	go func() { _, _ = l1.Run(context.Background(), "T"); close(done) }()
+	go func() { _, _ = l1.Run(ctx, "T"); close(done) }()
 	waitFor(t, "the first confirmation", p.HasQuestion)
 	p.enter()
 	waitFor(t, "the second confirmation", func() bool {
@@ -1590,9 +1608,17 @@ func TestGUITrajectoryMatchesPrintMode(t *testing.T) {
 		return p.HasQuestion() && p.PendingQuestion().Kind == AskNewTask
 	})
 	p.enter() // no-op on every frontend; the print side's last line is EOF
+	// Answering re-asks the prompt, and between those two there is a moment with
+	// no question pending. /quit typed in that window takes the no-prompt path -
+	// which is the right thing for a human, and a hang for a test that then waits
+	// on a run nobody told to stop - so wait for the prompt to be standing again.
+	// Its sibling, TestGUINextTurnAtTheReadyLineIsTheHuman, already did this.
+	waitFor(t, "the ready prompt back after the no-op enter", func() bool {
+		return p.HasQuestion() && p.PendingQuestion().Kind == AskNewTask
+	})
 	p.typeText("/quit")
 	p.enter()
-	<-done
+	waitFor(t, "the run to finish", func() bool { return isClosed(done) })
 
 	printPath := filepath.Join(t.TempDir(), "print.json")
 	c2 := newConfig("confirm")
@@ -1740,6 +1766,84 @@ func liveText(p *guiPane) (reasoning, content string) {
 	return
 }
 
+// typeRune delivers one real keystroke to the input. typeText does not: SetText
+// changes the text without taking the typed-rune path a finger takes, so a rule that
+// fires on typing cannot be tested through it.
+func (p *guiPane) typeRune(r rune) {
+	p.do(func() { p.v.editor.TypedRune(r) })
+}
+
+// TestGUIResumeNoteIsTransient: the banner naming the session that was loaded is
+// worth one read, and then it is in the way. It goes out on the first keystroke -
+// before the message it prompted is even submitted - and retiring it must take
+// nothing else with it, which is why the removal goes through the rebuild that
+// re-indexes the materialized rows.
+func TestGUIResumeNoteIsTransient(t *testing.T) {
+	c := newConfig("yolo")
+	l := &agent.Loop{Cfg: c, Env: &env.Local{Timeout: 10 * time.Second}, Model: &model.Deterministic{}}
+	p := newGUIForTest(t, c, l)
+	p.setTask("T")
+	p.do(func() {
+		p.prepareTranscript()
+		p.v.noteLocalTransient("resumed session 01hx (12 turns)")
+		p.v.appendBlock(block{kind: "user", text: "the message that came after"})
+	})
+	if got := p.transcript(); !strings.Contains(got, "resumed session 01hx") {
+		t.Fatalf("setup: the banner is not on screen:\n%s", got)
+	}
+
+	p.typeRune('w')
+	got := p.transcript()
+	if strings.Contains(got, "resumed session 01hx") {
+		t.Errorf("the banner survived the first keystroke:\n%s", got)
+	}
+	if !strings.Contains(got, "the message that came after") {
+		t.Errorf("retiring the banner took a real card with it:\n%s", got)
+	}
+	// Nothing is left to retire, and a second keystroke must not evict whatever
+	// row now sits at the old index.
+	p.typeRune('o')
+	p.typeRune('r')
+	if !strings.Contains(p.transcript(), "the message that came after") {
+		t.Errorf("later keystrokes removed cards that are not the banner:\n%s", p.transcript())
+	}
+}
+
+// TestGUIResumeDoesNotReplayTheOldEnding: an exit row is a boundary between runs,
+// not a turn in the conversation. Replaying it showed every resumed session a card
+// reading "✓ RuntimeError / context canceled" - which is what pressing the last
+// session's quit button had recorded, and a fresh window opening on a supposed
+// failure is a lie about the state the human is inheriting. A session resumed
+// twice carried one such row per ending.
+func TestGUIResumeDoesNotReplayTheOldEnding(t *testing.T) {
+	c := newConfig("yolo")
+	l := &agent.Loop{Cfg: c, Env: &env.Local{Timeout: 10 * time.Second}, Model: &model.Deterministic{}}
+	p := newGUIForTest(t, c, l)
+	p.setTask("T")
+	p.Resume([]model.Message{
+		{"role": "user", "content": "task=T", "extra": map[string]any{"interrupt_type": "UserNewTask"}},
+		{"role": "assistant", "content": "the work it did", "extra": map[string]any{"cost": 1.0}},
+		{"role": "exit", "content": "context canceled",
+			"extra": map[string]any{"exit_status": "RuntimeError", "submission": ""}},
+	}, "resumed session 01hx (3 turns)")
+	p.do(func() { p.prepareTranscript() })
+
+	got := p.transcript()
+	if !strings.Contains(got, "the work it did") {
+		t.Errorf("the replay lost the conversation:\n%s", got)
+	}
+	if strings.Contains(got, "RuntimeError") || strings.Contains(got, "context canceled") {
+		t.Errorf("the previous run's ending was replayed as a card:\n%s", got)
+	}
+	p.do(func() {
+		for _, b := range p.v.committed {
+			if b.kind == "exit" {
+				t.Errorf("an exit card reached the transcript: %q", b.text)
+			}
+		}
+	})
+}
+
 // withUsage gives a canned turn the token counts a real server reports, so a test
 // that cares what a card's header shows asserts on the numbers a live run renders
 // rather than on an absence.
@@ -1831,10 +1935,22 @@ type streamModel struct {
 	*model.Deterministic
 	hold  bool
 	calls int
+	// started fires from inside Query. A test that needs to know the loop is
+	// mid-step waits on this rather than guessing from a published counter:
+	// Query is only ever reached from inside step, so the signal establishes
+	// the step bracket causally, and it establishes it without asking the
+	// thing the test is about to assert on.
+	started chan struct{}
 }
 
 func (m *streamModel) Query(ctx context.Context, msgs []model.Message, h *model.Handler) (model.Message, error) {
 	m.calls++
+	if m.started != nil {
+		select {
+		case m.started <- struct{}{}:
+		default: // one signal per test: later calls are not the interesting step
+		}
+	}
 	tag := string(rune('0' + m.calls))
 	if h != nil && h.Reasoning != nil {
 		h.Reasoning("thinking-" + tag)
@@ -2282,7 +2398,7 @@ func TestGUIToolCardIsPaintedAtIssueTime(t *testing.T) {
 		t.Error("an in-flight call put a panel in the window")
 	}
 
-	<-done
+	waitFor(t, "the run to finish", func() bool { return isClosed(done) })
 	waitFor(t, "the result to land in that card", func() bool {
 		cards := toolCards(p)
 		return len(cards) == 1 && cards[0].state == "finished"

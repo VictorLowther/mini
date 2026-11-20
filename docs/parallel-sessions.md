@@ -1576,11 +1576,32 @@ reachable from outside package `widget`. Right-click Copy on a card is Fyne's ow
   calls the preceding `p.enter()` "no-op on every frontend", so the resolution
   depends on which path the submit takes.
 
-  Not fixed here, deliberately: it is pre-existing, it is in the quit-answer
-  path rather than in anything this increment touched, and a blind change to how
-  a slash command interacts with a pending prompt is exactly the sort of edit
-  that turns a one-in-three hang into a one-in-one. It is the first thing to
-  take up, and the reproduction command above is the whole cost of entry.
+  Not fixed there, deliberately, and the reasoning held up: it was pre-existing,
+  it sat in the quit-answer path rather than in anything that increment touched,
+  and a blind change to how a slash command interacts with a pending prompt is
+  exactly the sort of edit that turns a one-in-three hang into a one-in-one.
+
+  **Closed by §8.20, on the goroutine dump this note asked for.** The stall is
+  exactly as described above: the test on `<-done`, the run goroutine inside
+  `GUI.Ask` waiting on a question whose only answerer has stopped pumping. The
+  window is between `resolve` clearing the pending slot and the re-ask filling it -
+  answering the ready prompt with empty input re-asks it - and a `/quit` landing in
+  that gap takes the no-prompt path into `shell.quit()`. That is right for a human,
+  because the shell holds the run's cancel and quitting means leaving; it hangs the
+  test, because that test drives `Loop.Run` directly and so the session has no
+  `cancelRun` for `quit()` to pull, leaving the prompt parked forever behind an
+  unbounded wait. The fix is the pattern the sibling test already used - wait for
+  the prompt to be standing again before typing - with a cancellable context and
+  bounded waits. Reproduced 1 in 13 while working §8.20, and 0/10 `-count=1` runs
+  after it.
+
+  **It was not the only test with that race.** `TestGUINextTurnAtTheReadyLineIsTheHuman`
+  waits on `Snapshot().Calls >= 2` and then types `/quit` - but that counter is
+  published when a call *begins*, not when it ends, so the keystroke can land mid-turn
+  and take the same no-prompt path into the guard, where nobody presses again and the
+  test's own 15 s bound expires. Surfaced once in ten while §8.20 was being written,
+  and fixed the same way: wait for the prompt to be standing before typing. Two tests,
+  one cause, and neither was a bug in the product.
 
 §7 steps 1 and 2 - the prerequisite's schema and loop-safety half - are in the
 tree, with the survey and the rulings behind them.
@@ -2334,6 +2355,9 @@ twice during this work, in whole-package runs. Measured in isolation it was 0/10
 after this change and 1/10 before it, which is not enough to attribute it either
 way; it is the pre-existing flake recorded above until someone catches its
 goroutine dump, and nothing here touches the code it waits on.
+
+*[Superseded by §8.20, which caught that dump and fixed the race: the paragraph's
+refusal to claim either way was correct - the cause was never in anything near it.]*
 ### 8.10 Nothing writes a trajectory because a session ran
 
 Maintainer's ruling: the `.traj.json` file at session end should be an explicit
@@ -2886,15 +2910,30 @@ inference: that the footer was summing the cards. It was not summing anything; i
 was one call, dropped into a list whose step count and cost were both to-date -
 three figures in two different tenses, unmarked.
 
-**Cards now show the split, and only the split.** `LLM output · in: 1000 out: 254 · 3.2s`.
-The halves are the server's own `prompt_tokens` and `completion_tokens`, read from the
-`model_stats` object every reply already carries, so this is a display change and not
-a new accounting path. A half the server did not report is left out rather than
-zero-filled, because "in: 0" would claim the model read nothing; a row stored before
-the split existed falls back to its `total_tokens` and labels itself `1254 tok` so it
-cannot be mistaken for one half. Input is reported as the model saw it, cached tokens
-included, even though the *priced* input term excludes them - "how much did it read"
-and "what did the read cost" are different questions, and only the second is money.
+**A card shows what its step cost the model to read, not how big the conversation
+is.** `LLM output · in: 249 out: 146 · 1.2s`. `in` is deliberately *not*
+`prompt_tokens`: a request carries the whole projected context, so that field is the
+size of the conversation and it grows every turn until a compaction resets it. What a
+step added is the part the KV cache could not serve - `prompt_tokens` minus
+`prompt_tokens_details.cached_tokens`, clamped at zero - which is precisely the
+quantity sushi already computes for its own prefill rate (`generate.zig
+prefillTokensPerSec`: "the tokens actually pushed through the model (prompt minus the
+prefix served from KV cache)").
+
+That was cross-checked against the server rather than reasoned about: 5,923 requests in
+a live log show steady-state steps of ~36k prompt with ~35.8k cached, i.e. **249-300
+new tokens a turn**, and the run's summed new input is 9.7M against 816M of summed
+`prompt_tokens` - a factor of 84. `formatChatUsage` emits `cached_tokens` unconditionally
+("0 when cold"), so a cold call showing its whole prompt is the right answer rather than
+an overcount, and a provider that omits the details block is reporting no known reuse.
+
+`model.UncachedPromptTokens` is now the single definition of that subtraction, used by
+`Sushi.cost`, by the loop's running total, and by the card - so the `in:` on a card and
+the `in` money beside it are one quantity by construction, which they were not when the
+card counted cached tokens and the price did not. A half the server did not report is
+still left out rather than zero-filled, because "in: 0" would claim the model read
+nothing; a row stored before any of this falls back to `total_tokens` and labels itself
+`1254 tok` so it cannot be mistaken for a half.
 
 **Money left the cards entirely, because it rounds to a lie there.** Pricing is per
 million tokens, so one turn's cost is routinely a five- or six-digit decimal, and
@@ -2925,22 +2964,26 @@ their cost from the bill, and a recomputed sum would quietly disagree with what 
 charged after a compaction.
 
 `prompt_tokens`, however, is a **per-request** figure: every call re-sends the whole
-projected context, which is why it grows through a session until a compaction resets
-it. Summing it and labelling the result `in:` produces a footer reading
-`in: 820000` beside `ctx 40k (15%)` - about twenty times the context on a 40-step
-tool loop, and it reads as a broken counter rather than as anything true. The first
-cut of this change did exactly that, and the number was caught by being looked at. So
-the footer prints `sent: 820000 out: 4000`: traffic on the wire, which is the same
-basis `cost_in` is priced on and so agrees with the money beside it, and generated
-tokens, which really are additive. The size of the input stays where it belongs, in
-`ctx`. Cards keep their `in:`/`out:` pair because for a single request that pair *is*
-correct - one call's prompt, one call's completion - and a card's number is never
-summed against another's.
+projected context, so summing it and calling the result `in:` produces a footer reading
+`in: 820000` beside `ctx 40k (15%)` - twenty times the context on a 40-step tool loop,
+which reads as a broken counter rather than as anything true. The first cut of this
+change did exactly that, and the number was caught by being looked at.
+
+The interim answer - label that traffic `sent:`, and keep the card showing a request's
+whole prompt - measured the wrong thing twice and dressed it as two different questions.
+What a step reads is the uncached suffix, and that quantity *is* additive, so the label
+became true rather than being hedged: the footer now prints `in: 1749 out: 281`, which is
+the sum of the cards above it, and it sits **below** the `ctx 36k` beside it, which is how
+a per-step total and a context size ought to relate. `ctx` remains the size, where it was
+already correct. The claim this section made a moment later - that a card's per-request
+pair "is correct - one call's prompt, one call's completion" - was the error that let the
+first cut through; it is recorded here rather than removed, because "correct for one
+request" and "what the reader wants from one card" are not the same test.
 
 This also fixes the subagent job card, which had inherited the same misleading field:
 `cmd/mini/jobs.go` reported the child's *last call's* `total_tokens` as its progress
 figure, so a subagent looked like it had done one call's worth of work however long it
-had been running. It now reports `sent + out`.
+had been running. It now reports `in + out` on that same per-step basis.
 
 **The estimated context says it is estimated.** `prepareContext` already knew whether
 the figure it published was anchored on server-reported usage or carried by the chars/4
@@ -2959,14 +3002,528 @@ combined figure - including that 1000 tokens of context re-sent twice is reporte
 2000 *sent* and never as an input size - that the money halves add to the billed cost,
 and that anchored usage suppresses the tilde. `TestRunStatsTotals` further asserts the
 footer labels no token figure `in`, on a 40-step fixture whose summed prompt count is
-twenty times its context. `TestRunStatsTotals` pins the footer's wording, the absence of a
+twenty times its context. Print mode reads the same usage object through the same
+helper, so no front end can show a per-turn input figure that its own bill disagrees
+with. `TestRunStatsTotals` pins the footer's wording, the absence of a
 split when pricing is unknown, and that `money` cannot render a non-zero charge as
-zero. `TestGUIAreaHeadersAndAlignment` asserts a card header contains no `$` at any
+zero. `TestUncachedPromptTokens` pins the subtraction's edges - warm step, cold call,
+missing details block, integer counts, the clamp when cached exceeds prompt, nil usage -
+because three callers now depend on one answer. `TestCardInputIsTheStepsNewTokens`
+asserts a 36k-token request with a 35,751-token cache renders `in: 249`, and that its
+header's token figure and its priced input half are the same 249. `TestGUIAreaHeadersAndAlignment` asserts a card header contains no `$` at any
 size, and `TestGUISessionsStreamIntoTheirOwnTranscripts` was moved from cost to tokens
 as its per-session discriminator - once cost left the cards, that assertion was
 checking nothing, and the cross-session bug it exists to catch is still caught. Print
 mode's per-step banner still carries its cumulative cost, because in a stream of text
 that *is* the footer.
+
+### 8.20 Three things the transcript asserted that were no longer true
+
+**The resume banner is worth one read.** `resumed session 01hx (12 turns)` opens every
+continued window, and it stayed at the top of the transcript forever, pushing the first
+real turns out of view while repeating something the human had already acted on. It is
+now retired by the first keystroke in the input (`noteLocalTransient` +
+`retireTransient` on `chatInput.TypedRune`) rather than on submit, so the banner is gone
+before the message it prompted is written. Removing a row from the *middle* of the
+committed stream shifts every later index, which is why the retirement goes through
+`rebuildAll` instead of a repaint, and why the recorded slot is cleared before the
+removal: a second keystroke must not evict whatever row now sits at that index.
+`TestGUIResumeNoteIsTransient` types three times for exactly that reason - the card
+beside the banner has to survive all of them.
+
+**A resumed window stopped replaying the previous run's ending, and a cancelled run
+stopped being called a failure.** Two separate wrongnesses in one card. The store keeps
+an `exit` row per run, so a session resumed twice replayed one ending per ending - the
+latest of them routinely saying `✓ RuntimeError` / `context canceled`, which is what
+pressing quit on the last session had recorded. An exit row is a boundary between runs,
+not a turn in the conversation, and this window is about to write a new ending, so
+`prepareTranscript` no longer draws them; the row stays in the store, where
+`mini sessions` and export read it. The label was the other half: every interactive
+quit arrives at `handleUncaught` as `context.Canceled`, and `exitStatusName`'s
+fallthrough called that `RuntimeError`. Nothing failed. `model.KindCancelled` says what
+happened, in the row, in the footer's `run finished:`, and in the report a parent reads
+about a child it ended - and because `sessions.exit_status` is written *only* from that
+row (`session/turns.go`), the row still has to exist; the fix was the word, not the
+record. `TestGUIResumeDoesNotReplayTheOldEnding` pins the replay; a genuine bug still
+classifies as `RuntimeError`, which `TestUncaughtErrorEndsRun` continues to pin.
+
+**The quit and close guards ask about work, not about run state.** Both armed on
+`loopRunning() || liveJobs() > 0`. But `loopRunning()` means only that `Run` has not
+returned, and a loop parked on a prompt - the ready line, a confirmation, an
+interruption comment - has not returned while doing nothing at all. Every ordinary idle
+window therefore demanded a second press, which trains a human to double-tap past a
+warning that is meant to mean something. `GUI.working()` now asks whether a step is
+executing (`Loop.InTurn()`, which reports the same handle esc cancels rather than
+inventing a second notion of busy), whether work was handed off and has not reported, or
+whether a job has finished without its result reaching the model - and treats a session
+waiting on a person as the clean stopping point it is.
+
+**Paused is not idle while its turn is still running.** The first cut of `working()`
+excluded paused sessions, which is wrong in the dangerous direction: `/pause` means
+*finish what is running, then hold*, so a paused session with a command burning has work
+in flight, and treating the flag as idleness would have let one keystroke end a
+twenty-minute run that merely had the hold set. `TestGUIPausedSessionIsIdleOnlyOnceTheTurnEnds` asserts
+both halves - working while the command runs, idle once the loop
+reaches its boundary - and was verified to fail against the first cut.
+
+**The quit guard's first real test subject was the suite.** Making an idle window leave
+in one press removed the accidental `quit()` arming that had been masking the flake
+recorded in §7, and the goroutine dump that note asked for arrived on the first
+full-suite run afterwards - confirming the earlier diagnosis rather than contradicting
+it, and confirming once more that the cause predates the tab strip, which a bisect had
+already established. Fixing it is §8.20's only change to test plumbing beyond its own
+assertions: three unbounded `<-done` waits became bounded, the trajectory test's
+`/quit` now waits for the prompt to be standing again - as does
+`TestGUINextTurnAtTheReadyLineIsTheHuman`, which carried the same race behind a
+different signal - and its run got a cancellable context so a failing assertion cannot
+wedge the package. The new guard test failed its first `-race` runs for the same class
+of reason and learned the lesson twice over: it waited on `Snapshot().Calls == 0`, which
+can be true *before* the loop has a turn to cancel, so the assertion it fed was flaky;
+and switching that wait to `InTurn()` - the very predicate under test - would have made
+it pass while proving nothing. It now blocks on a channel the model signals from inside
+`Query`, which establishes the step bracket causally, because `Query` is only ever
+reached from inside `step`. A suite whose hangs outlive its
+assertions tells you nothing about which change broke what - which is why this one had
+been carrying an unattributed flake for two increments.
+
+**A transient card cannot be asserted by polling for it, and §8.18's test learned
+that the hard way.** The steering test added last round waited for the `pending user`
+card to appear, and it failed about one run in four under `-race`: the queue drains at
+the next `Query`, this scripted run reaches it in milliseconds, and a keystroke that
+lands after the boundary never produces a waiting card at all. The assertion is gone -
+not lengthened - because the card's transience is the feature, and no deadline fixes a
+predicate that is sometimes legitimately never true. That test keeps its actual
+subject, where the message lands in the history, which is deterministic; the waiting
+region is covered by `TestGUIQueuedMessagesWaitBelowTheWorkInFlight`, which first waits
+for a command to be genuinely running and so cannot have its queue drain underneath it.
+The lesson generalizes: assert a transient state by making it hold, not by hoping to
+catch it.
+
+**Why reading loop state from the canvas thread is safe.** `working()` takes `l.mu` from
+the toolkit goroutine, which only works because of a discipline stated where it matters:
+`addMessages` documents that the lock covers the append and nothing else, precisely
+because holding it across `Hooks.OnMessage` would deadlock against a front end that
+reads `Snapshot` back through the same mutex. `CancelTurn`'s handle is the field
+`InTurn` reads, and it is set and cleared inside `Run`'s step bracket, not under any
+lock the UI also wants.
+
+### 8.21 A window remembers its tabs, and can take back ones it dropped
+
+**The rule.** A GUI run restores the sessions its tab strip was holding when it last
+ran, however each of them ended, and its Session menu can take back any number of the
+conversations it is not showing - each one chosen as a top-level session, and each one
+restored together with the subagent tabs that were open beside it. Before this, closing a
+tab or quitting lost the conversation until somebody typed `mini -r` with the right
+prefix, and a process that died took the whole strip with it.
+
+**One column, `sessions.shown_order`.** 0 means no window was displaying it; a
+positive value means one was, the number being its position in the strip. Membership
+and order share a column because the second is meaningless without the first, and
+because restoring three tabs in the order the human left them is the difference between
+"your sessions came back" and "some sessions came back". Values need only be monotone,
+not dense - a closed tab leaves a gap and an ordering survives gaps - but the window
+renumbers the whole strip on every attach and close anyway, which is two writes' worth
+of cost on a handful of tabs and leaves a column that cannot accumulate positions no
+window ever held.
+
+**It is memory, not a lock, and the code that reads it must know that.** A process that
+died leaves nonzero values behind deliberately: restoring what was running regardless of
+how it ended *is* the crash case, so the column is not filtered by `exit_status` and must
+not start to be. That has a consequence worth stating plainly - **`shown_order > 0` does
+not mean a session is open**. So the question "is this session already in the strip" is
+answered by the strip (`shell.holding`), never by the database, and the store offers the
+window no read at all (`ui.Displayed` is one setter) to keep it from being tempted to
+treat its own last write as news. One-driver-per-session stays enforced where it always
+was: `host.Open` refuses a duplicate handle in-process and the owner stamp refuses across
+processes.
+
+Only a GUI writes the column. Batch and print runs leave it 0, so a scripted session -
+however many thousands `mini -p` runs through - never resurrects into somebody's window.
+
+**Reopening is the resume path, not a new one.** `host.Session.Reopen(id)` resolves a row
+by exact id and hands it to `Process.Open` with `Spec.Resume` set, so it gets the transcript
+via `Session.Transcript`, the stored system prompt winning over a changed config, the
+ledger restored onto the loop (`l.Cost, l.NCalls = sess.Cost, sess.NCalls`), and
+`ResumeMsgs`/`ResumeNote` for the front end - the same six things `mini -r` does, because
+it is the same code. Two things it cannot restore, recorded rather than glossed: the
+configuration is the one this process resolved, since the store keeps no config beside the
+row (already true of `OpenSibling` and `-r`), and anything that never reached the store -
+a command still running when the process died is gone, and `Open` sweeps its job row to
+orphaned exactly as it does for any resumed session.
+
+**Reopen reaches subagents, and that is a deliberate exception with a boundary.** A child
+is not an endpoint for `mini -r` or `mini sessions rm`, and `store.Find`'s kind filter is
+what keeps that rule from depending on every caller remembering it (section 5.4). It stays
+exactly where it is: `Reopen` resolves through `Store.Get`, the widened lookup export
+already uses, because a child that had its own tab was being *read* by the human and a
+strip that comes back missing half its tabs is not the strip they left. What the child
+comes back as is decided by its row - its kind still selects the child tool set, its title
+still names the tab, its parent is still its parent.
+
+**A subagent is restorable and not selectable.** The exception above is a capability in
+`host`, and the first picker mistook it for a listing rule: children appeared as rows of
+their own beside their parents. They do not. Nobody goes looking for a helper as a
+conversation - they go looking for the conversation that made it - and a list where
+picking one row can imply another is a list whose checks do not mean what they look like.
+So the picker lists top-level sessions, full stop (`Store.List`, whose `kind = 'top'`
+filter is the same one `mini sessions` answers with), and the children come back *with*
+their parent: `reopenSet` expands one checked id into the session and every subagent that
+was open beside it - which is `shown_order > 0` on the child row, the strip's own memory
+again, and the reason `Store.OpenSubagents` exists rather than a filter written at the
+call site. A child whose tab the human had closed stays closed: shutting a tab is not the
+same act as quitting the window, and resurrection is not restoration.
+
+The set is read at the moment of restoring, not carried on the row from when the list was
+fetched, because which children were open is a fact about a window that may have changed
+meanings since. Each member then goes through the same `reopenSession` the single case
+always did, so a restored child is claimed, ledgered and transcripted exactly like a
+restored parent. One more consequence: this window already holding a member is *not* a
+failure to report - the tab is there - so `restoreSessions` skips it instead of letting
+`host` refuse a second handle and telling the human something went wrong.
+
+**A gap this surfaced, and fixed: only the primary session knew its own id.**
+`SetSessionID` was called at one site in `cmd/mini`, for the session the CLI was started
+on. Every other tab - a spawned child, a sibling from the "+", a restored one - was built
+through `sessionGUI` without it, so their transcript headers named nothing, `/export`
+answered "this session has no stored id to export yet", and a restore could not have
+recorded their positions at all. The id now travels in `GUIOptions`, set by `sessionGUI`,
+which is the one funnel every session in the process reaches a window through; the
+standalone call is gone. That is the same argument the funnel was built for - a path that
+must be wired identically cannot be allowed to be wired at call sites.
+
+**The picker is four columns, not one sentence.** Each row shows the check, the
+session's name, the checkout it ran in, and when its tree last moved - and filters as you
+type over exactly what it displays. The first version composed those into one string,
+`title · project · N steps · 2026-11-19 14:03`, which reads acceptably for a row and badly
+as a list: nothing lines up, a long checkout path pushes every timestamp to a different
+place, and a human comparing two attempts at the same task is comparing prose. Separate
+columns are also what the check needs - a row you can identify at a glance is a row you
+can safely tick without reading twice. The project column keeps the *end* of a path
+(`shortenPath`) rather than the beginning a sentence would keep, because a checkout is
+identified by its last segment: head-clipped, a human's whole set of repositories reads
+as `/Users/victor/src/l…` and the column has stopped doing its job.
+
+The uuid still addresses the row and is still not shown: a list of ids is only usable by
+somebody who already knows which one they want, which is the opposite of reopening
+(`mini sessions` still prints ids, for copy-paste). Two rows that would otherwise be
+indistinguishable - same name, same checkout, same minute - get the head of their id
+appended on *both* sides of the collision, so neither is addressable by a rule the other
+does not follow, and the forty-eight rows that nobody else matches stay unmarked.
+
+**The fourth column is the tree's, and that is borrowed, not invented.** A row's
+`LastActive` is `Store.TreeActivity` - the same `MAX(updated_at)` over the same tree
+grouping `PlanGC` uses to decide idleness, extracted into a shared constant rather than
+written a second time. The reason is not tidiness: a parent that dispatched a helper an
+hour ago and has said nothing since is *not* an hour stale, and ranking it by its own row
+timestamp puts two attempts at the same task in the wrong order in the one list whose job
+is telling them apart. One definition of "when did this tree last move" also means the
+picker and the collector cannot disagree about which sessions are old.
+
+**Checks, not radios: one picker, many sessions.** Reopening is a batch operation - the
+strip a human lost was usually several tabs, and they want them back in one go - so the
+view ticks rows and the button acts on everything ticked, in the order the list showed
+them, which is the order the strip is then built in. A row the filter hides loses its
+check rather than keeping it out of sight: acting on what the human cannot see is the
+picker answering a question nobody asked it any more. An `all` box applies to the visible
+rows only, and pressing a button with nothing checked says so and does nothing, which is
+what the first picker's "pick a session to reopen first" was reaching for.
+
+**The action bar is pinned, the same way a session's input box is.** Heading, filter and
+status above; rows between; buttons in the `Border`'s bottom object - the identical shape
+`guiView.root` uses for the editor. This is not cosmetic. With the list unbounded the
+buttons landed below the fold of an off-screen window, and with it bounded they still
+have to be *somewhere the eye knows*: a human choosing twenty sessions scrolls the list
+and expects the button to be where they left it, not further down the content.
+
+**The view is a widget, not a feature.** `sessionPicker` knows rows, columns, checks, a
+filter and a set of buttons handed to it as data (`pickerSpec`, `pickerAction`); it does
+not know what restoring is, and nothing in it names the store, the strip or the window.
+That is so the second question of this shape - "which sessions should I collect?" - can
+be asked with a different heading and a different verb over the same scrolling,
+filtering, checking and pinned-bar code, rather than as a second implementation of all
+four that someone has to remember to fix twice. `TestPickerServesADeleteToo` holds that
+shut: it builds the same widget over the same rows with a Delete action and asserts the
+checked rows reach it. (Wiring a GUI delete is its own decision - it wants an arm like
+the tab's ×, because `Store.Delete` takes the subtree and the result files with it - and
+is not made here.)
+
+**The candidate list scrolls, because its length is not the window's business.** The first
+picker put a bare `RadioGroup` in the tab's layout, and the window that came up was taller
+than the screen with no way to reach the rows below it - including the Reopen button. The
+chain is worth writing down because each link is reasonable: a plain column of rows
+reports a `MinSize` the height of all of them (as did the `RadioGroup` that was there
+first); a tab strip's `MinSize` is the maximum over *every* tab it holds, an unselected
+picker included; and the glfw window clamps `Resize` **up** to its content's
+`MinSize` (`internal/driver/glfw/window.go:91`), so the saved window size is a request and
+the strip's minimum is a floor. Two hundred candidates - `reopenListLimit` - is about 7000px
+against a 1080p screen, and nothing scrolled, so the overflow was simply unreachable. The
+list now lives in a `Scroll`, whose own `MinSize` is a constant: the rows scroll inside the
+height the window already had, and the strip keeps the floor the transcripts set it at. Its
+floor is `pickerMinRows`, set from a measured row height rather than a guessed one and
+recomputed on every filter pass, and it stays deliberately small - a viewport the border
+would have to be *given* more than this, so the number protects a short window from
+shrinking the picker to a slot without ever becoming the reason a window grows. Filtering
+also returns the list to its first row, since an offset kept from the set the human just
+narrowed is blank space where the answer should be. (Wrapping it in `NewVScroll` instead
+would have traded one inflation for another: vertical-only scrolling still propagates the
+content's *width*.)
+
+**A restored tab gets a run, or it is not restorable.** `shell.startSession` already
+carried the reasoning for the "+": a session with no driven loop reads to its own input as
+one that *ended*, so the first thing the human types to pick it up is dropped and replaced
+with "the run has ended". Restored and reopened tabs take the same path.
+
+**A restored tab has to show the conversation it restored.** `host.Open` loads a resumed
+session's turns into the loop and hands them to the front end as `Session.ResumeMsgs`, and
+only one call site ever read them: `cmd/mini` called `g.Resume` for the session the CLI was
+started on. Every other tab - restored, reopened from the picker - was assembled by
+`sessionGUI`, which copied the model, the config and the identity but not the history, so
+the tab opened on a header over an empty transcript while its own model was already
+mid-conversation. That is what "I quit and resumed and the transcript did not populate"
+actually was: not a lost session, an unshown one. The turns now travel in `GUIOptions`, the
+same gap `SessionID` had and for the same reason - a fact every tab needs cannot live at one
+call site - and the standalone `Resume` call is gone, leaving `GUI.Resume` for the front end
+that assembles itself by hand (`--print`). Exit rows stay out of the replay for restored tabs
+too: the last one is the cancellation this window caused, and drawing it makes a fresh
+window claim the session ended in front of the human.
+
+**The restore's policy is separate from its mechanics.** `restorePlan` decides which
+displayed rows still need a tab - skipping the session this invocation was started on and
+anything the process is already driving - in strip order, as a pure function over rows, so
+the two skip rules and the order are tested without a store, a server or a window.
+`restoreDisplayed` then walks that plan, in order, and **carries on past a session it
+cannot open**. The first cut stopped at the first refusal; that was wrong, and the case
+that proved it was testing this very feature - one locked conversation, typically the
+session the human is still reading in another window, held the whole strip hostage to
+whichever row came first. A refusal means another process is driving that row right now,
+which says nothing about the sessions either side of it. Each failure is named in the
+transcript the human is looking at, once per session, which is bounded by the number of
+tabs and is information rather than noise. `ReportRestoreFailure` names the lost session by its
+title, because the failure of a restore is exactly the moment an id nobody can read is the
+wrong thing to show.
+
+**Known boundary, not fixed here.** The startup GC pass runs before the window opens, and
+it protects a tree by a *live* owner stamp, not by `shown_order`. It is aligned with the
+restore in practice - it keeps the most recent sessions per project, and a displayed
+session is by definition recent - but a human who wants a displayed session to survive
+indefinitely is relying on recency, not on a guarantee. Making `shown_order > 0` a GC
+pinch would also mean a crashed process's sessions are never collected, which is a worse
+default; it wants its own decision, with its own numbers.
+
+**Tested.** `session`: `TestShownRoundTripsStripState` (order preserved against creation
+and update order, gaps harmless, closed slots cleared), `TestShownIgnoresHowTheSessionEnded`
+(submitted and RuntimeError rows both return - the ending is not a filter),
+`TestShownIncludesSubagentTabs`, `TestShownOrderMigratesAnOldDatabase` (a pre-existing
+database arrives as not-displayed rather than as an error). `host`:
+`TestReopenRestoresTheConversationItStopped` (transcript, note, and the cost/call ledger
+come back; the test closes first, because that is the case Reopen exists for),
+`TestReopenReachesASubagentTab` (kind, title and lineage survive),
+`TestReopenRefusesWhatIsAlreadyDriving`. `ui`:
+`TestGUITabStateIsRecordedAndCleared`, `TestGUISessionWithoutAnIDIsNotWritten` (no id means
+no write - guessing 0 there would silently delete a session from next launch),
+`TestSessionRowsCarryTheColumnsAndTellRowsApart` (the naming rules, the tree time winning
+over the row's own, the collision marked on both sides and nowhere else),
+`TestGUIReopenPickerTakesTheSlot`, `TestGUIRestoreOpensTheSubagentsThatWereOpen` (a checked
+row lands its parent *and* its open helpers, parent first, in set order, with an
+already-shown child skipped rather than reported),
+`TestGUIRestoreCarriesPastASessionThatWillNotOpen`,
+`TestGUIReopenPickerScrollsPastItsViewport` (the open picker demands no more height *or*
+width than the window opens at, the list overflows its viewport and scrolls to its last
+row), `TestGUIReopenedTabReplaysItsStoredTranscript`,
+`TestGUIRestoredTabReplaysItsStoredTranscript` (prompt plumbing and the old ending stay out
+of both), `TestGUIFirstTabReplaysWhatItsOptionsCarry`. The view itself is tested apart from
+the shell, which is what makes it reusable: `TestPickerRowShowsTheFourColumns` (including
+the columns of two rows starting at the same x), `TestPickerFilterNarrowsAndCounts`,
+`TestPickerChecksAreTheSelection` (list order, withdrawn on filter, empty press refused),
+`TestPickerSelectAllCoversOnlyWhatIsShown`, `TestPickerPinsItsActions` (the bar is at the
+bottom of a pane far shorter than its list, the list gets the leftover, and neither moves
+when the list shrinks), and `TestPickerServesADeleteToo` for the generality. `cmd/mini`:
+`TestRestorePlanSkipsWhatTheWindowAlreadyHolds`,
+`TestSessionGUICarriesWhatATabMustReplay`,
+`TestReopenCandidatesAreTopLevelAndTreeFresh` (no child rows, and the parent stamped with
+its child's newer time), `TestReopenWithIsTheOpenSubagentsInStripOrder`. `session`:
+`TestTreeActivityIsTheWholeTree`, `TestOpenSubagentsAreTheOnesThatWereOpen`.
+
+### 8.22 A window that starts empty, a pane that is reused, and a provider that is proved
+
+**The rule.** `mini` with no task and no session named opens a window containing no
+conversation. Its Session menu can take back as many sessions as it is told to, delete
+as many as it is told to, and configure the provider over three validated steps, in the
+window rather than in the terminal that launched it.
+
+**A GUI-first start creates nothing until the human asks.** Opening `mini` used to build
+a session in whichever directory happened to be current before anything was displayed: a
+row written to the store, that row claimed against every other window that might want it,
+a context window fetched from the server, and a run waiting for a task. None of that is
+what "I typed mini" means, and the cost is not cosmetic - the claim is the reason a
+second window cannot open the conversation the first one never used. So
+`buildRun(..., openPrimary)` now stops above the session: store, process, resolved config
+and the startup sweep, and no conversation. The first tab arrives from a pane. Print
+mode, `-t` and `-r` each still name a conversation and still get one built, because
+there the human did ask.
+
+What the empty window shows is one decision in order: the tabs the last window was
+holding come back first, and the invitation to start something appears only when there is
+nothing to come back to. A window that restored four tabs and then covered them with a
+directory prompt would have forgotten why it opened. If the config cannot yet say what
+model to run, the wizard is what appears instead - the case the terminal wizard used to
+handle by printing questions into a window nobody was looking at.
+
+An empty strip is a legitimate resting state, not a stuck one: `widget.DocTabs` still
+offers its "+", every pane is on the menu, and quit is quit. Nothing auto-reopens a pane
+the human dismissed, because a form that returns when you close it is a form you cannot
+close.
+
+**This needed a window without a `*GUI`, and that was the real work.** `NewGUI` builds
+the shell around a session; `NewWindow` builds the shell. The seam-level methods the
+restore and the panes need - `OpenSession`, `StartRestored`, `ReportRestoreFailure` -
+were already shell concerns wearing `*GUI` methods, so they moved to the shell and
+`*GUI` delegates, and both a window and a session satisfy the `restoreTarget` interface
+the CLI hands to the restore. `shell.runEmpty` is `shell.run` with the conversation
+taken out: the log mute, the `Show`, the footer tick, the one `app.Run`.
+
+Two things that used to be wired at one call site are now wired where every session is
+assembled, for the same reason `SessionID` was: the retry notice, which only the CLI's
+first session's model client had (every other tab had a client whose retries nobody was
+told about, and a bare start would have had *only* those tabs), and `/export`'s project
+scope, which was the first session's project - so a tab opened in a second checkout
+could not export its own conversation. An exact id names its own row; the scope is empty
+now and any tab can export itself.
+
+**`mini` needed a deletion policy it had never had.** `Process.Deletable(id)` refuses a
+session this process is driving and one a live foreign process holds, reusing
+`resumeBlocked` so "open somewhere else" means one thing in this package. `sessions rm`
+has never asked, and gets away with it because it exits; a window intends to keep
+writing, and `Store.Delete` cascades to the subtree and removes directories whose paths
+are derived from the rows - so deleting under a live tab leaves a conversation that
+cannot save its next turn and jobs whose rows vanish mid-flight. The collection pane
+lists only what nobody is holding *and* the deleter refuses again on the press, because
+a tab can open between the listing and the click.
+
+**Destructive batches are armed, not confirmed by a dialog.** The first Delete press
+reports what will go and re-labels the button with the count; the second, on the same
+set inside `closeArmWindow`, does it. That is the tab's × and the window's quit generalised
+rather than a new convention, and the arm is a *set* and a time rather than a bool
+because "press again to confirm" means again on the thing that was named: widen the
+selection between the two presses and it arms afresh rather than deleting a row that was
+never confirmed. A delete that partially failed reports the count and the refusals, names
+each by the row the human read rather than by its uuid, and re-reads the list so what is
+on screen is what the store holds.
+
+**The cancel button was dead, and the reason is a lesson about gates.** Every press was
+refused when nothing was checked - which made Cancel do nothing at all, since Cancel is
+precisely the button you press having decided against the operation and therefore with
+nothing checked. The gate belongs to the action (`pickerAction.NeedsSelection`, default
+false, so a forgotten flag costs a missing warning rather than a dead button). Closing
+now also *releases*: a list of two hundred rows holds eight hundred widgets and a
+closure each back into the shell, and a fetch that was already in flight could repaint a
+pane nobody had left visually. `release()` drops the rows, cuts the handlers, and turns
+every later entry point into a no-op, so closing is an event that ended the pane rather
+than a change of scenery - and an in-flight read is discarded by comparing the pane's
+identity, which is why the slot holds a `pickerPane` and not a bare `TabItem`.
+
+**Where the wizard runs is decided by whether a conversation was named.** A bare `mini`
+answers the setup questions in the window, because that is the surface the human is
+looking at. `mini -t "..."` and `mini -r` still answer them in the launching terminal,
+and that is a deliberate boundary rather than an unfinished one: those invocations name a
+conversation, so the config has to be complete *before* the session can be assembled -
+and `buildRun` assembles it, before a window exists to ask in. Moving that inside the GUI
+means the window owning a pending task ("configure first, then run what I asked for"),
+which is a step of its own with its own reporting questions: `-o`, the resume line, and
+the exit code all currently describe the primary session, and there would not be one yet.
+Worth doing; not silently half-done here.
+
+**The wizard asks in an order that matters, and saves nothing until the last answer.**
+Endpoint (with an optional key) → the models that endpoint lists → a test prompt against
+the chosen one. Each step unlocks the next, and `Save` unlocks only when a model produced
+a token. Nothing is written before that, because a saved-but-unverified provider is a
+configuration that fails an hour later with a green tick in front of it. Saving writes
+the same keys into the same file the terminal wizard uses - there is one configuration
+and two front ends, and a provider the GUI saved that the terminal ignored would be a
+program with two settings - mirrors them into this process's environment, and re-merges,
+so the session opened a moment later uses the endpoint just typed rather than the one the
+process started with.
+
+Three decisions worth their reasons. A model the server did not list is *not* a veto: a
+server that lists nothing is a working server, and the catalogue is its opinion about its
+shelves while the test prompt is the truth about this request - so the pane says the list
+disagrees and lets the reply decide. The probe is one request with no retry
+(`model/probe.go`): `Query`'s budget is ten attempts at 4-60s each, which turns a typo
+into minutes of a frozen pane, and a verification that retries is a verification that
+lies about whether the endpoint is down. And the context window the probe learned is
+deliberately *not* saved, because a session asks the server for it every time it opens -
+a second stored answer to a question that has one would only ever be the staler one.
+
+**Adding a credential found a leak, and it is closed.** `env.Local.TemplateVars` merges
+the entire process environment into the prompt context so a config can reference it, and
+mini's configuration *arrives* through the environment (`config.LoadEnv` exports every
+key in the global `.env`). So `MINI_API_KEY` was one `{{.MINI_API_KEY}}` away from being
+rendered into a prompt, sent upstream, and archived in a trajectory. Credential-shaped
+names - `KEY`, `TOKEN`, `SECRET`, `PASSWORD`, `CREDENTIAL`, case-insensitively - are now
+withheld from that map. No shipped template referenced an environment name, and the rule
+errs toward over-redaction on purpose: the alternative is deciding which secrets are safe
+to hand to the prompt. The model's own config dump records only `api_key_set`, never the
+value, so a trajectory can still distinguish "authenticated and got a 401" from "never
+sent a key".
+
+**The window is the pane's home, not a dialog's.** Fyne's `dialog` package would have
+made the wizard two fewer widgets, and it is still not imported: it pulls in a
+virtual-filesystem dependency (`github.com/FyshOS/fancyfs`, absent from this `go.sum`
+today) and a modal that covers the window is the wrong shape for something the human may
+need to leave half-answered while they go and start the server it is asking about. As a
+pane in the strip's single slot it gets a × for free, cannot trap the window, and keeps
+its answers on screen while a network step runs. Which is the same argument the pickers
+already had, now with a wizard agreeing with it.
+
+**Four bugs the wiring turned up, all fixed here.** Making the start quiet made the
+noisy paths ordinary, and three of them had never been walked before:
+
+- Saving a blank API key deleted the line from `.env` but left the value in this
+  process's environment, where `loadGlobalEnv` had put it at startup and where
+  `NewSushi` reads it as the fallback - so the next tab in the same window kept
+  sending the credential the human had just cleared. The file and the process have to
+  be told the same thing.
+- `runFirstTimeSetup` decided "a human can answer" from `ModeCharDevice`, and
+  `/dev/null` is a character device: a script with stdin redirected there was asked to
+  enter its default model, read nothing, and died with a bare `EOF` where the sentence
+  naming `mini config setup` should have been. `canPrompt` now rules out the null
+  device by identity.
+- `setupWizard` armed `defer os.Setenv("MINI_CONFIGURED", "true")` on entry, so the
+  sentinel - which `needsFirstTimeSetup` reads as an answer - was left in the process
+  on every failure path, including a wizard cut off before its first question. It
+  belongs at the end, with the other write that means "this was answered".
+- `Process.Open` created the session row and only then refused to name a model, leaving
+  an orphan row no process owns and the collection pane lists as a session nobody
+  started. The model is resolved first now; an assembly that cannot begin has no
+  business having begun. This one went from exotic to ordinary with the GUI-first
+  start, because a fresh install refuses repeatedly - once per attempt.
+
+**Tested.** `ui`: `TestNewWindowStartsWithNoConversation` (including a menu command
+failing in a window with no transcript to say it in), `TestEmptyWindowArrivesOnTheNewSessionPane`,
+`TestEmptyWindowStartsItsFirstSession`, `TestWindowPanesShareOneSlot`,
+`TestPickerDismissNeedsNoSelection`, `TestPickerReleaseEndsTheView`,
+`TestGUIPickerCancelClosesTheTabAndLetsGo`, `TestGUIDeletePaneIsTheSessionListAgain`,
+`TestGUIDeleteArmsBeforeItDeletes`, `TestGUIDeleteArmingIsAboutTheSetItNamed`,
+`TestGUIDeleteCarriesOnPastARefusalAndNamesIt`, `TestWizardAsksForTheEndpointFirst`,
+`TestWizardSavesOnlyAfterTheModelAnswers`, `TestWizardRefusesToSaveAModelThatDoesNotAnswer`,
+`TestWizardUnreachableEndpointOpensNothing`, `TestTypedModelNotInTheListIsStillTested`,
+`TestStaleProbeCannotAdvanceTheWizard`, `TestWizardSendsTheKeyItWasGiven`,
+`TestWizardSaveFailureKeepsTheAnswers`, `TestEditingAfterTheProofBlocksTheSave`
+(retrying after an edit saves nothing, and reverting the edit does not resurrect the
+tick). `model`: `TestNewSushiReadsAPIKey`,
+`TestAPIKeyGoesToBothEndpoints`, `TestNoKeySendsNoAuthorizationHeader`,
+`TestAPIKeyKeptOutOfTrajectoryAndPrompt`, `TestListModelsThreeOutcomes`, `TestMatchModel`,
+`TestModelProbeMakesOneRequest`, `TestModelProbePayloadAdvertisesNoTools`,
+`TestModelProbeBillsNothing`, `TestModelProbeWaitsForTheGate`, and six more in
+`model/setup_test.go`. `host`: `TestDeletableRefusesWhatIsBeingDriven`. `env`:
+`TestTemplateVarsWithholdCredentials`. `cmd/mini`:
+`TestBuildRunWithoutAPrimaryNamesNoSession` (zero rows after a GUI start),
+`TestBuildRunWithATaskStillOpensItsSession` (the half that must not regress),
+`TestSetupGateDoesNotFireForAnEmptyWindow`, `TestDeleteSessionsAnswersEveryId` (every id
+answered, refusals reasoned, the subtree and its result files gone with the parent),
+`TestSaveSetupWritesWhatTheWizardProved`, `TestSaveSetupLeavesTheDefaultEndpointUnwritten`,
+`TestSaveSetupBlankKeyClearsAnOldOne` (file *and* process). `host`:
+`TestAFailedAssemblyLeavesNoOrphanRow`.
 
 ## 9. Open questions
 

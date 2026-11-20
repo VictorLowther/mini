@@ -321,3 +321,48 @@ func TestContextTokensReadsIntegerUsage(t *testing.T) {
 		}
 	}
 }
+
+// TestUncachedPromptTokens is the single definition now feeding both the price and
+// the per-step count on a card, so its edges are worth pinning one at a time.
+func TestUncachedPromptTokens(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		usage map[string]any
+		want  int
+	}{
+		{"warm step", map[string]any{
+			"prompt_tokens": 36000.0,
+			"prompt_tokens_details": map[string]any{
+				"cached_tokens": 35751.0,
+			},
+		}, 249},
+		// A cold call read every token it was sent, so the whole prompt is the
+		// honest step figure - not an overcount.
+		{"cold call", map[string]any{
+			"prompt_tokens":         8000.0,
+			"prompt_tokens_details": map[string]any{"cached_tokens": 0.0},
+		}, 8000},
+		// sushi always emits the details block; a provider that does not is
+		// reporting no known reuse, so treat the prompt as all new.
+		{"no details", map[string]any{"prompt_tokens": 500.0}, 500},
+		// Ints arrive from Go-built usage maps (tests, and any embedder that
+		// constructs the object rather than decoding it).
+		{"int counts", map[string]any{
+			"prompt_tokens":         900,
+			"prompt_tokens_details": map[string]any{"cached_tokens": 800},
+		}, 100},
+		// The clamp is sushi's own rule. A provider reporting cached above prompt
+		// must not produce a negative step, which would print as a subtraction no
+		// reader could reconcile with the money beside it.
+		{"cached exceeds prompt", map[string]any{
+			"prompt_tokens":         100.0,
+			"prompt_tokens_details": map[string]any{"cached_tokens": 250.0},
+		}, 0},
+		{"nil usage", nil, 0},
+		{"empty usage", map[string]any{}, 0},
+	} {
+		if got := UncachedPromptTokens(tt.usage); got != tt.want {
+			t.Errorf("%s: UncachedPromptTokens = %d, want %d", tt.name, got, tt.want)
+		}
+	}
+}

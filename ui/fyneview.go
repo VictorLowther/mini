@@ -94,6 +94,10 @@ type guiView struct {
 	// committed is the transcript source of truth the widgets are rendered
 	// from; the thinking toggle rebuilds every block from it.
 	committed []block
+	// transient is the index in committed of one note that exists only until the
+	// human acts on it - the resume banner today (guiView.noteLocalTransient) - or -1
+	// when there is nothing to retire.
+	transient int
 	// pinned is the human's intent to watch the working edge, not a geometry
 	// reading: it changes only when a scroll they caused lands away from the
 	// bottom (see the scroll callback in root), and it is acted on by follow().
@@ -175,7 +179,7 @@ func (v *guiView) bottomRowSize() fyne.Size {
 }
 
 func newGUIView(g *GUI, w fyne.Window) *guiView {
-	v := &guiView{gui: g, win: w}
+	v := &guiView{gui: g, win: w, transient: -1}
 	v.topPad = canvas.NewRectangle(color.Transparent)
 	v.botPad = canvas.NewRectangle(color.Transparent)
 	v.body = container.New(virtualLayout{v}, v.topPad, v.botPad)
@@ -806,6 +810,36 @@ func (v *guiView) noteLocal(text string) {
 	if text = strings.TrimRight(text, "\n"); text != "" {
 		v.appendBlock(block{kind: "note", text: text})
 	}
+}
+
+// noteLocalTransient draws a note that is worth exactly one read. The resume banner
+// tells the human which session was loaded and where it stopped; the moment they
+// start typing they have acted on that, and a row that keeps repeating it at the
+// top of every exchange is noise that pushes the first real turns up out of view.
+// It is retired on the first keystroke (chatInput.TypedRune), not on submit, so the
+// banner is gone before the message it prompted is even written.
+func (v *guiView) noteLocalTransient(text string) {
+	if text = strings.TrimRight(text, "\n"); text == "" {
+		return
+	}
+	v.appendBlock(block{kind: "note", text: text})
+	v.transient = len(v.committed) - 1
+}
+
+// retireTransient removes the one transient note, if it is still there. Appends
+// only ever add at the end, so the recorded index stays valid until this runs;
+// removing a row from the middle does shift every later index, which is why it
+// goes through rebuildAll rather than a plain repaint, and why the slot is cleared
+// first - a second keystroke must not evict somebody else's card.
+func (v *guiView) retireTransient() {
+	i := v.transient
+	v.transient = -1
+	if i < 0 || i >= len(v.committed) {
+		return
+	}
+	v.committed = append(v.committed[:i], v.committed[i+1:]...)
+	v.blockH = append(v.blockH[:i], v.blockH[i+1:]...)
+	v.rebuildAll()
 }
 
 // atBottom reports whether the transcript is showing its newest row.
@@ -2327,6 +2361,10 @@ func (c *chatInput) TypedKey(key *fyne.KeyEvent) {
 }
 
 func (c *chatInput) TypedRune(r rune) {
+	// Typing is the act the resume banner was waiting for; it comes out before
+	// the first character lands, so the banner never sits there through a whole
+	// message.
+	c.v.retireTransient()
 	v := c.v
 	if r == 'y' && c.Text == "" && v.gui.HasQuestion() && v.gui.PendingQuestion().Kind == AskConfirm {
 		// A bare y confirms an empty editor; anything typed is the rejection

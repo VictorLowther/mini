@@ -101,19 +101,51 @@ func (l *Local) Serialize() map[string]any {
 	}
 }
 
-// TemplateVars merges the config dump, platform.uname(), and the whole process
-// environment into the prompt context, in that precedence order: the instance
-// template branches on {{system}}, and a template may reference any variable
-// the user exported.
+// TemplateVars merges the config dump, platform.uname(), and the process environment
+// into the prompt context, in that precedence order: the instance template branches on
+// {{system}}, and a template may reference any variable the user exported.
+//
+// "any variable" is not quite every one of them. The whole environment is handed to
+// the template engine so a config can reach it, which means anything in here is one
+// `{{.SOMETHING}}` away from being rendered into a prompt, sent to the server, and
+// saved in a trajectory - and mini keeps a credential in the environment, because
+// that is how its own configuration arrives (config.LoadEnv sets every key in the
+// global .env, and MINI_API_KEY is now one of them). A secret that a user-editable
+// template can name is a secret that gets echoed, so credential-shaped names are
+// withheld here rather than trusted to nobody ever writing the reference.
+//
+// The rule is the name, not the value: KEY, TOKEN, SECRET and PASSWORD are redacted.
+// That over-blocks the occasional harmless variable with a key in its name and
+// under-blocks a credential with a clever one; both errors are better than the
+// alternative, which is deciding that some secret is safe to hand to the prompt.
 func (l *Local) TemplateVars() map[string]any {
 	vars := map[string]any{"cwd": l.CWD, "env": stringMap(l.Env), "timeout": int(l.timeout().Seconds())}
 	for k, v := range Uname() {
 		vars[k] = v
 	}
 	for k, v := range EnvironMap() {
+		if isSecretName(k) {
+			continue
+		}
 		vars[k] = v
 	}
 	return vars
+}
+
+// secretNameParts are the substrings that make an environment variable's name read as
+// a credential, matched case-insensitively because every convention spells it
+// differently - MINI_API_KEY, aws_secret_access_key, GITLAB_TOKEN.
+var secretNameParts = []string{"KEY", "TOKEN", "SECRET", "PASSWORD", "CREDENTIAL"}
+
+// isSecretName is the redaction rule, split out so it can be argued with and tested.
+func isSecretName(name string) bool {
+	upper := strings.ToUpper(name)
+	for _, part := range secretNameParts {
+		if strings.Contains(upper, part) {
+			return true
+		}
+	}
+	return false
 }
 
 // EnvironMap returns the process environment as a map; later duplicates win,

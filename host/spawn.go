@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 
+	"uuid"
+
 	"github.com/VictorLowther/mini/agent"
 	"github.com/VictorLowther/mini/job"
 	"github.com/VictorLowther/mini/model"
@@ -126,11 +128,89 @@ func (s *Session) Spawn(ctx context.Context, req agent.SpawnRequest) (agent.Spaw
 // point (§9.8): the new session's trajectory path and any resume id are set by the
 // caller's spec and by Open, never carried over from the session beside it.
 func (s *Session) OpenSibling(workdir, project string) (*Session, error) {
-	return s.proc.Open(Spec{
-		Config:  cloneConfig(s.Configs),
+	return s.proc.OpenTop(s.Configs, workdir, project)
+}
+
+// OpenTop is OpenSibling reached from the process instead of from a session: the
+// same top-level conversation, the same copied configuration, and no session to be a
+// sibling *of*.
+//
+// It exists because a GUI that started with no conversation still has to be able to
+// start one. Before this, the only way to open a second session was to ask a first
+// one, which quietly meant that every window owed its existence to a session created
+// before the human said anything - and that a window could not be built at all when
+// the configuration could not yet answer what model to run.
+func (p *Process) OpenTop(configs map[string]any, workdir, project string) (*Session, error) {
+	return p.Open(Spec{
+		Config:  cloneConfig(configs),
 		Workdir: workdir,
 		Project: project,
 		Kind:    session.KindTop,
+	})
+}
+
+// Reopen continues a session the store already holds, addressed by id rather than
+// by name prefix, and returns it ready to run: transcript, cost and call count
+// restored by exactly the path `mini -r` takes.
+//
+// It exists for the desktop - for restoring the tabs a window was holding, and for
+// its "reopen a closed session" picker - and it deliberately reaches both kinds.
+// A subagent is not an endpoint for `mini -r` or `mini sessions rm`, and
+// store.Find's kind filter is what keeps that rule from depending on every caller
+// remembering it (section 5.4). But a subagent that had its own tab was being
+// *read* by the human, and a strip that comes back missing half its tabs is not the
+// strip they left. So this resolves by exact id through Store.Get - the widened
+// lookup export already uses - and changes nothing about the session's own
+// identity: the row's kind still selects the child tool set, its title still names
+// the tab, and its parent is still whatever the row says.
+//
+// Two things it cannot restore, stated rather than papered over:
+//
+//   - The configuration is the one this process resolved, not the one the session
+//     was created with, because the store keeps no config beside the row. That is
+//     already true of OpenSibling and of `mini -r`, and the stored system prompt
+//     still wins for the same reason: the database is the source of truth for a
+//     resumed run.
+//   - Anything that never reached the store. A command still running in a process
+//     that died is gone, and Open sweeps its job row to orphaned exactly as it
+//     does for any resumed session. The transcript survives; the process does not.
+//
+// A session another live process holds is refused by the same owner check every
+// resume passes, and one already open in *this* process is refused by Open's
+// duplicate check - so a restore racing a spawn cannot produce two drivers for one
+// conversation, which is the failure that sweeps a running job out from under the
+// process that owns it.
+func (s *Session) Reopen(id string) (*Session, error) {
+	return s.proc.Reopen(s.Configs, id)
+}
+
+// Reopen is the resume path reached from the process, with the configuration to
+// resume under named rather than inherited from a session that was open first.
+//
+// It exists for the same reason OpenTop does: a window that started with no
+// conversation still has to be able to take back the ones it was showing when it
+// last ran, and the restore's only handle is the process. The rules - exact id
+// through Store.Get so a subagent is reachable, the row's own workdir, project and
+// kind, the stored system prompt winning over a changed config - are unchanged, and
+// live in Process.Open's Resume path exactly as they always did.
+func (p *Process) Reopen(configs map[string]any, id string) (*Session, error) {
+	parsed, err := uuid.Parse(strings.TrimSpace(id))
+	if err != nil {
+		return nil, fmt.Errorf("host: %q is not a session id", id)
+	}
+	sess, err := p.Store.Get(parsed)
+	if err != nil {
+		return nil, err
+	}
+	// Spec.ParentID is not set: the lineage lives in the row, and Open only reads
+	// it from the spec when it is about to *create*, which a resume never does.
+	// Spec.Kind does have to travel, because that is what chooses the tool set.
+	return p.Open(Spec{
+		Config:  cloneConfig(configs),
+		Workdir: sess.Workdir,
+		Project: sess.Project,
+		Kind:    sess.Kind,
+		Resume:  sess,
 	})
 }
 

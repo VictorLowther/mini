@@ -91,6 +91,47 @@ type UI interface {
 // anything to say: Print streams text and needs no such notice, and forcing an
 // empty method on it and on every test fake to satisfy an interface nobody calls
 // it through is the dead-code shape this package has been deleting elsewhere.
+// Displayed is the window's memory of its own tab strip, implemented by the
+// session store (cmd/mini asserts the binding). It is written when a session is
+// attached and when its tab closes, so what a crashed process left behind is
+// exactly what the human was looking at - which is the whole reason the record
+// lives in the database rather than in the window.
+//
+// Deliberately narrow: one setter, no reader. The window knows which sessions it
+// holds without asking the store, and the store's copy is for the *next* process,
+// so giving this side a read would invite it to treat its own stale write as
+// news.
+type Displayed interface {
+	SetShownOrder(id string, order int) error
+}
+
+// SessionSummary is one row a session list can be built from. The fields are the
+// things a human actually uses to recognise a session - what it was called, which
+// checkout it belongs to, when it last moved - plus the id that addresses it, which
+// is never shown: a UUID is precisely the identifier nobody can pick out of a list by
+// remembering it, and a picker that asked for one would be a picker you can only use
+// by first running `mini sessions` elsewhere.
+//
+// Only top-level sessions are listed anywhere this feeds. A subagent is not something
+// a human goes looking for on its own - they look for the conversation that made it -
+// so it is not a row; it is part of what restoring its parent brings back
+// (shell.restoreSessions).
+type SessionSummary struct {
+	ID      string
+	Title   string
+	Project string
+	// UpdatedAt is milliseconds since the epoch, as the store keeps it: the
+	// session's own last write.
+	UpdatedAt int64
+	// LastActive is the newest activity anywhere in the session's tree, subagents
+	// included - so a parent whose helper is still working is not listed as idle at
+	// the moment its own row went quiet. It is the column a human sorts by, and it
+	// comes from session.Store.TreeActivity, the same aggregate the collector groups
+	// by, so the list and the sweep cannot disagree about when a tree last moved.
+	// 0 means the caller had nothing to offer and UpdatedAt decides.
+	LastActive int64
+}
+
 // callObserver is the optional half of UI that watches a running tool call's
 // output. It pairs with agent.CallOpener: the loop opens a call's result file
 // before executing it, and this is where the path lands, so a card can follow the

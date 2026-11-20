@@ -2,6 +2,8 @@ package ui
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -513,6 +515,128 @@ func findEntry(t *testing.T, o fyne.CanvasObject) *widget.Entry {
 		}
 	}
 	return nil
+}
+
+// TestGUIWorkingIsWorkNotRunState pins the guard's whole predicate. A loop parked on
+// a prompt has not returned from Run, so loopRunning() is true for a session whose
+// only activity is waiting for a human - and every such window used to demand a
+// second press to leave, which trained nobody to read the warning. Waiting on a
+// person, or holding at a step boundary, is idle; a step executing, a job that has
+// not reported, or work still owed a delivery is not.
+func TestGUIWorkingIsWorkNotRunState(t *testing.T) {
+	// A session that never ran.
+	fresh := newTestWindow(t, "yolo", "alpha")
+	if fresh.working() {
+		t.Error("a session with no run was counted as working")
+	}
+
+	// Parked at the ready line: the run is inside OnSubmit, waiting for a task.
+	c := newConfig("yolo")
+	c.ConfirmExit = true
+	l := &agent.Loop{Cfg: c, Model: outputs(t, submit("done")), Env: &env.Local{Timeout: 10 * time.Second}}
+	parked := newGUIForTest(t, c, l)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { _, _ = l.Run(ctx, "T") }()
+	waitFor(t, "the ready prompt", func() bool {
+		return parked.HasQuestion() && parked.PendingQuestion().Kind == AskNewTask
+	})
+	if !parked.loopRunning() {
+		t.Fatal("setup: this case is only interesting while Run has not returned")
+	}
+	if parked.working() {
+		t.Error("a session waiting for a task at the ready line was counted as working")
+	}
+
+	// Parked at a confirmation: a batch is staged, but the decision is the
+	// human's, and leaving now executes nothing they had not approved.
+	cc := newConfig("confirm")
+	lc := &agent.Loop{Cfg: cc, Model: outputs(t, "echo hi"), Env: &env.Local{Timeout: 10 * time.Second}}
+	awaiting := newGUIForTest(t, cc, lc)
+	go func() { _, _ = lc.Run(ctx, "T") }()
+	waitFor(t, "the confirmation", func() bool {
+		return awaiting.HasQuestion() && awaiting.PendingQuestion().Kind == AskConfirm
+	})
+	if awaiting.working() {
+		t.Error("a session waiting on a confirmation was counted as working")
+	}
+
+	// A step in flight: this is the case the guard exists for.
+	ch := newConfig("yolo")
+	inCall := make(chan struct{}, 1)
+	lh := &agent.Loop{Cfg: ch,
+		Model: &streamModel{Deterministic: &model.Deterministic{}, hold: true, started: inCall},
+		Env:   &env.Local{Timeout: 10 * time.Second}}
+	busy := newGUIForTest(t, ch, lh)
+	runCtx, stopRun := context.WithCancel(context.Background())
+	defer stopRun()
+	go func() { _, _ = lh.Run(runCtx, "T") }()
+	// The model itself reports the call is entered, which proves the step bracket
+	// is open without reading the predicate under test - and waiting on a published
+	// counter would race the other way, passing before the loop had a turn to
+	// cancel at all.
+	select {
+	case <-inCall:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the model call never began")
+	}
+	if !busy.working() {
+		t.Error("a session inside a model call was counted as idle")
+	}
+
+	// Work handed off that has not reported, while the loop itself waits.
+	jobs := openWithOptions(t, fresh, GUIOptions{TabLabel: "bg", Jobs: &busyJobs{live: 1}})
+	if !jobs.working() {
+		t.Error("a session with a live background job was counted as idle")
+	}
+}
+
+// TestGUIPausedSessionIsIdleOnlyOnceTheTurnEnds is why the guard asks the loop
+// whether a step is executing rather than trusting the pause flag. /pause means
+// "finish what is running, then hold", so a session that is paused with a command
+// still burning has work in flight and leaving it kills that command; only once the
+// turn ends and the loop sits at its boundary is it waiting on a human, which is
+// idle by the same rule as the ready line. Reading paused as idle outright would
+// have let one keystroke end a twenty-minute run that merely had the hold set.
+func TestGUIPausedSessionIsIdleOnlyOnceTheTurnEnds(t *testing.T) {
+	c := newConfig("yolo")
+	l := &agent.Loop{Cfg: c, Model: outputs(t, "sleep 1", submit("done")),
+		Env: &env.Local{Timeout: 10 * time.Second}}
+	p := newGUIForTest(t, c, l)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { _, _ = l.Run(ctx, "T") }()
+	waitFor(t, "the command to be running", func() bool { return l.InTurn() })
+
+	p.setPause(true)
+	if !p.paused() {
+		t.Fatal("the hold did not take")
+	}
+	if !p.working() {
+		t.Error("a paused session was called idle while its command was still running")
+	}
+
+	// The turn finishes, the loop parks at its boundary, and now nothing is in
+	// flight: it is waiting for /resume, which is a human, not work.
+	waitFor(t, "the loop to reach its boundary", func() bool { return !p.working() })
+	if !l.Running() {
+		t.Error("the run ended instead of holding at the boundary")
+	}
+}
+
+// TestGUIQuitLeavesAnIdleWindowInOnePress is the consequence the maintainer asked
+// for: an idle session - run ended, or parked waiting for input - is at a clean
+// termination point, so quitting must not ask.
+func TestGUIQuitLeavesAnIdleWindowInOnePress(t *testing.T) {
+	a := newTestWindow(t, "yolo", "alpha")
+	b := openWithOptions(t, a, GUIOptions{TabLabel: "ended", Jobs: &busyJobs{live: 0}})
+	if a.working() || b.working() {
+		t.Fatal("setup: these sessions have nothing in flight")
+	}
+	a.sh.quit()
+	if !a.sh.quitting {
+		t.Error("quitting an idle window asked for a second press")
+	}
 }
 
 // TestGUIQuitGuardsWorkInFlight: with a tab per session, one ⌘Q can end several
@@ -1059,4 +1183,515 @@ func TestGUIResultNeverBindsToAnEarlierTurnsCard(t *testing.T) {
 	if i != 2 {
 		t.Fatalf("openCard chose %d, want the newest card (2) - an earlier turn's card must not answer this call", i)
 	}
+}
+
+// displayRecorder is the store half of the strip's memory: it records what the
+// window said about which sessions it was holding, in what order.
+type displayRecorder struct {
+	mu     sync.Mutex
+	orders map[string]int
+}
+
+func (d *displayRecorder) SetShownOrder(id string, order int) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.orders == nil {
+		d.orders = map[string]int{}
+	}
+	d.orders[id] = order
+	return nil
+}
+
+func (d *displayRecorder) get(id string) (int, bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	v, ok := d.orders[id]
+	return v, ok
+}
+
+func TestGUITabStateIsRecordedAndCleared(t *testing.T) {
+	d := &displayRecorder{}
+	a := newTestWindow(t, "yolo", "alpha")
+	a.sh.display = d
+	// Production gives every session its id through sessionGUI, so the strip's
+	// first tab is a numbered position too; without it the numbers below would
+	// not be the ones a real window writes.
+	a.sessionID = "sess-primary"
+	first := openWithOptions(t, a, GUIOptions{TabLabel: "one", SessionID: "sess-one"})
+	second := openWithOptions(t, a, GUIOptions{TabLabel: "two", SessionID: "sess-two"})
+
+	for id, want := range map[string]int{"sess-primary": 1, "sess-one": 2, "sess-two": 3} {
+		if got, ok := d.get(id); !ok || got != want {
+			t.Errorf("%s shown_order = %v (%v), want position %d", id, got, ok, want)
+		}
+	}
+
+	// Closing the first must both clear it and renumber what remains, so the
+	// record never holds two tabs at position 2 or resurrects the one that was
+	// shut.
+	a.sh.closeTab(first.item)
+	if got, ok := d.get("sess-one"); !ok || got != 0 {
+		t.Errorf("closed session kept shown_order %v (%v), want 0", got, ok)
+	}
+	if got, ok := d.get(second.sessionID); !ok || got != 2 {
+		t.Errorf("remaining tab = %v (%v), want renumbered up to position 2", got, ok)
+	}
+}
+
+func TestGUISessionWithoutAnIDIsNotWritten(t *testing.T) {
+	d := &displayRecorder{}
+	a := newTestWindow(t, "yolo", "alpha")
+	a.sh.display = d
+	openWithOptions(t, a, GUIOptions{TabLabel: "anonymous"})
+	// A session with no row yet has no position to remember. Writing 0 would be a
+	// claim that no window holds it, which is the wrong answer and the kind that
+	// silently deletes a session from the next launch.
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if len(d.orders) != 0 {
+		t.Errorf("the window wrote display state it did not have: %v", d.orders)
+	}
+}
+
+// TestSessionRowsCarryTheColumnsAndTellRowsApart is the picker's naming rule in one
+// place. A row carries what it was called, which checkout it belongs to, and when its
+// tree last moved - as three separate columns, because a single composed label puts
+// every timestamp at a different place down the list - and never its address: a UUID
+// is the identifier nobody can pick out of a list by remembering it.
+func TestSessionRowsCarryTheColumnsAndTellRowsApart(t *testing.T) {
+	stamp := time.Date(2026, 11, 19, 14, 3, 0, 0, time.Local).UnixMilli()
+	rows := sessionRows([]SessionSummary{
+		// aaa and ccc are indistinguishable on all three columns: same title, same
+		// checkout, same minute - which is the pair that needs the id, and needs it
+		// on both sides so neither is addressable by a rule the other does not.
+		{ID: "aaaa1111", Title: "fix the flaky test", Project: "/src/mini",
+			UpdatedAt: stamp - 60000, LastActive: stamp},
+		{ID: "bbbb2222", Title: "two", Project: "/other", UpdatedAt: stamp},
+		{ID: "cccc3333", Title: "fix the flaky test", Project: "/src/mini", LastActive: stamp},
+		{ID: "dddd4444", Project: "/p"},
+		{ID: "eeee5555", Title: "no checkout", Project: "  "},
+	})
+	if len(rows) != 5 {
+		t.Fatalf("sessionRows made %d rows, want one per summary", len(rows))
+	}
+	if rows[0].Name != "fix the flaky test [aaaa1111]" || rows[2].Name != "fix the flaky test [cccc3333]" {
+		t.Errorf("the colliding pair came back as %q and %q", rows[0].Name, rows[2].Name)
+	}
+	// A row nobody else matches keeps its name unmarked: an id appended to every
+	// label to solve two collisions is noise on the other forty-eight.
+	if rows[1].Name != "two" {
+		t.Errorf("a unique row was marked anyway: %q", rows[1].Name)
+	}
+	// The tree's time wins, and the row's own update is the fallback rather than
+	// blank: a parent whose helper moved a minute later is the newer session.
+	if rows[0].LastActive != stamp {
+		t.Errorf("row 1 carries %v, want the tree's %v", rows[0].LastActive, stamp)
+	}
+	if rows[1].LastActive != stamp {
+		t.Errorf("with no activity recorded the row should fall back to its own update, got %v", rows[1].LastActive)
+	}
+	if got := rows[3].stamp(); got != "unknown" {
+		t.Errorf("a row with no time at all reads %q, want it said so rather than invented", got)
+	}
+	if got := rows[3].stamp(); strings.Contains(got, "1970") {
+		t.Errorf("an unknown time rendered as the epoch: %q", got)
+	}
+	// A checkout path keeps its END, because that is the half that says which
+	// repository it is: a column of "/Users/victor/src/l..." distinguishes nothing.
+	deep := sessionRows([]SessionSummary{{ID: "f1", Title: "t",
+		Project: "/Users/victor/src/llm_stuff/mini/nested/deeper", UpdatedAt: stamp}})
+	if got := deep[0].Dir; !strings.HasSuffix(got, "deeper") || !strings.HasPrefix(got, "\u2026") {
+		t.Errorf("the project column came back as %q, want the tail of the path", got)
+	}
+	if got := []rune(deep[0].Dir); len(got) > pickerDirBudget+1 {
+		t.Errorf("the project column is %d runes, over the %d budget", len(got), pickerDirBudget)
+	}
+	// A path inside the budget is left exactly as stored - the filter matches on
+	// what the column shows, so rewriting what a human can read would break search.
+	kept := sessionRows([]SessionSummary{{ID: "f2", Title: "t", Project: "/src/mini", UpdatedAt: stamp}})
+	if kept[0].Dir != "/src/mini" {
+		t.Errorf("a short path was rewritten to %q", kept[0].Dir)
+	}
+	// The two blanks a stored row can genuinely have.
+	if rows[3].Name != "(untitled)" {
+		t.Errorf("an untitled session reads %q, want it named as such", rows[3].Name)
+	}
+	if rows[4].Dir != "no project" {
+		t.Errorf("a session with no checkout reads %q", rows[4].Dir)
+	}
+	// And the filter finds a row by any column it shows.
+	if !strings.Contains(rows[0].text(), "/src/mini") || !strings.Contains(rows[0].text(), "2026-11-19") {
+		t.Errorf("row text %q cannot be searched by what it displays", rows[0].text())
+	}
+}
+
+// candidateRows is a picker's worth of sessions, n deep.
+func candidateRows(n int) []SessionSummary {
+	rows := make([]SessionSummary, n)
+	stamp := time.Date(2026, 11, 19, 14, 3, 0, 0, time.Local).UnixMilli()
+	for i := range rows {
+		rows[i] = SessionSummary{
+			ID:         fmt.Sprintf("01a1f6ef-959d-728b-98ba-%012d", i),
+			Title:      fmt.Sprintf("session %d", i),
+			Project:    "/src/checkout",
+			UpdatedAt:  stamp - int64(i)*60000,
+			LastActive: stamp - int64(i)*60000,
+		}
+	}
+	return rows
+}
+
+// pickerScroller finds the scroller holding the open picker's row list, and fails
+// without it: the list being inside one is what these assertions are about, and a
+// picker that stopped wrapping its rows should say so here rather than by a min-size
+// number nobody can read.
+func pickerScroller(t *testing.T, sh *shell) *container.Scroll {
+	t.Helper()
+	var found *container.Scroll
+	var walk func(fyne.CanvasObject)
+	walk = func(o fyne.CanvasObject) {
+		switch v := o.(type) {
+		case *container.Scroll:
+			if _, ok := v.Content.(*fyne.Container); ok {
+				found = v
+			}
+			walk(v.Content)
+		case *fyne.Container:
+			for _, child := range v.Objects {
+				walk(child)
+			}
+		}
+	}
+	walk(sh.picker.item.Content)
+	if found == nil {
+		t.Fatal("the candidate list is not inside a scroller, so its length decides the window's height")
+	}
+	return found
+}
+
+// TestGUIReopenPickerTakesTheSlot is the wiring, not the pixels: opening the picker
+// takes the strip's single picker slot, and restoring a listed session arrives at the
+// restorer with that session's id and lands its tab.
+func TestGUIReopenPickerTakesTheSlot(t *testing.T) {
+	a := newTestWindow(t, "yolo", "alpha")
+	var asked []string
+	a.sh.candidates = func() []SessionSummary {
+		return []SessionSummary{{ID: "sess-gone", Title: "the one that closed", Project: "/p"}}
+	}
+	a.sh.restorer = func(id string) ([]GUIOptions, error) {
+		asked = append(asked, id)
+		return []GUIOptions{{Cfg: newConfig("yolo"), TabLabel: "back again", SessionID: id}}, nil
+	}
+
+	a.sh.reopenPicker()
+	if a.sh.picker == nil {
+		t.Fatal("the reopen picker did not take the strip's picker slot")
+	}
+	settle() // the candidate read is posted back to the canvas
+	// A second call reuses the open picker rather than stacking a second one.
+	before := len(a.sh.tabs.Items)
+	a.sh.reopenPicker()
+	if len(a.sh.tabs.Items) != before {
+		t.Errorf("the picker stacked: %d tabs", len(a.sh.tabs.Items))
+	}
+
+	a.sh.restoreSessions([]SessionRow{{ID: "sess-gone", Name: "the one that closed"}}, a.sh.held())
+	waitFor(t, "the reopened session to reach the strip", func() bool {
+		return len(a.sh.sessions) == 2
+	})
+	if len(asked) != 1 || asked[0] != "sess-gone" {
+		t.Errorf("restorer was called with %v, want [sess-gone]", asked)
+	}
+	// And the restored tab records its own position, which is what lets the next
+	// window find it.
+	if got := a.sh.sessions[1].sessionID; got != "sess-gone" {
+		t.Errorf("the reopened tab has no session id: %q", got)
+	}
+}
+
+// TestGUIRestoreOpensTheSubagentsThatWereOpen is the reason the picker's seam answers
+// with a set. A human who checks a conversation expects the strip they left: the
+// top-level session and every helper tab that was open beside it. A child that this
+// window is already showing is not reopened - host refuses a second handle on
+// purpose - and skipping it is the correct answer, not a failure to report.
+func TestGUIRestoreOpensTheSubagentsThatWereOpen(t *testing.T) {
+	a := newTestWindow(t, "yolo", "alpha")
+	a.sh.sessions[0].sessionID = "already-here"
+	a.sh.restorer = func(id string) ([]GUIOptions, error) {
+		return []GUIOptions{
+			{Cfg: newConfig("yolo"), TabLabel: "parent", SessionID: "p1"},
+			{Cfg: newConfig("yolo"), TabLabel: "worker one", SessionID: "c1"},
+			{Cfg: newConfig("yolo"), TabLabel: "worker two", SessionID: "c2"},
+			{Cfg: newConfig("yolo"), TabLabel: "the tab already open", SessionID: "already-here"},
+		}, nil
+	}
+
+	a.sh.restoreSessions([]SessionRow{{ID: "p1", Name: "parent"}}, a.sh.held())
+	waitFor(t, "the parent and both of its open children to reach the strip", func() bool {
+		return len(a.sh.sessions) == 4
+	})
+	got := []string{a.sh.sessions[1].sessionID, a.sh.sessions[2].sessionID, a.sh.sessions[3].sessionID}
+	if got[0] != "p1" || got[1] != "c1" || got[2] != "c2" {
+		t.Errorf("the tabs arrived as %v, want p1, c1, c2 - parent first, children in the order the set named", got)
+	}
+	if len(a.sh.sessions) != 4 {
+		t.Errorf("%d sessions are registered, want the duplicate skipped rather than stacked", len(a.sh.sessions))
+	}
+	// Every tab that came back has a run driven into it, or it reads to its own
+	// input as a session that ended (shell.startSession).
+	for _, g := range a.sh.sessions[1:] {
+		if g.runDone == nil {
+			t.Errorf("the restored tab %q has no run", g.sessionID)
+		}
+	}
+}
+
+// TestGUIRestoreCarriesPastASessionThatWillNotOpen: one conversation locked by
+// another process says nothing about the ones either side of it. The batch is what
+// the human asked for, so the rest of it arrives and the refusal is named in the
+// transcript they are looking at - the rule cmd/mini's startup restore learned the
+// same way.
+func TestGUIRestoreCarriesPastASessionThatWillNotOpen(t *testing.T) {
+	a := newTestWindow(t, "yolo", "alpha")
+	a.sh.restorer = func(id string) ([]GUIOptions, error) {
+		if id == "locked" {
+			return nil, errors.New("open in another mini process")
+		}
+		return []GUIOptions{{Cfg: newConfig("yolo"), TabLabel: id, SessionID: id}}, nil
+	}
+
+	a.sh.restoreSessions([]SessionRow{
+		{ID: "locked", Name: "the one still held"},
+		{ID: "free", Name: "the one that is not"},
+	}, a.sh.held())
+	waitFor(t, "the session that could open to reach the strip", func() bool {
+		return len(a.sh.sessions) == 2
+	})
+	if a.sh.sessions[1].sessionID != "free" {
+		t.Errorf("the batch opened %q instead of carrying on to the one that would", a.sh.sessions[1].sessionID)
+	}
+	settle()
+	if got := transcriptText(a.v.root()); !strings.Contains(got, "the one still held") ||
+		!strings.Contains(got, "another mini process") {
+		t.Errorf("the refusal was not named where the human is looking:\n%s", got)
+	}
+}
+
+// TestGUIReopenedTabReplaysItsStoredTranscript is the other half of Session >
+// Reopen. host hands a reopened conversation back with its turns already loaded -
+// that is what makes the model continue the conversation instead of starting a new
+// one - and the human's half of the same fact is seeing them: a tab that opens with
+// a header and no cards is a resume that lost the conversation, which is what
+// quitting and reopening the window used to do to every restored tab.
+func TestGUIReopenedTabReplaysItsStoredTranscript(t *testing.T) {
+	a := newTestWindow(t, "yolo", "alpha")
+	stored := []model.Message{
+		{"role": "system", "content": "the system prompt"},
+		{"role": "user", "content": "the rendered instance"},
+		{"role": "user", "content": "fix the flaky test", "extra": map[string]any{"turn": int64(2)}},
+		{"role": "assistant", "content": "it was a race in the fixture", "extra": map[string]any{"cost": 0.5}},
+	}
+	// The loop is what a reopened session always arrives with: host.Reopen
+	// assembles one from the stored row before the tab is built (host/spawn.go:170).
+	a.sh.restorer = func(id string) ([]GUIOptions, error) {
+		return []GUIOptions{{Cfg: newConfig("yolo"), TabLabel: "back again", SessionID: id,
+			Loop:   &agent.Loop{Cfg: newConfig("yolo"), Model: &model.Deterministic{}, Env: &env.Local{}},
+			Resume: stored, ResumeNote: "resumed session " + id}}, nil
+	}
+
+	a.sh.restoreSessions([]SessionRow{{ID: "sess-gone", Name: "the one that closed"}}, a.sh.held())
+	waitFor(t, "the reopened session to reach the strip", func() bool {
+		return len(a.sh.sessions) == 2
+	})
+	g := a.sh.sessions[1]
+	settle()
+	g.v.rootC.Resize(fyne.NewSize(420, 320))
+	drainPosts()
+
+	got := transcriptText(g.v.root())
+	for _, want := range []string{"fix the flaky test", "it was a race in the fixture"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("the reopened tab never drew %q:\n%s", want, got)
+		}
+	}
+	// The same filter the first session's replay applies: what is prompt plumbing
+	// stays out of the transcript whoever opened the session.
+	if strings.Contains(got, "the system prompt") || strings.Contains(got, "the rendered instance") {
+		t.Errorf("prompt plumbing reached the reopened tab:\n%s", got)
+	}
+}
+
+// TestGUIReopenPickerScrollsPastItsViewport covers the two things the picker did not
+// do with a long list: the window grew to fit every row, and there was no way to
+// reach the ones past the bottom of the screen.
+//
+// The mechanism is Fyne's: a column of rows reports a MinSize the height of all of
+// them, a tab strip's MinSize is the maximum of every tab it holds - including an
+// unselected picker - and the glfw window clamps Resize *up* to its content's
+// MinSize (internal/driver/glfw/window.go:91). So 200 candidates was a 7000px window
+// on a 1080p screen, with the Restore button off the end of it. A scroller's own
+// MinSize is a constant, so the strip keeps the floor the transcripts set it at and
+// the rows scroll inside the height the window already had.
+func TestGUIReopenPickerScrollsPastItsViewport(t *testing.T) {
+	a := newTestWindow(t, "yolo", "alpha")
+	a.sh.restorer = func(id string) ([]GUIOptions, error) {
+		return []GUIOptions{{Cfg: newConfig("yolo"), TabLabel: "back again", SessionID: id}}, nil
+	}
+	a.sh.candidates = func() []SessionSummary { return candidateRows(200) }
+	a.sh.reopenPicker()
+	settle()
+
+	// The quantity the window is resized against, with the picker open - and its
+	// width too, because a row of columns can inflate in either direction. The
+	// list's own labels truncate and the heading wraps for exactly this.
+	min := a.sh.window.Canvas().Content().MinSize()
+	if min.Height > defaultWindowSize.Height {
+		t.Errorf("the open picker demands %v of window height, more than the %v it opens at",
+			min.Height, defaultWindowSize.Height)
+	}
+	if min.Width > defaultWindowSize.Width {
+		t.Errorf("the open picker demands %v of window width, more than the %v it opens at",
+			min.Width, defaultWindowSize.Width)
+	}
+
+	sc := pickerScroller(t, a.sh)
+	// The list is longer than its viewport, which is what makes the scroller carry
+	// something rather than merely clip the overflow away.
+	a.sh.picker.item.Content.Resize(fyne.NewSize(420, 300))
+	if sc.Content.MinSize().Height <= sc.Size().Height {
+		t.Errorf("the viewport (%v) already holds the whole list (%v): this is not a scrolling test",
+			sc.Size().Height, sc.Content.MinSize().Height)
+	}
+	// And the last row is reachable.
+	sc.ScrollToBottom()
+	if sc.Offset.Y <= 0 {
+		t.Errorf("the candidate list could not scroll: offset %v with %v of content in %v of viewport",
+			sc.Offset.Y, sc.Content.MinSize().Height, sc.Size().Height)
+	}
+}
+
+// TestGUIRestoredTabReplaysItsStoredTranscript is the quit-and-resume case, which
+// reaches the strip through OpenSession rather than the picker: the CLI reads the
+// sessions the window was displaying and gives each one back its tab
+// (cmd/mini/main.go restoreDisplayed). Same rule, asserted separately because the
+// two paths start the tab differently - one selects it, one starts it by id - and
+// the one a human hits without asking for anything is the one that must not open
+// blank.
+func TestGUIRestoredTabReplaysItsStoredTranscript(t *testing.T) {
+	a := newTestWindow(t, "yolo", "alpha")
+	stored := []model.Message{
+		{"role": "user", "content": "quantise the 70b", "extra": map[string]any{"turn": int64(1)}},
+		{"role": "assistant", "content": "running the exporter now", "extra": map[string]any{"cost": 0.25}},
+	}
+	// An exit row is what quitting wrote, and the next window must not open on it
+	// as though the session had just ended in front of the human.
+	stored = append(stored, model.Message{"role": "exit", "content": "context canceled",
+		"extra": map[string]any{"exit_status": "RuntimeError"}})
+
+	g := openWithOptions(t, a, GUIOptions{
+		TabLabel: "back from the dead", SessionID: "sess-restored",
+		Resume: stored, ResumeNote: "resumed session sess-restored (3 turns)",
+	})
+	a.sh.startSession(g)
+	settle()
+	g.v.rootC.Resize(fyne.NewSize(420, 320))
+	drainPosts()
+
+	got := transcriptText(g.v.root())
+	for _, want := range []string{"quantise the 70b", "running the exporter now"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("the restored tab never drew %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "RuntimeError") || strings.Contains(got, "context canceled") {
+		t.Errorf("the restored tab opened on the last window's ending:\n%s", got)
+	}
+}
+
+// TestGUIFirstTabReplaysWhatItsOptionsCarry is the remaining caller of the same
+// rule, and the reason the CLI no longer needs its own line for it: a window built
+// around a resumed session draws that session's turns as the first thing it does,
+// because the turns arrived with the session rather than from the one call site
+// that happened to have them.
+func TestGUIFirstTabReplaysWhatItsOptionsCarry(t *testing.T) {
+	q := newTestQueue(t)
+	c := newConfig("yolo")
+	g := NewGUI(GUIOptions{
+		Cfg: c, Loop: &agent.Loop{Cfg: c, Model: &model.Deterministic{}, Env: &env.Local{}},
+		Model: &model.Sushi{Model: "alpha"}, ConfigName: "mini",
+		App: test.NewApp(), Post: q.add,
+		Resume: []model.Message{
+			{"role": "user", "content": "the task I gave it", "extra": map[string]any{"turn": int64(1)}},
+			{"role": "assistant", "content": "the work already done", "extra": map[string]any{"cost": 2.0}},
+		},
+		ResumeNote: "resumed session 01hx (2 turns)",
+	})
+	p := attachPane(g, q)
+	p.do(func() { p.prepareTranscript() })
+
+	got := p.transcript()
+	for _, want := range []string{"the task I gave it", "the work already done"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("the first tab never drew %q:\n%s", want, got)
+		}
+	}
+}
+
+// TestGUIPickerCancelClosesTheTabAndLetsGo is requirement 1 at the strip: Cancel
+// closes the tab, frees the slot, and ends the view - it is not a decorative button,
+// and it is not merely a tab switch. The in-flight candidate read is the resource
+// that proves the point: the fetch runs on its own goroutine, so a picker cancelled
+// before it lands must not come back to life over a pane the human has left.
+func TestGUIPickerCancelClosesTheTabAndLetsGo(t *testing.T) {
+	a := newTestWindow(t, "yolo", "alpha")
+	a.sh.restorer = func(id string) ([]GUIOptions, error) {
+		return []GUIOptions{{Cfg: newConfig("yolo"), TabLabel: id, SessionID: id}}, nil
+	}
+	// A candidate read that only answers when the test says so: this is the race
+	// between a slow store and an impatient human.
+	fetch := make(chan struct{})
+	a.sh.candidates = func() []SessionSummary {
+		<-fetch
+		return candidateRows(5)
+	}
+
+	a.sh.reopenPicker()
+	if a.sh.picker == nil {
+		t.Fatal("the picker never took the slot")
+	}
+	if len(a.sh.tabs.Items) != 2 {
+		t.Fatalf("strip = %v, want the session and the picker", labels(a.sh.tabs.Items))
+	}
+
+	// Cancel with nothing checked - the state the human is actually in.
+	cancel := findButton(t, a.sh.picker.item.Content, "Cancel")
+	if cancel == nil {
+		t.Fatal("the picker has no Cancel button")
+	}
+	test.Tap(cancel)
+	if a.sh.picker != nil {
+		t.Error("Cancel left the picker in the slot, so a second one could never open")
+	}
+	if got := labels(a.sh.tabs.Items); len(got) != 1 || got[0] != "alpha" {
+		t.Errorf("strip = %v after Cancel, want the picker gone", got)
+	}
+	if a.sh.selected() != a.sh.sessions[0] {
+		t.Error("Cancel did not put the human back on a session")
+	}
+
+	// The late read lands on a pane that is gone: nothing repopulates, nothing
+	// panics, and the slot stays free.
+	close(fetch)
+	settle()
+	if a.sh.picker != nil {
+		t.Error("the in-flight fetch resurrected the closed picker")
+	}
+	// And the slot being free means a fresh picker opens normally afterwards.
+	a.sh.reopenPicker()
+	if a.sh.picker == nil || len(a.sh.tabs.Items) != 2 {
+		t.Errorf("a picker could not be reopened after Cancel: %v tabs", len(a.sh.tabs.Items))
+	}
+	// Closing the same pane twice is a double press, not a crash.
+	a.sh.closePicker()
+	a.sh.closePicker()
 }

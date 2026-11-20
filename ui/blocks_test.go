@@ -60,11 +60,52 @@ func TestGUIHeaderCarriesTheResolvedWindow(t *testing.T) {
 // TestRunStatsTotals is the footer's own contract: money appears here and nowhere
 // else, the token figures are the run's totals split into what was read and what
 // was written, and a non-zero cost is never printed as zero.
+// TestCardInputIsTheStepsNewTokens is the fix for a card that printed the size of
+// the conversation as if it were the size of the turn. prompt_tokens is per request
+// and every request re-sends the whole projected context, so the step's own input is
+// what the cache could not serve - the same number the priced input half uses.
+func TestCardInputIsTheStepsNewTokens(t *testing.T) {
+	m := model.Message{"role": "assistant", "content": "answer",
+		"extra": map[string]any{
+			"cost": 0.0002,
+			"model_stats": map[string]any{
+				"prompt_tokens":     36000.0,
+				"completion_tokens": 146.0,
+				"total_tokens":      36146.0,
+				"prompt_tokens_details": map[string]any{
+					"cached_tokens": 35751.0,
+				},
+			},
+		}}
+	b, show, _ := messageBlock(m, "hdr", "T", func() {}, nil)
+	if !show {
+		t.Fatal("the turn was not shown")
+	}
+	if b.stats.In != 249 {
+		t.Errorf("card in = %d, want 249 - the 36000-token prompt is the context, not the step", b.stats.In)
+	}
+	if b.stats.Out != 146 {
+		t.Errorf("card out = %d, want 146", b.stats.Out)
+	}
+	// The card's two numbers are now on one basis: 249 tokens read is what the
+	// input half was priced from, not 36000.
+	if got := cardHeaderText("", "LLM output", "", b.stats); got != "LLM output \u00b7 in: 249 out: 146" {
+		t.Errorf("header = %q", got)
+	}
+	// And a usage object with no cache reported is all-new input, not zero.
+	b2, _, _ := messageBlock(model.Message{"role": "assistant", "content": "x",
+		"extra": map[string]any{"model_stats": map[string]any{
+			"prompt_tokens": 900.0, "completion_tokens": 20.0}}}, "hdr", "T", func() {}, nil)
+	if b2.stats.In != 900 {
+		t.Errorf("cold-call in = %d, want the whole prompt", b2.stats.In)
+	}
+}
+
 func TestRunStatsTotals(t *testing.T) {
 	full := runStatsText(agent.Snapshot{Calls: 4, Cost: 0.28, CostIn: 0.26, CostOut: 0.02,
-		TokensSent: 41000, TokensOut: 1016, CtxTokens: 9000, CtxReported: true},
+		TokensIn: 41000, TokensOut: 1016, CtxTokens: 9000, CtxReported: true},
 		"yolo", false, 32000)
-	for _, want := range []string{"$0.28 (in $0.26/out $0.02)", "sent: 41000 out: 1016", "ctx 9k (28%)"} {
+	for _, want := range []string{"$0.28 (in $0.26/out $0.02)", "in: 41000 out: 1016", "ctx 9k (28%)"} {
 		if !strings.Contains(full, want) {
 			t.Errorf("footer %q missing %q", full, want)
 		}
@@ -78,25 +119,21 @@ func TestRunStatsTotals(t *testing.T) {
 
 	// No pricing configured: a cost of zero is simply absent, and the totals that
 	// are known still show. Nothing is invented.
-	bare := runStatsText(agent.Snapshot{Calls: 1, TokensSent: 10, TokensOut: 2}, "yolo", false, 0)
+	bare := runStatsText(agent.Snapshot{Calls: 1, TokensIn: 10, TokensOut: 2}, "yolo", false, 0)
 	if strings.Contains(bare, "$") {
 		t.Errorf("a free run was priced anyway: %q", bare)
 	}
-	if !strings.Contains(bare, "sent: 10 out: 2") {
+	if !strings.Contains(bare, "in: 10 out: 2") {
 		t.Errorf("token totals missing: %q", bare)
 	}
-	// No token figure in the footer is called "in". Each request re-sends the
-	// whole projected context, so the summed prompt count is about twenty times
-	// the ctx a few fields later on a 40-step loop, and "in: 820000" beside
-	// "ctx 40k" reads as a broken counter. Money may keep its in/out halves
-	// because those are billed per request and really do add up.
-	tokens := runStatsText(agent.Snapshot{Calls: 40, TokensSent: 820000, TokensOut: 4000,
+	// A long run reads coherently: the input total is the summed uncached suffix
+	// of each request, so it sits *below* the context size rather than twenty times
+	// above it. Adding the raw prompt counts instead would print "in: 820000"
+	// beside "ctx 40k" and read as a broken counter.
+	tokens := runStatsText(agent.Snapshot{Calls: 40, TokensIn: 12000, TokensOut: 4000,
 		CtxTokens: 40000, CtxReported: true}, "yolo", false, 262144)
-	if strings.Contains(tokens, "in: ") {
-		t.Errorf("the footer called a summed prompt count an input size: %q", tokens)
-	}
-	if !strings.Contains(tokens, "sent: 820000") || !strings.Contains(tokens, "ctx 40k (15%)") {
-		t.Errorf("a long run's traffic or context went missing: %q", tokens)
+	if !strings.Contains(tokens, "in: 12000 out: 4000") || !strings.Contains(tokens, "ctx 40k (15%)") {
+		t.Errorf("a long run's totals read wrong: %q", tokens)
 	}
 
 	// A known total with unknown halves prints the total alone, not "$0 (in $0/

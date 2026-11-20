@@ -32,8 +32,22 @@ type Pricing struct {
 // Sushi is the OpenAI-compatible chat-completions client for a local sushi
 // server. Loop owns one instance.
 type Sushi struct {
-	Model             string
-	BaseURL           string
+	Model   string
+	BaseURL string
+	// APIKey is the bearer credential for BaseURL, from the `api_key` config
+	// key or MINI_API_KEY. Empty means send no Authorization header at all -
+	// not an empty one, not "Bearer " - which is what a loopback sushi wants:
+	// it exempts loopback from --api-key, so the ordinary local run has no
+	// credential and must keep looking exactly like the run that predates this
+	// field. A key is read here and sent by Sushi.authorize, and goes nowhere
+	// else this package controls: not into the trajectory, not into the prompt
+	// context, not into a log line (see configDump, which says only whether a
+	// key was present). The env package's separate habit of handing the whole
+	// process environment to prompt templates is not something a field here can
+	// undo, so a remote run is better configured with `api_key:` in the config
+	// than with MINI_API_KEY exported.
+	APIKey string
+
 	MaxTokens         int
 	Temperature       *float64
 	ReasoningEffort   string
@@ -86,6 +100,7 @@ func NewSushi(cfg map[string]any) *Sushi {
 	}
 	s := &Sushi{
 		Model:           config.String(cfg, "model_name", config.FirstEnv("MINI_MODEL_NAME")),
+		APIKey:          config.String(cfg, "api_key", config.FirstEnv("MINI_API_KEY")),
 		BaseURL:         config.String(cfg, "base_url", base),
 		MaxTokens:       config.Int(cfg, "max_tokens", 0),
 		ReasoningEffort: config.String(cfg, "reasoning_effort", config.FirstEnv("MINI_THINKING")),
@@ -346,6 +361,31 @@ func (s *Sushi) gate() *Gate {
 	return DefaultGate
 }
 
+// authorize adds this client's credential to a request, if it has one. Both
+// request sites call it - the chat POST and the GET /v1/models the setup wizard
+// lists models with - because a server started with --api-key refuses either
+// without it, and a wizard that authenticates one of the two would otherwise
+// read "3 models available" and then fail to talk to all three.
+//
+// A blank key sends nothing rather than an empty header, for the reason stated
+// on the field: an absent header and a present-but-empty one are different
+// requests to a proxy or to a sushi that exempts loopback, and the setup wizard
+// must not change what a no-key run looks like on the wire. The value is
+// trimmed at send time (a key pasted from a terminal or read from a config file
+// tends to arrive with a trailing newline) but stored as given, so the field
+// keeps saying what the config said.
+func (s *Sushi) authorize(req *http.Request) {
+	if !s.hasAPIKey() {
+		return
+	}
+	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(s.APIKey))
+}
+
+// hasAPIKey is the one test of "is there a credential", shared by the header and
+// by what the trajectory is allowed to say about it, so the two cannot disagree
+// about whether this session was authenticated.
+func (s *Sushi) hasAPIKey() bool { return strings.TrimSpace(s.APIKey) != "" }
+
 // attempt makes one HTTP request and reads its whole streamed response before
 // returning, which is why the slot is taken here and nowhere else: this function
 // is the request *and* the response, so holding across it is exactly the
@@ -373,7 +413,11 @@ func (s *Sushi) attempt(ctx context.Context, payload []byte, h *Handler) (*strea
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "text/event-stream")
-	// Loopback needs no auth: sushi exempts it from --api-key.
+	// No Authorization header when there is no key, which is the loopback case:
+	// sushi exempts loopback from --api-key, so a local run needs none and this
+	// is the behaviour it has always had. A key set for a remote server goes out
+	// as a bearer token.
+	s.authorize(req)
 	res, err := s.client().Do(req)
 	if err != nil {
 		return nil, &APIError{Message: fmt.Sprintf("could not reach %s: %v", s.BaseURL, err), Retryable: ctx.Err() == nil}
@@ -455,14 +499,10 @@ func (s *Sushi) cost(usage map[string]any) (total, inCost, outCost float64) {
 	if s.Pricing == nil || usage == nil {
 		return 0, 0, 0
 	}
-	cached := 0.0
-	if d, ok := usage["prompt_tokens_details"].(map[string]any); ok {
-		cached = num(d["cached_tokens"])
-	}
-	// Cached prompt tokens are priced out of the input term, exactly as they
-	// were before this function returned halves: a warm prefix is not paid for
-	// twice, and the money the human sees has to be the money the limit sees.
-	inCost = (num(usage["prompt_tokens"]) - cached) * s.Pricing.InputPerMtok / 1e6
+	// The input term is priced on the same count the card prints
+	// (UncachedPromptTokens): cached prompt tokens are not paid for twice, and
+	// the money the human sees has to be the money the limit sees.
+	inCost = float64(UncachedPromptTokens(usage)) * s.Pricing.InputPerMtok / 1e6
 	outCost = num(usage["completion_tokens"]) * s.Pricing.OutputPerMtok / 1e6
 	return inCost + outCost, inCost, outCost
 }
@@ -508,6 +548,18 @@ func (s *Sushi) configDump() map[string]any {
 	if s.ParallelToolCalls != nil {
 		m["parallel_tool_calls"] = *s.ParallelToolCalls
 	}
+	// The credential itself is deliberately absent, and so is any part of it.
+	// This map is used twice over: it is the trajectory file's model section
+	// (Serialize) *and* the prompt context (TemplateVars), so a value written
+	// here would be handed to the model in every system prompt and then shipped
+	// with a transcript, which is the one place a secret is guaranteed to outlive
+	// the run. What a reader of a three-week-old trajectory actually needs is the
+	// answer to "was this session authenticated at all?", because that is the
+	// difference between a recorded 401 meaning wrong key and meaning no key - so
+	// record the presence, and only when there was some.
+	if s.hasAPIKey() {
+		m["api_key_set"] = true
+	}
 	if s.Pricing != nil {
 		m["pricing"] = map[string]any{
 			"input_per_mtok":  s.Pricing.InputPerMtok,
@@ -525,7 +577,8 @@ func (s *Sushi) configDump() map[string]any {
 	return m
 }
 
-// Serialize is the model half of the trajectory file.
+// Serialize is the model half of the trajectory file. It carries configDump, so
+// it inherits that map's one hard rule: the API key is in neither.
 func (s *Sushi) Serialize() map[string]any {
 	return map[string]any{
 		"info": map[string]any{
