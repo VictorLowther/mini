@@ -118,11 +118,47 @@ func TestBuildConfigWithoutSpecsUsesEmbeddedMini(t *testing.T) {
 	}
 }
 
-func TestBuildConfigSpecsReplaceTheDefault(t *testing.T) {
-	// A deliberate and surprising semantic, pinned here so it stays chosen
-	// rather than accidental: naming -c replaces the default config file, it
-	// does not layer on top of it.
+func TestBuildConfigSpecsOverlayTheDefault(t *testing.T) {
+	// The opposite of what this test used to assert, and deliberately so: -c
+	// used to *replace* the shipped defaults, which meant one key=value
+	// discarded the whole embedded mini.yaml. The rule now is that the
+	// embedded file is the source of defaults and is always the base layer
+	// (docs/config-inventory.md §11.3), so an override changes one value and
+	// leaves every other default standing.
 	o, err := parseFlags([]string{"-c", "agent.context_window=7"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	merged, name, err := buildConfig(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := agent.ConfigFromMap(sub(merged, "agent"))
+	if cfg.ContextWindow != 7 {
+		t.Errorf("context_window = %d, want the override to win", cfg.ContextWindow)
+	}
+	if cfg.SystemTemplate == "" {
+		t.Error("mini.yaml must have been merged in as the base layer")
+	}
+	// Untouched values still read as shipped, which is the point of layering.
+	if cfg.Mode != "confirm" || !cfg.CompactEnabled {
+		t.Errorf("untouched agent defaults drifted: %+v", cfg)
+	}
+	// A key=value is not the name of a configuration, so the display name
+	// stays the one that actually names a file.
+	if name != "mini" {
+		t.Errorf("config name = %q, want \"mini\"", name)
+	}
+}
+
+func TestBuildConfigSingleOverrideKeepsThePrompts(t *testing.T) {
+	// The bug the overlay fixed, in the form it was hit: asking for one thing
+	// and losing the system prompt, which arrives as a failure from
+	// ConfigFromMap rather than as anything recognizable. This failed with
+	// "the agent config needs system_template and instance_template" in a
+	// live run, and the only reason nobody noticed is that README taught
+	// everybody to write `-c mini.yaml` first.
+	o, err := parseFlags([]string{"-c", "agent.mode=yolo"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,11 +167,33 @@ func TestBuildConfigSpecsReplaceTheDefault(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := agent.ConfigFromMap(sub(merged, "agent"))
-	if cfg.ContextWindow != 7 {
-		t.Errorf("context_window = %d", cfg.ContextWindow)
+	if cfg.Mode != "yolo" {
+		t.Errorf("mode = %q, want yolo", cfg.Mode)
 	}
-	if cfg.SystemTemplate != "" {
-		t.Error("mini.yaml must not have been merged in")
+	if cfg.SystemTemplate == "" || cfg.InstanceTemplate == "" {
+		t.Error("a lone -c must not discard the prompt templates")
+	}
+}
+
+func TestBuildConfigOldDocumentedRecipeStillRuns(t *testing.T) {
+	// README:34 tells people to name the default before overriding it. That
+	// recipe is now redundant, but it must still work: naming mini twice
+	// layers the same map over itself, which is the same answer. Removing the
+	// need for a recipe is not the same as breaking it.
+	o, err := parseFlags([]string{"-c", "mini", "-c", "agent.mode=yolo"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	merged, name, err := buildConfig(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := agent.ConfigFromMap(sub(merged, "agent"))
+	if cfg.Mode != "yolo" || cfg.SystemTemplate == "" {
+		t.Errorf("agent config = %+v", cfg)
+	}
+	if name != "mini" {
+		t.Errorf("name = %q", name)
 	}
 }
 

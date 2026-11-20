@@ -166,7 +166,7 @@ func parseFlags(args []string) (*options, error) {
 	fs.IntVar(&o.maxTokens, "max-tokens", 0, "output token budget (0 lets the server decide)")
 	fs.BoolVar(&o.yolo, "y", false, "run without confirmation (mode=yolo)")
 	fs.BoolVar(&o.yolo, "yolo", false, "run without confirmation (mode=yolo)")
-	fs.Var(&o.configSpecs, "c", "config file, name, or key=value (repeatable; replaces the default mini.yaml)")
+	fs.Var(&o.configSpecs, "c", "config file, name, or key=value, layered OVER the built-in defaults (repeatable)")
 	fs.StringVar(&o.output, "o", "", "trajectory file")
 	fs.StringVar(&o.output, "output", "", "trajectory file")
 	fs.BoolVar(&o.exitImmediately, "exit-immediately", false, "don't prompt when the agent is ready; end the run at the submission")
@@ -1132,24 +1132,35 @@ func exitCode(info map[string]any, err error) int {
 // buildConfig resolves the -c specs left to right and merges the CLI flags on
 // top as UNSET-padded overrides, like run/mini.py.
 func buildConfig(o *options) (map[string]any, string, error) {
-	specs := o.configSpecs
-	if len(specs) == 0 {
-		specs = stringList{defaultConfigSpec()}
+	// The shipped defaults are the base layer, always, and -c layers over
+	// them. It used to be the opposite: the embedded file was loaded only when
+	// no spec was given, so a single `-c agent.mode=yolo` discarded all of
+	// mini.yaml -- the 10 KB of prompts included -- and the run died in
+	// ConfigFromMap for want of a system_template. README taught the workaround
+	// (`-c mini.yaml -c model.max_tokens=2048`) instead of fixing it, and the
+	// test that pinned the old behavior called it "deliberate and surprising",
+	// which it was; "the embedded file is the source of defaults, and must
+	// always be present" settles it the other way (docs/config-inventory.md
+	// §11.3). What -c overrides is now what -c has always looked like it
+	// overrides.
+	name := defaultConfigSpec()
+	base, err := config.FromSpec(name)
+	if err != nil {
+		return nil, "", err
 	}
-	var maps []map[string]any
-	name := ""
-	for _, spec := range specs {
+	maps := []map[string]any{base}
+	for _, spec := range o.configSpecs {
 		m, err := config.FromSpec(spec)
 		if err != nil {
 			return nil, "", err
 		}
-		if name == "" && !strings.Contains(spec, "=") {
+		maps = append(maps, m)
+		// The name shown in the banner and the transcript header is the first
+		// spec that named a configuration rather than a key: a `key=value` is
+		// not the name of anything, and used to be displayed as one.
+		if spec != name && !strings.Contains(spec, "=") {
 			name = spec
 		}
-		maps = append(maps, m)
-	}
-	if name == "" {
-		name = specs[0]
 	}
 	overrides := map[string]any{
 		"run": map[string]any{"task": orUnset(o.task)},
