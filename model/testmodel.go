@@ -113,9 +113,7 @@ func (d *Deterministic) Query(_ context.Context, msgs []Message, _ *Handler) (Me
 			}}}
 		}
 	}
-	if err := GLOBAL_STATS.Add(cost, 0); err != nil {
-		return nil, err
-	}
+	GLOBAL_STATS.Add(cost, 0)
 	if ff, _ := extra["format_error"].(bool); ff {
 		msg := Message{
 			"role":    "user",

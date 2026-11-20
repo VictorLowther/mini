@@ -1,68 +1,42 @@
 package model
 
-import (
-	"fmt"
-	"os"
-	"strconv"
-	"sync"
-)
+import "sync"
 
 // Stats accumulates cost and call counts across every model instance, like
-// GlobalModelStats, and enforces the optional process-wide limits set through
-// the environment.
+// GlobalModelStats.
+//
+// It used to also enforce two process-wide limits read from MINI_GLOBAL_COST_LIMIT
+// and MINI_GLOBAL_CALL_LIMIT, and it enforced nothing: the error came out of Add
+// and model/sushi.go threw it away, so the only thing in the tree that honoured a
+// limit was the test double. The knobs were deleted rather than wired up
+// (docs/config-inventory.md §10.4) because a limit that silently does nothing is
+// worse than no limit -- it teaches the operator that the number means something.
+// If a budget is ever wanted it wants the session's own step and cost limits,
+// which do stop runs, not a process-wide latch that cannot be changed while a run
+// is live.
 type Stats struct {
-	mu         sync.Mutex
-	cost       float64
-	nCalls     int
-	tokens     int
-	costLimit  float64
-	callLimit  int
-	limitsRead bool
+	mu     sync.Mutex
+	cost   float64
+	nCalls int
+	tokens int
 }
 
 // GLOBAL_STATS is the process-wide tracker.
 var GLOBAL_STATS = &Stats{}
 
-// Add records one completed call and reports a limit breach. The comparison is
-// strict (`<` after accumulating), i.e. the limit fires once the total exceeds
-// it, matching Python's `0 < limit < total`.
-func (s *Stats) Add(cost float64, tokens int) error {
+// Add records one completed call. It cannot fail, which is the difference between
+// this and the version that returned a limit error nobody read.
+func (s *Stats) Add(cost float64, tokens int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.limitsRead {
-		s.costLimit = envFloat("MINI_GLOBAL_COST_LIMIT")
-		s.callLimit = envInt("MINI_GLOBAL_CALL_LIMIT")
-		s.limitsRead = true
-	}
 	s.cost += cost
 	s.tokens += tokens
 	s.nCalls++
-	if 0 < s.costLimit && s.costLimit < s.cost {
-		return fmt.Errorf("global cost/call limit exceeded: $%.4f / %d", s.cost, s.nCalls)
-	}
-	if 0 < s.callLimit && s.callLimit < s.nCalls+1 {
-		return fmt.Errorf("global cost/call limit exceeded: $%.4f / %d", s.cost, s.nCalls)
-	}
-	return nil
 }
 
 // Reset clears the totals; used by tests, which share the process.
 func (s *Stats) Reset() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.cost, s.nCalls, s.tokens, s.limitsRead = 0, 0, 0, false
-}
-
-func envFloat(key string) float64 {
-	if v, err := strconv.ParseFloat(os.Getenv(key), 64); err == nil {
-		return v
-	}
-	return 0
-}
-
-func envInt(key string) int {
-	if v, err := strconv.Atoi(os.Getenv(key)); err == nil {
-		return v
-	}
-	return 0
+	s.cost, s.nCalls, s.tokens = 0, 0, 0
 }
