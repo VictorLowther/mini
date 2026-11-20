@@ -9,7 +9,11 @@ default mode, with settings managed in the window where possible.** §1–§7 ar
 as written; **§8 is the review of it** — corrections to claims that did not survive
 re-checking, the settings surface the survey never designed, and the reordering that
 follows from making the window rather than the terminal the ordinary way to use mini.
-Where §1–§7 and §8 disagree, §8 is right.
+Where §1–§7 and §8 disagree, §8 is right; **§10 is the authority** on the four
+decisions now adopted — precedence, bootstrap variables, the deleted budgets, and the
+rule that no `MINI_` variable reaches a tool call — and it supersedes anything below it
+that predates them, including §8. §9 enumerates the environment layer those decisions
+act on.
 
 Line references are to the tree at commit `7a838cf`, which is where the GUI-first default, the setup pane and the tab-restore column all
 became the code rather than a proposal. Re-verify a line number before quoting it into a
@@ -58,12 +62,13 @@ proposes — stored setting < explicit config, with the reason written down at
 this run, and a remembered preference must not freeze that out.
 
 It is worth being exact about what that does to the chain, because an earlier draft called
-it an inversion and it is not one. The stored value occupies the slot env already occupies
-for every other key: below the declared value, above the shipped default. So "remembered
-in the database, declared in YAML" is not a new rule grafted onto an unwilling design — it
-is the *remembered* tier moving out of a cleartext file and into a database row, keeping
-the same rank. That is the whole argument of this document, and it is a smaller and safer
-change than "YAML out, database in" sounds.
+it an inversion. Under the adopted order (§10) it is neither the same slot nor an
+inversion: env vars rank **above** the stored tiers, and the shipped YAML ranks **below**
+them, so the stored value sits between the two rather than inheriting env's rank. What
+survives of the original observation is the shape of the rule — a declared value beats a
+remembered one, and a remembered one beats a shipped default — which is exactly what
+`applyConcurrency` resolves today at `main.go:1237-1248`, and the only key that does not
+need changing is the one that already got it right.
 
 **The corollary that decides how to do this safely.** The one setting that already
 follows the proposed rule keeps its YAML key **deliberately absent** from the shipped
@@ -77,6 +82,15 @@ rather than a local comment. So a key whose home becomes the database must **not
 file — the file keeps its role as the override mechanism (`-c`, `-m`, `--url`), not as the
 place that quietly answers first. Every row in §3 marked *DB system default* carries that
 obligation with it.
+
+> **Superseded by §10.** That obligation existed only because a YAML value resolved
+> *above* the stored one. The adopted precedence puts the embedded file at the bottom, as
+> the system default, so a shipped value can no longer freeze out a preference and the key
+> does not have to be deleted from `mini.yaml` for the setting to be writable. The rule to
+> carry forward is the weaker and still-useful one: do not add a *new* shipped value for a
+> key that is moving to the database, because a default that no stored value can beat is
+> how a pane ends up write-only — but present-and-below is now harmless, and
+> `context_window: 262144` sitting in the file is no longer a bug waiting to happen.
 
 **The two rules to carry forward, then, are not "YAML out, database in".** They are:
 the database is where a *remembered* value lives, and YAML/`-c`/flags remain where a
@@ -136,7 +150,7 @@ Scope means what a change would affect if the user changed it in a running GUI:
 | `agent.mode` | YAML `confirm`; runtime-mutated by `/y /c /u` (`ui/slash.go:13,51`; `/u` → human is a third mutator), never persisted | whether each command batch asks a human | session, reset every start | **DB system default + DB per-session scoped row** (scoped *row*, not a `sessions` column — see §4 and §8.2). The one key that is already mutated mid-run and already lost on quit; "start in yolo" is a preference the user expresses with a flag every single time |
 | `agent.whitelist_actions` | YAML absent (nil) | regexes letting commands skip confirmation | session; compiled once (`ui/interactive.go:25`) | **DB system + per-session, with a recompile hook.** See §6: editing it at runtime currently has no effect |
 | `agent.confirm_exit` | YAML absent (true) | whether end-of-run asks | process (`--exit-immediately`) | **stays declared.** A scripting flag for scripts |
-| `agent.max_parallel_calls` | YAML `0`→4 | concurrent tool calls per batch | session, read per step | **DB system default**; `-c`/flag override, and the YAML key goes absent (§1 corollary) |
+| `agent.max_parallel_calls` | YAML `0`→4 | concurrent tool calls per batch | session, read per step | **DB system default**; `-c`/flag override above it, shipped YAML below it (§10). The key stays in the file — the old obligation to delete it is lifted |
 | `agent.context_window` | YAML `262144`, which is currently a **no-op**: `model.DefaultContextWindow` is the same number (`model/info.go:42`). Server discovery is consulted *first*, not as an overwrite (`host/host.go:386-397` → `model/info.go:212-216`) | compaction trigger, GUI stats | session (resolved) | **DB system fallback**, and the resolved value already belongs to the session row. Keep server-first |
 | `agent.compact_threshold_ratio` / `compact_keep_tokens` / `compact_summary_max_tokens` / `compact_enabled` | YAML 0.9 / 40000 / 16384 / absent-true | when and how compaction fires | session, consulted per step | **DB system defaults**; `compact_enabled` also per-session (pausing compaction for one long-lived conversation is a real act) |
 | `agent.max_consecutive_format_errors` | YAML absent (3) | the breaker that hands a stuck session to the human | session | **DB system default** |
@@ -305,7 +319,7 @@ fixing regardless, since that file may outlive the migration.
    `buildRun` calls it (`main.go:977`). A `MINI_STATE_DIR` set in `.env` therefore
    directs the GUI to one store and `mini sessions`/`rm`/`gc` to `~/.mini`. Any
    DB-backed config must call the loader first, in every entry point.
-3. **Two settings are read and ignored.** `MINI_GLOBAL_CALL_LIMIT` and
+3. **Two settings are read and ignored.** **DECIDED — §10: delete both.** `MINI_GLOBAL_CALL_LIMIT` and
    `MINI_GLOBAL_COST_LIMIT` produce a limit error from `Stats.Add` (`model/stats.go:40-45`)
    that `model/sushi.go:190` discards; only the test double honours them. They are also
    latched once into the `GLOBAL_STATS` singleton, so they could not be changed live
@@ -429,13 +443,12 @@ Keep three tiers and reduce their overlap to two storage mechanisms:
    Keep the two hard-won properties: absence ≠ stored default, and a 2 s bound **per call**
    (§4 explains why that qualifier decides whether a settings pane can freeze a window).
 
-   Writing the tier down forces the sentence this document kept avoiding: **the stored
-   value belongs in the precedence chain, and the chain becomes** flag > later `-c` spec >
-   explicit YAML value > **stored setting** > Go default for an absent YAML key > env
-   fallback for the legacy keys. That is §1's chain with one tier inserted, at the rank
-   env already holds — which is exactly why `max_concurrent_requests` is a precedent and
-   not an exception. A key whose YAML sibling is present is a key no pane can set, so the
-   corollary is not a footnote to this order; it is what makes the order work.
+   The chain itself is no longer open to interpretation — it is fixed in **§10**:
+   **flags > env vars > per-session settings > global settings > system defaults.** Note
+   that this puts env *above* both database tiers and the embedded YAML *below* them, so
+   `applyConcurrency`'s current "config beats the stored value" is the behaviour that has
+   to change, not the behaviour to copy: it is right about `-c` (a flag) and wrong about a
+   value that merely came from the shipped file.
 
    The tier also needs one thing no row asked for: a **`secret` marker per key**, so that
    the enumeration it promises can redact. The setup pane already prefills the plaintext
@@ -488,11 +501,15 @@ managed in the window where possible — and §8.1 lists what moved and why.
    pointing both wizards at the same place. `gc.GCConfigFor` (`session/gc.go:63-107`) is
    the pattern to generalize: namespaced key, Go-side default, absence-tolerant read,
    validating writer.
-6. Move the behavioural defaults the same way, and make their YAML keys absent in the same
-   commit that adds the stored read — the corollary, applied. This is cheap here for a
-   reason worth recording: every one of those defaults **already** exists as a Go constant
-   (`agent/agent.go:117-119`, `model/info.go:42`), so removing the YAML line loses nothing.
-   `context_window: 262144` is already a no-op for exactly this reason.
+6. Move the behavioural defaults the same way. The shipped YAML keys **stay where they
+   are** — §10 ranks the embedded file as the system default, so it can no longer freeze
+   out a stored preference and the old obligation to delete them is lifted (§1). What does
+   have to change is the *resolution code*: each key currently arrives through the config
+   map, which outranks the store, so each needs its lookup moved to the default end of the
+   chain. The two sets of defaults agree today (`agent/agent.go:117-119`,
+   `model/info.go:42`), which makes the move quiet — and makes a test that pins the order
+   worth writing, because after this the file and the constant can drift without anybody
+   noticing.
 7. Fix the two GUI-first correctness bugs the survey uncovered while it was inventorying:
    `sessionsScope`'s missing `loadGlobalEnv()` and `EnsureStateDir()` (§6.2, §6.18) and
    the shared `shown_order` column (§6.20). Both are about more than one window working,
@@ -616,6 +633,10 @@ suite will argue the leak back into place.
 
 ### 8.4 Keys this survey read but never carried
 
+*(Superseded by §9, which enumerates the environment layer completely, verifies each read
+site, and gives every one a disposition. Kept because it records what the survey missed,
+which is the point of listing it.)*
+
 The disposition table covers every YAML key. It does not cover the environment variables
 mini reads, and a migration driven off its rows would strand these. `MINI_BASE_URL`
 (`model/sushi.go:97`) is the worst omission: the document never writes its name anywhere,
@@ -655,3 +676,290 @@ functions where `:12-34` is the one meant. The survey's dispositions and its
 security conclusions survived. What did not survive was the arithmetic of its byte counts,
 the totality of its precedence chain, and the silence where the settings surface should
 have been.
+
+## 9. Every setting reachable from the environment
+
+§3 is keyed by config *key*, because it is an inventory of the YAML. This section is keyed
+by *variable*, because the environment is the layer being dissolved and the survey never
+listed it whole: as written it named **nine** of the fourteen `MINI_*` variables and did not
+mention the other five at all (`MINI_BASE_URL`, `MINI_CONFIG_PATH`, `MINI_CONFIG_DIR`,
+`MINI_SILENT_STARTUP`, `MINI_DEBUG_LAYOUT`), nor `XDG_CONFIG_HOME` or `APPDATA`; `EDITOR`
+appeared only in a sentence about what users park in `.env`, and not as something mini
+reads. §8.4 collected most of those. This is the complete list: **14 `MINI_*` variables,
+three platform variables plus `HOME`, the `FYNE_*` set the library reads on mini's behalf,
+and any other name a user happens to write in `.env`** — and that last category is the
+finding that matters most, so it is §9.5 rather than a footnote.
+
+Two variables that appear in the tree (`MINI_TEST_VAR`, `MINI_ONLY`) are test fixtures and
+not settings; they are excluded below. `host.Process.LoadGlobalEnv` (`host/host.go:237-250`)
+is a second, dead copy of the loader and is excluded as dead code (§6.8).
+
+### 9.1 The variables, and what each should become
+
+| variable | what it configures | read at | written by mini? | disposition |
+|---|---|---|---|---|
+| `MINI_GLOBAL_CONFIG_DIR` | which `.env` is read at all | `config/dir.go:13` | no | **stays env, permanently.** It selects the file that would select it; no layer can hold it (§4) |
+| `MINI_STATE_DIR` | where the database *is* | `config/dir.go:48` | no | **stays env, and `.env` keeps supplying it** — the run path already honours it from there (proved in §9.6). Fix the two paths that do not load it (§6.2, §6.18) |
+| `MINI_CONFIG_PATH` | which YAML loads | `main.go:1209` | no | **stays env.** Ranks above the YAML layer by construction (§1) |
+| `MINI_CONFIG_DIR` | where a YAML spec is searched | `config/config.go:63` | no | **stays env**, same reason |
+| `MINI_MODEL_NAME` | which model | `model/sushi.go:102`, wizard prefill `main.go:1477` | yes: both wizards, `mini config set` | **→ DB** `provider.model`. Keep the var as a deprecated fallback for one release; `-m` stays an override |
+| `MINI_BASE_URL` | which server | `model/sushi.go:97` | yes: both wizards, `mini config set` | **→ DB** `provider.base_url`. Read once, but in two steps: `:97-100` resolves env-or-`DefaultBaseURL` into `base`, and `:104` uses that as the `def` argument — so a `base_url` in the config map outranks it, unlike the model name which has no such local default |
+| `MINI_API_KEY` | `Authorization: Bearer` | `model/sushi.go:103` | yes: both wizards (`os.Setenv` too), `mini config set` | **→ DB with the `secret` marker, and out of the environment entirely** (§5, §8.1). The urgent one |
+| `MINI_THINKING` | reasoning effort sent to server | `model/sushi.go:106` | **no writer at all** | **→ DB** `provider.reasoning_effort`, and rename in the same move — three unrelated things are called "thinking" (§6.7) |
+| `MINI_MODEL_RETRY_STOP_AFTER_ATTEMPT` | retry budget | `model/sushi.go:133` | no | **→ DB** `provider.retry_stop_after_attempt`. Mind the asymmetry in §9.3 |
+| `MINI_GLOBAL_CALL_LIMIT` | process-wide call budget | `model/stats.go:34` | no | **delete** (§10, with the `Stats` limit fields it feeds). A limit nothing checks is worse than no limit |
+| `MINI_GLOBAL_COST_LIMIT` | process-wide cost budget | `model/stats.go:33` | no | **delete**, as above |
+| `MINI_CONFIGURED` | "stop asking the setup question" | `main.go:1411` | yes: `:1500`, `:543` | **delete as a user-facing setting.** Once the provider is a DB row, "is it configured" has a real answer — a row exists or it does not — and a sentinel that can be true while the provider is empty is strictly worse. Honour it for one release for hand-editors, and fix its truthiness while it survives (§6.12) |
+| `MINI_SILENT_STARTUP` | suppress the startup banner | `main.go:1333` | no | **optional `ui.silent_startup`.** It is a genuine preference, but it configures output that only exists for one front end; low value either way |
+| `MINI_DEBUG_LAYOUT` | per-width layout dump | `ui/fyneview.go:28` | no | **stays env, and it is the proof that stage matters:** a package-level `var` is initialised before `main`, so no `.env` can ever reach it |
+| `EDITOR` | editor for `mini config edit` | `cmd/mini/config.go:87` | no | **stays env.** And see §9.4 — `.env` has never once been able to supply it |
+| `XDG_CONFIG_HOME`, `APPDATA` | platform config dir | `config/dir.go:24,29` | no | **stays env.** Platform contract, not mini's to own |
+| `HOME` (via `os.UserHomeDir`) | everything's root | `config/dir.go:16,51` | no | **stays env**, obviously |
+| `FYNE_*` | theme, fonts, scale, DPI | inside the library | no | **document, do not migrate.** But the boundary is not where §4 said: `FYNE_SCALE` and `FYNE_DISABLE_DPI_DETECTION` are read at *window* creation, after the loader, so `.env` can reach those and not the others |
+
+### 9.2 Stage: the question a migration has to answer per variable
+
+Whether a variable can be supplied by `.env` at all is not a policy choice — it is decided
+by where in the startup sequence it is read, and `loadGlobalEnv` happens at exactly one
+line (`main.go:977`). Read before it, the variable is shell-only; after it, both.
+
+| stage | variables | consequence |
+|---|---|---|
+| package init, before `main` | `MINI_DEBUG_LAYOUT` | `.env`-blind forever |
+| before `app.New()` / inside it | `FYNE_THEME`, `FYNE_FONT*` | `.env`-blind |
+| **used by the loader itself** | `MINI_GLOBAL_CONFIG_DIR` | self-referential; shell-only by construction |
+| after `loadGlobalEnv`, before the store | `MINI_STATE_DIR`, `MINI_CONFIG_DIR`, `MINI_CONFIG_PATH`, `MINI_CONFIGURED` | `.env` **can** supply these — and §9.6 shows only one of the three entry points does |
+| at `app.New()`'s window creation | `FYNE_SCALE`, `FYNE_DISABLE_DPI_DETECTION` | `.env` can supply these |
+| per `NewSushi` (per tab) | `MINI_MODEL_NAME`, `MINI_API_KEY`, `MINI_BASE_URL`, `MINI_THINKING` | the live-reload tier; the reason `saveSetup` exports (§9.4) |
+| per call / per step | `MINI_MODEL_RETRY_STOP_AFTER_ATTEMPT`, the two limits | re-read, but the limits latch on first use (§9.3) |
+| on demand, one subcommand | `EDITOR` | its only reader runs on a path that never loads `.env` |
+
+### 9.3 Grammar: five different meanings of "set", none of them documented
+
+The variables do not agree with each other, or with the YAML layer, about what a value
+means. Each row is a distinct trap for a GUI field, because a pane will be asked to render
+all of them with one widget set.
+
+- **Presence, where any string is true.** `MINI_CONFIGURED`, `MINI_SILENT_STARTUP` and
+  `MINI_DEBUG_LAYOUT` are tested `os.Getenv(k) != ""`. So `MINI_CONFIGURED=false` means
+  "configured, do not ask" (§6.12), and a pane whose toggle writes `false` into one of
+  these produces the opposite of what the user selected. Any DB key replacing them must
+  store a bool, not a string that happens to be checked for emptiness.
+- **Empty means unset, and unparseable means unlimited.** `FirstEnv` requires `!= ""` and
+  then trims (`config/dir.go:71-77`), so `MINI_API_KEY=""` falls through to "no credential".
+  The limits parse with `ParseFloat`/`Atoi` and *discard the error* (`model/stats.go:56-66`),
+  so a typo, a suffix, or quoted number silently means **no limit at all**. This is the
+  exact opposite polarity from the YAML layer, where an empty value *wins* and shadows the
+  fallback (§6.11) — which is why `saveSetup` has to `os.Unsetenv` explicitly to express
+  "no key" (`main.go:534`). One concept, two layers, opposite rules for the empty string.
+- **Off by one, and latched.** `MINI_GLOBAL_CALL_LIMIT` is compared after
+  `nCalls++` as `callLimit < nCalls+1` (`model/stats.go:43`), so a limit of 1 rejects the
+  first call; and both limits are read once into `GLOBAL_STATS` behind a `limitsRead` flag
+  (`:31-36`), so they cannot be changed during a run even if they were enforced.
+- **Two ranks for one variable.** `MINI_MODEL_RETRY_STOP_AFTER_ATTEMPT` is read *per call*
+  (`retryMax()`, `sushi.go:129-137`, called at `:185` and `:248`) while the config sibling
+  is captured *per client* at `:107`. So today the variable can change mid-run and the key
+  cannot; a migration to one stored value has to pick which behaviour is meant, or the
+  setting will change character when it moves.
+
+### 9.4 The environment is not a config layer here, it is a live config channel
+
+This is the part of the design that only shows up when you list the variables instead of
+the keys. `loadGlobalEnv` runs once (`globalEnvOnce`, `main.go:1302`), so anything that
+wants a *new* value mid-run cannot get it through the config map — but the provider tier is
+read at `NewSushi`, which runs per tab, so `r.saveSetup` writes the file **and**
+`os.Setenv`s the same process (`main.go:514`, `:527`) and the next tab picks it up. The
+comment says so plainly: saving for the next run while lying to this one is not an
+acceptable pair of outcomes.
+
+Two things follow. First, the `os.Setenv` in the wizard is not carelessness — it is
+carrying a real requirement, and a migration that removes it without replacing the
+mechanism will regress "change the endpoint in the window, open a tab, it works". The
+replacement is that the stored read happens at the same granularity `NewSushi` does
+(§8.2.1), which is exactly the granularity §3 already argues is right for provider values.
+
+Second, it explains the otherwise-odd shape of `FirstEnv(keys ...string)` (`dir.go:71`): a
+variadic multi-key fallback chain, upstream's idiom for alias support, called at four sites
+that each pass exactly one key. Nothing uses the variadic part. Under a DB-backed provider
+it never will.
+
+### 9.5 `.env` is an unrestricted environment injector, and that is the security story
+
+`loadGlobalEnvNow` copies **every** key it parses into the process environment, with no
+allowlist and no name test (`main.go:1316-1320`), and `env.Local.Execute` builds each
+command's environment from `os.Environ()` unfiltered (`env/local.go:167`). So a line in
+`.env` is not a mini setting; it is an environment variable in every shell the model runs.
+`MINI_API_KEY` is the first and easiest case (§5), but the mechanism does not care about
+the prefix: `AWS_ACCESS_KEY_ID`, `GITHUB_TOKEN`, `GIT_SSH_COMMAND`, `LD_PRELOAD` or
+`PYTHONSTARTUP` written into `.env` land in the model's shell just as directly, and
+`mini config set` will happily write any of them, validating nothing
+(`cmd/mini/config.go:43-68`).
+
+The one guard is the no-override rule (`main.go:1317`), and it cuts the wrong way: variables
+the user is *already* exporting — `PATH`, `HOME`, `LANG`, anything inherited — cannot be set
+from `.env` at all, while the ones that are genuinely secret and not yet set are exactly the
+ones that get through. Which is worth restating against §7's promise that parked foreign
+keys "should keep working": **`EDITOR` in `.env` has never worked, on any path** — its only
+reader (`config.go:87`) lives in `mini config`, which is one of the two entry points that
+never calls the loader. Keeping the `.env` reader preserves less than that sentence implies.
+
+**Adopted as a requirement (§10): no `MINI_` variable may reach a tool call.** The clean
+fix is the migration itself — stop copying `.env` into the process environment and the
+prefix has nothing to leak — but the directive should also be enforced at the boundary,
+independently of how much of the migration has landed, because today the injector accepts
+any name and `local.go:167` accepts the whole environment. That means one filter shared by
+every path that builds a command environment: the interactive shell (`env/local.go:167`),
+the detached-job path (`job/local.go:377`) and the bare `&env.Local{Timeout: -1}` at
+`:566`. Filtering at the boundary is also the honest answer for the non-`MINI_` secrets in
+the table above, which the directive does not cover and the migration will not remove:
+`AWS_ACCESS_KEY_ID` exported by a user's shell is still theirs to have the model see or
+not, and a prefix filter is a policy statement rather than a general safeguard. Say so in
+the comment, so nobody mistakes it for one.
+
+Contrast the *other* env channel into the same shell: the YAML `environment.env` bundle
+(PAGER, MANPAGER, LESS, PIP_PROGRESS_BAR, TQDM_DISABLE) is fixed-content, reviewed as text,
+and rebuilt per session (`host/host.go:784-797`). Any design for "what may a command's
+environment contain" has to speak about both, because `local.go:167` concatenates them and
+the model sees one environment.
+
+### 9.6 One variable, two databases — reproduced
+
+The asymmetry §6.2 asserts is worth seeing, because it is the clearest argument for why the
+migration must call the loader in *every* entry point, and because the fix is not one line.
+Same sandbox `HOME`, same `.env` containing `MINI_STATE_DIR=/tmp/envp2-STATE`:
+
+    $ mini sessions                                  # .env only
+    mini: session store: inspect sessions table: sqlite3: unable to open database
+    file: lstat /private/tmp/envp2/.mini: no such file or directory
+    $ MINI_STATE_DIR=/tmp/envp2-STATE mini sessions  # real env
+    SESSION UUID  UPDATED  STEPS  COST  TREE  TASK
+    $ mini -p -t "hi"                                # .env only, via buildRun
+    Session 01a1fa5f-… — resume with mini -r 01a1fa5f-…   # wrote /tmp/envp2-STATE/sessions.db
+
+`mini sessions` looked in `$HOME/.mini` and could not create it (the missing
+`EnsureStateDir` of §6.18); `mini -p` read the same `.env` and used `/tmp/envp2-STATE`. The
+two commands disagree about where the user's sessions are, and the one that gets it wrong is
+the one that cannot see the file that says. A user who configures a state dir once and then
+runs `mini sessions rm` is deleting from, or failing to find, a different database than the
+GUI writes — and from here on, that database is also where their provider, their mode and
+their API key live. Note in passing that the freshly created store was `0644`, again (§5).
+
+Steps 1 and 7 of the order at the end of §7 exist for this reason: making the store the
+home of configuration also makes "every entry point opens the same store" a correctness
+requirement rather than a tidiness one.
+
+## 10. Directives adopted
+
+These are decisions, not findings, and they are the rules the implementation follows.
+Where an earlier section contradicts them, this section wins; the passages that the first
+draft got wrong have been corrected in place rather than left to be discovered.
+
+### 10.1 The four rules
+
+1. **Precedence: command line flags > environment variables > per-session settings >
+   global settings > system defaults.**
+2. **Bootstrap environment variables have no database representation.** They are not
+   awaiting migration; they are the layer the database sits on.
+3. **The budget variables we no longer enforce are deleted**, not migrated and not
+   left documented-but-inert.
+4. **No `MINI_` environment variable may leak into a tool call.**
+
+### 10.2 What the five tiers mean, and what lands in each
+
+The chain is exactly five tiers, and mapping mini's current mess onto them is most of the
+remaining design work.
+
+| tier | what it is | today's mechanism |
+|---|---|---|
+| **flags** | said on this command line, for this run | `parseFlags` plus every `-c` spec — which is itself a flag, so `-c model.max_tokens=2048` and `-c my.yaml` both land here, above the env, and retain their existing argv-order merge rule (§1) |
+| **env vars** | declared outside the program: exported, or parked in `.env` | `loadGlobalEnv` + `os.Getenv`. Ranks **above** both database tiers, so an exported `MINI_MODEL_NAME` deliberately freezes out the remembered value — the same reason `applyConcurrency` already lets `-c` do it |
+| **per-session** | true of one conversation | new `session_settings` table (§8.2.2), plus what the session row already carries |
+| **global settings** | remembered preference for this install | the `settings` table |
+| **system defaults** | what a fresh install with an empty database does | embedded `mini.yaml` **and** the Go constants, which are the same thing wearing two outfits (`agent/agent.go:117-119` duplicating `mini.yaml:21-25`, `model/info.go:42` duplicating `:22`) and belong in one place |
+
+Two consequences worth stating plainly, because both reverse earlier text:
+
+- **The §1 corollary is lifted.** It existed only to stop a shipped YAML value from
+  outranking a stored preference. With the embedded file at the bottom of the chain, a
+  present key cannot freeze anything out, so migration no longer requires deleting keys
+  from `mini.yaml`. §7 step 6 and every "the YAML key goes absent (§1 corollary)" note in
+  §3 should be read with that obligation removed.
+- **`applyConcurrency` is the one place the new chain changes live behaviour.** It
+  currently resolves stored < config (`main.go:1237-1248`), and "config" there includes a
+  value that merely came from the shipped file. Under rule 1 that inverts: a flag or env
+  still beats the store, a shipped default does not. The precedence this document held up
+  as the model to copy has to become the model to correct, so its tests need to say which
+  of the two the value came from.
+
+### 10.3 Where the awkward values go, so the chain stays at five tiers
+
+Three things do not fit the ladder as written. The resolutions below keep it exact rather
+than adding a sixth tier each time.
+
+- **`agent.context_window` is discovered, not chosen.** Server reporting outranks every
+  tier including `-c` (§1, `model/info.go:212-216`), which would break the chain. Treat the
+  discovered number as **populating the per-session tier** — which is what already happens
+  in substance, since the session row stores the resolved window — and the chain needs no
+  exception: per-session beats global beats the shipped 262144. The corollary is that a
+  per-session override of a discovered value must be explicit, or the pane will show a
+  number nobody chose.
+- **A YAML file named by `MINI_CONFIG_PATH` is a declared choice, not a default.** The
+  *variable* is bootstrap (rule 2) and lives in the env tier; the *file it selects* is the
+  user's own text and must rank with the flags tier, or a hand-written config would be
+  silently outranked by settings the user made through a GUI months ago. Only the
+  **embedded** `mini.yaml` is a system default. This is the one point where the rule as
+  given needed an interpretation: if the intent was that any YAML ranks at the bottom,
+  user-selected config files become decorative, and nothing in §1–§9 suggests that.
+- **`environment.env` (PAGER, LESS, …) is a bundle, not a setting.** It belongs to the
+  command environment of a session, and rule 4 is a constraint on that channel too: a name
+  starting `MINI_` must not arrive there either, even though the bundle is YAML rather than
+  `.env`. Keep it in the file (§3).
+
+### 10.4 Deletions
+
+Rule 3 removes `MINI_GLOBAL_CALL_LIMIT` and `MINI_GLOBAL_COST_LIMIT` and, with them, the
+machinery that pretends to honour them: `Stats.costLimit`, `Stats.callLimit`, `limitsRead`,
+the `envFloat`/`envInt` helpers and the `error` return of `Stats.Add`
+(`model/stats.go:25-66`), the discarded call at `model/sushi.go:190`, and the test double
+in `model/testmodel.go:116` that was the only place the limits ever worked. This also disposes of §6.3 and its off-by-one by removal rather than by
+repair. Checked before writing this: `Stats.Add` has exactly **two** callers —
+`model/sushi.go:190`, which discards the error, and `model/testmodel.go:116`, which is the
+only thing in the tree that ever honoured a limit — and neither variable is named in
+README, in `mini.yaml`, or in any other doc. So the deletion is a **behavioural no-op**
+and warrants no deprecation cycle: there is no working knob to warn anybody about, and the
+only user-visible change is that a `.env` line which already did nothing stops being
+parsed. Claiming a documented feature was removed would have been the more interesting
+sentence and the false one.
+
+Per-session settings get their own table (rule 1 requires the tier, §8.2.2 requires that it
+not be a rebuild of `settings`), and `MINI_CONFIGURED` dies with the provider move (§9.1).
+
+### 10.5 The filter, and what it does not claim
+
+Rule 4 is enforced where a command environment is built, not where a setting is read,
+because the leak has three separate paths (§5, §9.5) and a fix at the reader would have to
+be repeated at every one of them. One function, called by all three, dropping any name with
+the `MINI_` prefix; a test per path; and a comment saying out loud that this is a prefix
+policy and not a general secret filter, so that nobody reads it as protection against the
+`AWS_ACCESS_KEY_ID` a user exported themselves. The migration will still remove the reason
+any of this is urgent — `.env` copied wholesale into the process environment — but the
+directive stands on its own and should land before that does.
+
+### 10.6 What the directives do to the order at the end of §7
+
+Rules 3 and 4 are both unblocked by every open decision in this document — they do not
+depend on the §8.2 fork, on the `session_settings` shape, or on the pane — and both are
+small, testable and worth shipping first. So they go **ahead of** the numbered steps in
+§7, and those steps keep their relative order:
+
+- **the `MINI_` filter at the command-environment boundary** (§10.5): three call sites,
+  one function, one test per path. This is the only change in the plan that reduces
+  exposure today, with no migration in place, and it does not care that the credential is
+  still in `.env`.
+- **the two limit deletions** (§10.4): a behavioural no-op with two call sites, and it
+  removes the off-by-one and the misleading `error` return without arguing about them.
+
+Step 2 of §7 — the credential off `os.Setenv` — keeps its place right after them, and
+rule 1 changes *how* it is done: env still outranks the store by design, so writing the
+key to the database while continuing to export it would leave the exported copy winning.
+The two directives pull in the same direction there, which is a good sign about the set.
