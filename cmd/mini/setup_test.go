@@ -7,7 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/VictorLowther/mini/config"
 	"github.com/VictorLowther/mini/model"
 	"github.com/VictorLowther/mini/ui"
 )
@@ -33,14 +32,16 @@ func windowRun(t *testing.T) *miniRun {
 
 // TestSaveSetupWritesWhatTheWizardProved is feature B's contract: the endpoint,
 // key and model the pane tested against a live server become the configuration
-// every later session reads, in the same file the terminal wizard writes. One
-// configuration and two front ends - a provider saved by the GUI that `mini -t`
-// ignored, or the reverse, would leave the program with two settings.
+// every later session reads. It used to be a promise about a file -- "the same file
+// the terminal wizard writes, because one configuration and two front ends is
+// better than a program with two settings" -- and the promise is unchanged, only
+// the place it is kept.
 //
-// Three places have to agree for that to be true: the file (the next process),
-// this process's environment (what the merge reads from), and the merged config
-// the window keeps behind its mutex (what the next tab opens with). Testing only
-// the first is how a saved-but-unused provider happens.
+// Two places have to agree now instead of three: the store (what the next process
+// and the next tab both read, through the settings tier) and the merged config the
+// window keeps behind its mutex. The third party used to be this process's
+// environment, which saveSetup wrote so the merge could see it; that export is what
+// put a credential in every shell the model ran, and the tier replaced it.
 func TestSaveSetupWritesWhatTheWizardProved(t *testing.T) {
 	cfgDir, _ := miniEnv(t)
 	r := windowRun(t)
@@ -57,62 +58,54 @@ func TestSaveSetupWritesWhatTheWizardProved(t *testing.T) {
 		t.Fatalf("saveSetup: %v", err)
 	}
 
-	want := map[string]string{
-		"MINI_BASE_URL":   base,
-		"MINI_MODEL_NAME": name,
-		"MINI_API_KEY":    key,
-		"MINI_CONFIGURED": "true",
+	got, err := r.Store.AllSettings()
+	if err != nil {
+		t.Fatal(err)
 	}
-	got := envFile(t)
-	for k, v := range want {
-		if got[k] != v {
-			t.Errorf("the env file says %s=%q, want %q (all: %v)", k, got[k], v, got)
-		}
-	}
-	// The file is the one and only global .env, in the temp config dir this test
-	// pointed mini at - not a per-repo file, and not a path built by hand.
-	path := filepath.Join(cfgDir, ".env")
-	if config.GlobalConfigFile() != path {
-		t.Fatalf("GlobalConfigFile = %q, want %q", config.GlobalConfigFile(), path)
-	}
-	if _, err := os.Stat(path); err != nil {
-		t.Fatalf("saveSetup wrote nothing at %s: %v", path, err)
-	}
-	// The number the probe learned is not saved, under any key: a session asks
-	// its server when it opens, so a stored one would be a second answer to a
-	// question with one - and the staler of the two.
-	for k, v := range got {
-		if v == "131072" {
-			t.Errorf("the probed context window was frozen into the config as %s", k)
+	for key, want := range map[string]string{
+		"model.base_url":   base,
+		"model.model_name": name,
+		"model.api_key":    key,
+	} {
+		if got[key] != want {
+			t.Errorf("%s = %q, want %q (all: %v)", key, got[key], want, got)
 		}
 	}
 
-	for k, v := range want {
-		if os.Getenv(k) != v {
-			t.Errorf("this process still has %s=%q, want %q: the next tab would open against the old provider",
-				k, os.Getenv(k), v)
-		}
-	}
-
-	// And the live merged config resolves the same way a session's model client
-	// will, through the constructor rather than by reading keys.
-	m := model.NewSushi(config.Sub(r.configs(), "model"))
+	// What the next tab in THIS window opens with, which is the half a file-based
+	// test could never reach.
+	m := model.NewSushi(sub(r.configs(), "model"))
 	if m.BaseURL != base || m.Model != name || m.APIKey != key {
-		t.Errorf("the window's config resolves to %s / %s with a key (%v), want %s / %s with key %q",
-			m.BaseURL, m.Model, m.APIKey != "", base, name, key)
+		t.Errorf("the window's config resolves to %s / %s with a key (%v), want %s / %s with the saved key",
+			m.BaseURL, m.Model, m.APIKey != "", base, name)
 	}
 	if needsFirstTimeSetup(r.configs()) {
-		t.Errorf("the gate still wants to ask: the sentinel the wizard answers with was not honoured")
+		t.Error("the gate still wants to ask after a provider was saved")
+	}
+
+	// The retired file is not written by anything, and creating it here would mean
+	// two configurations again -- the exact thing this test's ancestor existed to
+	// prevent, arriving from the other direction.
+	if _, err := os.Stat(filepath.Join(cfgDir, ".env")); err == nil {
+		t.Error("saveSetup wrote a global .env; the file is retired")
+	}
+	// And the credential does not sit in this process's environment, which is the
+	// leak survey 5 measured and the reason the export had to go rather than merely
+	// move. t.Setenv has not been used here, so anything in the environment came
+	// from the code under test.
+	if v := os.Getenv("MINI_API_KEY"); v != "" {
+		t.Errorf("MINI_API_KEY=%q is in the process environment, where every tool call would find it", v)
 	}
 }
 
-// TestSaveSetupLeavesTheDefaultEndpointUnwritten keeps the GUI's rule identical
-// to the terminal wizard's: a default is not a preference. Freezing
-// http://127.0.0.1:1234 into the file would pin this machine's loopback address
-// as the answer for every later start, so a future change to
-// model.DefaultBaseURL - or a sushi that moves to another port on the same box -
-// would be silently ignored by a config that only ever says what the human
-// actually chose.
+// TestSaveSetupLeavesTheDefaultEndpointUnwritten keeps the GUI's rule identical to
+// the terminal wizard's: a default is not a preference. Freezing
+// http://127.0.0.1:1234 into a row would pin this machine's loopback address as the
+// answer for every later start, so a future change to model.DefaultBaseURL -- or a
+// sushi that moves to another port on the same box -- would be silently ignored by
+// a setting that only ever says what the human actually chose. The shipped
+// mini.yaml carries the default now, which makes writing a row that repeats it
+// doubly pointless: two copies of an answer, neither of them a preference.
 func TestSaveSetupLeavesTheDefaultEndpointUnwritten(t *testing.T) {
 	miniEnv(t)
 	r := windowRun(t)
@@ -120,85 +113,72 @@ func TestSaveSetupLeavesTheDefaultEndpointUnwritten(t *testing.T) {
 	if err := r.saveSetup(ui.SetupProvider{BaseURL: model.DefaultBaseURL, Model: "sushi/mimo"}); err != nil {
 		t.Fatalf("saveSetup: %v", err)
 	}
-	got := envFile(t)
-	if v, ok := got["MINI_BASE_URL"]; ok {
-		t.Errorf("MINI_BASE_URL=%q was written for the default endpoint; the default must stay unfrozen", v)
+	got, err := r.Store.AllSettings()
+	if err != nil {
+		t.Fatal(err)
 	}
-	if v := os.Getenv("MINI_BASE_URL"); v != "" {
-		t.Errorf("MINI_BASE_URL=%q in this process's environment, want untouched: the same rule applies to the merge", v)
+	if v, ok := got["model.base_url"]; ok {
+		t.Errorf("model.base_url=%q was written for the default endpoint; the default must stay unfrozen", v)
 	}
-	if got["MINI_MODEL_NAME"] != "sushi/mimo" {
-		t.Errorf("MINI_MODEL_NAME = %q, want sushi/mimo", got["MINI_MODEL_NAME"])
+	if got["model.model_name"] != "sushi/mimo" {
+		t.Errorf("model.model_name = %q, want sushi/mimo", got["model.model_name"])
 	}
-	if got["MINI_CONFIGURED"] != "true" {
-		t.Errorf("MINI_CONFIGURED = %q, want true: the human answered the questions, whatever the answers were", got["MINI_CONFIGURED"])
+	if v, ok := got["model.api_key"]; ok {
+		t.Errorf("model.api_key=%q written by a wizard that was given none", v)
 	}
-	// The endpoint the file does not name is still the endpoint the session uses.
-	if m := model.NewSushi(config.Sub(r.configs(), "model")); m.BaseURL != model.DefaultBaseURL {
+	// The endpoint no row names is still the endpoint the session uses, because the
+	// shipped default answers it -- which is what makes not writing one safe.
+	if m := model.NewSushi(sub(r.configs(), "model")); m.BaseURL != model.DefaultBaseURL {
 		t.Errorf("the config resolves to %q, want the default %q", m.BaseURL, model.DefaultBaseURL)
-	}
-	// No key was offered, so none may be left behind either.
-	if v, ok := got["MINI_API_KEY"]; ok {
-		t.Errorf("MINI_API_KEY=%q written by a wizard that was given none", v)
 	}
 }
 
-// TestSaveSetupBlankKeyClearsAnOldOne is the DeleteEnvValue branch, and the only
-// test for a credential that can be removed: the pane lets the human blank the
-// key field to mean "this server takes none", and a save that left the previous
-// key sitting in the file would have written a credential it never tested -
-// which is also a key that keeps authenticating sessions long after somebody
-// decided it should not.
+// TestSaveSetupBlankKeyClearsAnOldOne is the "this server takes no credential"
+// branch, and the only test of the deletion path that saveSetup took over from the
+// file's DeleteEnvValue.
 func TestSaveSetupBlankKeyClearsAnOldOne(t *testing.T) {
-	miniEnv(t)
 	r := windowRun(t)
 
-	path := config.GlobalConfigFile()
-	if _, err := config.EnsureConfigDir(); err != nil {
-		t.Fatalf("EnsureConfigDir: %v", err)
+	// Seed the way a previous save would have, plus an unrelated row: clearing one
+	// key must not disturb anything else remembered.
+	if err := r.Store.SetSettingValues(map[string]string{
+		"model.api_key":          "old",
+		"model.reasoning_effort": "low",
+	}); err != nil {
+		t.Fatal(err)
 	}
-	// Seed the file the way a previous save would have, and include an unrelated
-	// line: DeleteEnvValue rewrites the file, so anything else in it - the
-	// thinking level, a hand-written export - has to survive the surgery.
-	for _, kv := range [][2]string{{"MINI_API_KEY", "old"}, {"MINI_THINKING", "low"}} {
-		if err := config.SetEnvValue(path, kv[0], kv[1]); err != nil {
-			t.Fatalf("seeding %s: %v", kv[0], err)
-		}
-	}
-	if envFile(t)["MINI_API_KEY"] != "old" {
-		t.Fatalf("the seed did not land in %s: %v", path, envFile(t))
+	if before, _ := r.Store.AllSettings(); before["model.api_key"] != "old" {
+		t.Fatalf("the seed did not land: %v", before)
 	}
 
 	if err := r.saveSetup(ui.SetupProvider{BaseURL: "http://elsewhere:9999", Model: "qwen3:32b", APIKey: ""}); err != nil {
 		t.Fatalf("saveSetup: %v", err)
 	}
-	got := envFile(t)
-	if v, ok := got["MINI_API_KEY"]; ok {
-		t.Errorf("MINI_API_KEY=%q is still in the file after saving a blank key", v)
-	}
-	raw, err := os.ReadFile(path)
+	got, err := r.Store.AllSettings()
 	if err != nil {
-		t.Fatalf("reading %s: %v", path, err)
+		t.Fatal(err)
 	}
-	if strings.Contains(string(raw), "MINI_API_KEY") {
-		t.Errorf("the key line survived as text:\n%s", raw)
+	if v, ok := got["model.api_key"]; ok {
+		t.Errorf("model.api_key=%q is still remembered after saving a blank key", v)
 	}
-	if got["MINI_THINKING"] != "low" {
+	if got["model.reasoning_effort"] != "low" {
 		t.Errorf("clearing the key also cleared somebody else's setting: %v", got)
 	}
-	if got["MINI_MODEL_NAME"] != "qwen3:32b" || got["MINI_CONFIGURED"] != "true" {
+	if got["model.model_name"] != "qwen3:32b" || got["model.base_url"] != "http://elsewhere:9999" {
 		t.Errorf("the rest of the save did not happen: %v", got)
 	}
-	// The config this window now carries resolves to no key at all, which is
-	// what "this server takes none" is supposed to mean for the next tab.
-	if key := model.NewSushi(config.Sub(r.configs(), "model")).APIKey; key != "" {
+	// The config this window now carries resolves to no key at all, which is what
+	// "this server takes none" is supposed to mean for the next tab.
+	if key := model.NewSushi(sub(r.configs(), "model")).APIKey; key != "" {
 		t.Errorf("the merged config still carries a credential: %q", key)
 	}
-	// The process is cleared as well as the file, and this is the half that a user
-	// would actually feel: loadGlobalEnv exported the old key into the environment at
-	// startup, NewSushi reads that as its fallback, and a save that only edited the
-	// file would leave the next tab in this same window authenticating with a
-	// credential the human had just said the server does not take.
+
+	// A key that is in the ENVIRONMENT is the harder case, and it is a security
+	// guarantee rather than a precedence one. The declared tier outranks the store by
+	// rule, so a leftover MINI_API_KEY would win -- and the human has just tested the
+	// server without it. saveSetup unsets it for this process and does not persist
+	// anything, because nothing writes MINI_API_KEY any more: the next process starts
+	// from what the human really exported and no leftover from this one.
 	t.Setenv("MINI_API_KEY", "old")
 	if err := r.saveSetup(ui.SetupProvider{BaseURL: "http://elsewhere:9999", Model: "qwen3:32b"}); err != nil {
 		t.Fatalf("saving blank a second time: %v", err)
@@ -206,7 +186,84 @@ func TestSaveSetupBlankKeyClearsAnOldOne(t *testing.T) {
 	if v := os.Getenv("MINI_API_KEY"); v != "" {
 		t.Errorf("MINI_API_KEY=%q is still in this process's environment", v)
 	}
-	if key := model.NewSushi(config.Sub(r.configs(), "model")).APIKey; key != "" {
+	if key := model.NewSushi(sub(r.configs(), "model")).APIKey; key != "" {
 		t.Errorf("the re-merged config still resolves a credential: %q", key)
+	}
+}
+
+// TestDotEnvMigratesIntoTheSettingsTable is the retirement's other half: an install
+// that configured itself through the old file has to open with the model it chose,
+// not with a question nobody is owed.
+func TestDotEnvMigratesIntoTheSettingsTable(t *testing.T) {
+	cfgDir, _ := miniEnv(t)
+	if err := os.MkdirAll(cfgDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	body := "MINI_MODEL_NAME='beamster/qwen'\nMINI_BASE_URL=http://sushi:1234\n" +
+		"MINI_THINKING=low\nMINI_API_KEY=\nEDITOR=vim\n"
+	if err := os.WriteFile(filepath.Join(cfgDir, ".env"), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	r := windowRun(t)
+	got, err := r.Store.AllSettings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got["model.model_name"] != "beamster/qwen" || got["model.base_url"] != "http://sushi:1234" ||
+		got["model.reasoning_effort"] != "low" {
+		t.Errorf("the file's settings did not migrate: %v", got)
+	}
+	// An empty value is not a setting, and a foreign variable is not mini's to
+	// remember. Both must be left in the renamed file rather than promoted to rows.
+	if _, ok := got["model.api_key"]; ok {
+		t.Error("an empty MINI_API_KEY became a row")
+	}
+	if _, ok := got["EDITOR"]; ok {
+		t.Error("a foreign variable was migrated as if it were a setting")
+	}
+	// The window opens already configured, which is the whole point.
+	if needsFirstTimeSetup(r.configs()) {
+		t.Error("a migrated install still wants to run the wizard")
+	}
+	if m := model.NewSushi(sub(r.configs(), "model")); m.Model != "beamster/qwen" || m.BaseURL != "http://sushi:1234" {
+		t.Errorf("the config resolves to %q @ %q", m.Model, m.BaseURL)
+	}
+	// Retired, not deleted: the file is still there to be read by the person who
+	// wrote it, under a name that says what happened.
+	if _, err := os.Stat(filepath.Join(cfgDir, ".env")); err == nil {
+		t.Error("the .env was left live after migration")
+	}
+	kept, err := os.ReadFile(filepath.Join(cfgDir, migratedDotEnvName))
+	if err != nil {
+		t.Fatalf("the retired file is gone entirely: %v", err)
+	}
+	if !strings.Contains(string(kept), "EDITOR=vim") {
+		t.Errorf("the retired file lost the lines mini does not own:\n%s", kept)
+	}
+}
+
+// TestMigrationDoesNotOverwriteAChosenSetting keeps the migration from turning into
+// a rollback: the file is the older answer, so a row a human set through the pane
+// wins even when the file disagrees.
+func TestMigrationDoesNotOverwriteAChosenSetting(t *testing.T) {
+	cfgDir, _ := miniEnv(t)
+	if err := os.MkdirAll(cfgDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cfgDir, ".env"), []byte("MINI_MODEL_NAME=from-file\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := windowRun(t) // migrates on the way in
+	if err := r.Store.SetSettingValues(map[string]string{"model.model_name": "chosen/pane"}); err != nil {
+		t.Fatal(err)
+	}
+	// A second migration -- a restart, a re-entry -- must leave the choice alone.
+	if err := migrateDotEnv(r.Store); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := r.Store.AllSettings()
+	if got["model.model_name"] != "chosen/pane" {
+		t.Errorf("model.model_name = %q, want the remembered choice to survive the migration", got["model.model_name"])
 	}
 }

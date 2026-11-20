@@ -14,6 +14,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -30,6 +31,8 @@ type Store struct {
 	tcrBase string
 	// pid is this process, stamped into sessions.opened_by on claim.
 	pid int
+	// path is the database file, kept so the mode can be restated on close.
+	path string
 }
 
 // schema has no version tracking: mini is 0.1.0 and no legacy databases
@@ -206,6 +209,14 @@ CREATE INDEX IF NOT EXISTS idx_job_events_pending ON job_events (session_id, del
 // Open prepares the database at path. Result files live under
 // <tcrBase>/<session uuid>/<tcno>.log; tcrBase is never stored in a row.
 func Open(path, tcrBase string) (*Store, error) {
+	// The store is about to hold credentials, so it is made private before the
+	// first byte of anything is written to it. Creating the file with the mode we
+	// want is the only ordering that works: sqlite creates it on first write, and a
+	// chmod after that write leaves a window in which a secret sat world-readable
+	// for exactly as long as it took to notice.
+	if err := createPrivate(path); err != nil {
+		return nil, err
+	}
 	// The `file:` prefix is load-bearing: the driver parses _pragma/_txlock
 	// only for URL-form DSNs (driver/driver.go:176-195). Setting _pragma also
 	// suppresses the driver's own one-minute busy timeout, so busy_timeout is
@@ -225,6 +236,15 @@ func Open(path, tcrBase string) (*Store, error) {
 	// *same session* at once is unsupported and only produces interleaved
 	// turns. No flock/lease machinery.
 	db.SetMaxOpenConns(1)
+	// WAL siblings are created by the driver on the first write, so they cannot be
+	// mode-controlled at creation; and an existing store from before this change is
+	// 0644 on disk no matter what we do about new ones. Both get corrected here,
+	// every open, which also means the fix reaches a database that has already been
+	// world-readable rather than only the ones made from now on. Survey 5 measured
+	// sessions.db, -wal and -shm all -rw-r--r-- inside a drwx------ home: the
+	// directory was the only guard, and a directory mode protects nothing in a
+	// backup, a support bundle, or a sync client.
+	privateSiblings(path)
 	if err := migrateSessionOwner(db); err != nil {
 		db.Close()
 		return nil, err
@@ -249,7 +269,18 @@ func Open(path, tcrBase string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
-	return &Store{db: db, tcrBase: tcrBase, pid: os.Getpid()}, nil
+	// A reader is what makes SQLite map the -shm sidecar, so the mode sweep is not
+	// complete until one has run; counting the settings table is the cheapest read
+	// that touches what every start needs anyway. Without this the database is 0600
+	// and its two shadows are 0644, which is the same leak wearing a different
+	// filename -- survey 5 measured all three.
+	var ignored int
+	if err := db.QueryRow(`SELECT count(*) FROM settings`).Scan(&ignored); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("session store: settings read: %w", err)
+	}
+	privateSiblings(path)
+	return &Store{db: db, tcrBase: tcrBase, pid: os.Getpid(), path: path}, nil
 }
 
 // migrateJobKeys rebuilds the job tables when they were created with an
@@ -485,7 +516,15 @@ func (s *Store) SweepStrayResults() (int, error) {
 }
 
 // Close closes the underlying database.
-func (s *Store) Close() error { return s.db.Close() }
+func (s *Store) Close() error {
+	err := s.db.Close()
+	// Restated on the way out as well as on the way in. A checkpoint can truncate
+	// and rebuild the -wal, and a store that sits on disk between runs is the thing
+	// a backup or a sync client will copy, which is exactly the case survey 5 says
+	// the directory mode does not protect.
+	privateSiblings(s.path)
+	return err
+}
 
 // KindTop names a session a human started. Its counterpart, KindSubagent, is
 // declared with the job kinds in jobs.go:16-19, and the two tables share the
@@ -1022,4 +1061,39 @@ func (s *Session) Release() error {
 		return fmt.Errorf("session store: release session: %w", err)
 	}
 	return nil
+}
+
+// createPrivate opens (or creates) a file with 0600 and closes it. An existing file
+// is left alone here -- privateSiblings restates the mode on every open, so a store
+// created before this change is not skipped because it already exists.
+func createPrivate(path string) error {
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		return fmt.Errorf("session store: create %s: %w", path, err)
+	}
+	return f.Close()
+}
+
+// privateSiblings forces 0600 on the database and its WAL sidecars. Failures are
+// logged rather than returned: a filesystem that will not grant the mode (a volume
+// mounted with a fixed mode, an ACL the owner cannot change) should not stop mini
+// from running -- but it must say so, because a store that silently stayed readable
+// is the exact condition this exists to prevent, and the operator is the only party
+// who can do anything about it.
+func privateSiblings(path string) {
+	for _, sibling := range []string{"", "-wal", "-shm"} {
+		p := path + sibling
+		fi, err := os.Stat(p)
+		if err != nil {
+			continue // not created yet, which is normal for -shm until a reader arrives
+		}
+		if fi.Mode().Perm() == 0o600 {
+			continue
+		}
+		if err := os.Chmod(p, 0o600); err != nil {
+			slog.Warn("could not make the session store private", "path", p, "mode", fi.Mode().Perm(), "err", err)
+			continue
+		}
+		slog.Info("session store mode corrected", "path", p)
+	}
 }

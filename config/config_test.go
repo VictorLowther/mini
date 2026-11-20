@@ -243,41 +243,39 @@ func TestMiniYAMLLoadsAsAgentModelEnvConfigs(t *testing.T) {
 	}
 }
 
-func TestDotenvRoundTrip(t *testing.T) {
+func TestLoadEnvParsesAHandWrittenFile(t *testing.T) {
+	// Read-only now that nothing writes the file, so the fixture is written by the
+	// test rather than by the code under test -- which is the better shape anyway:
+	// it is whatever a person left behind in $XDG or Application Support that this
+	// parser has to survive, including the quoting a shell profile would produce.
 	path := filepath.Join(t.TempDir(), ".env")
-	if err := SetEnvValue(path, "MINI_MODEL_NAME", "sushi/qwen"); err != nil {
-		t.Fatal(err)
-	}
-	if err := SetEnvValue(path, "API_KEY", "sk-1'2\"3"); err != nil {
-		t.Fatal(err)
-	}
-	if err := SetEnvValue(path, "OTHER", "keep"); err != nil {
-		t.Fatal(err)
-	}
-	if err := SetEnvValue(path, "MINI_MODEL_NAME", "sushi/mimo"); err != nil {
+	body := "# a comment\nMINI_MODEL_NAME='sushi/qwen'\n\nAPI_KEY=\"sk-1'2\"\n" +
+		"MINI_THINKING=low\nDUPLICATED=first\nDUPLICATED=last\nNOEQUALS\n"
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	got, err := LoadEnv(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]string{"MINI_MODEL_NAME": "sushi/mimo", "API_KEY": `sk-1'2"3`, "OTHER": "keep"}
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("LoadEnv = %#v, want %#v", got, want)
+	if got["MINI_MODEL_NAME"] != "sushi/qwen" {
+		t.Errorf("single quotes: %q", got["MINI_MODEL_NAME"])
 	}
-
-	data, _ := os.ReadFile(path)
-	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
-	if len(lines) != 3 || lines[0] != "MINI_MODEL_NAME='sushi/mimo'" {
-		t.Errorf("unexpected file layout: %q", string(data))
+	if got["API_KEY"] != `sk-1'2` {
+		t.Errorf("double quotes: %q", got["API_KEY"])
 	}
-
-	if err := DeleteEnvValue(path, "OTHER"); err != nil {
-		t.Fatal(err)
+	if got["MINI_THINKING"] != "low" {
+		t.Errorf("bare value: %q", got["MINI_THINKING"])
 	}
-	got, _ = LoadEnv(path)
-	if _, ok := got["OTHER"]; ok {
-		t.Errorf("unset did not remove key: %#v", got)
+	// Last one wins, which is the rule the removed writer used to contradict.
+	if got["DUPLICATED"] != "last" {
+		t.Errorf("duplicate key: %q, want the last line to win", got["DUPLICATED"])
+	}
+	if _, ok := got["NOEQUALS"]; ok {
+		t.Error("a line with no = is not a setting")
+	}
+	if _, ok := got["# a comment"]; ok {
+		t.Error("a comment was parsed as a key")
 	}
 }
 

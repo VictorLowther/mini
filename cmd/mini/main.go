@@ -503,45 +503,47 @@ func (r *miniRun) currentProvider() ui.SetupProvider {
 // nothing, so a number written here would be a second answer to a question that has
 // one - and the staler of the two.
 func (r *miniRun) saveSetup(p ui.SetupProvider) error {
-	path := config.GlobalConfigFile()
-	if _, err := config.EnsureConfigDir(); err != nil {
-		return err
-	}
-	put := func(key, value string) error {
-		if err := config.SetEnvValue(path, key, value); err != nil {
-			return err
-		}
-		return os.Setenv(key, value)
-	}
+	// One batch write to the settings table, and no export into the process
+	// environment. The os.Setenv this used to do was loadGlobalEnv's mirror -- the
+	// file and the process had to be told the same thing -- and with the loader gone
+	// the re-merge below reads what the write above wrote, which is the whole
+	// mechanism in one direction instead of two. It also closes the leak that made
+	// this the urgent file in survey 5: a credential saved from the window used to
+	// arrive in every shell the same process then ran, immediately.
+	write := map[string]string{}
 	if p.BaseURL != "" && p.BaseURL != model.DefaultBaseURL {
-		if err := put("MINI_BASE_URL", p.BaseURL); err != nil {
-			return err
-		}
+		write["model.base_url"] = p.BaseURL
 	}
 	if p.Model != "" {
-		if err := put("MINI_MODEL_NAME", p.Model); err != nil {
-			return err
-		}
+		write["model.model_name"] = p.Model
 	}
 	if p.APIKey != "" {
-		if err := put("MINI_API_KEY", p.APIKey); err != nil {
+		write["model.api_key"] = p.APIKey
+	}
+	if len(write) > 0 {
+		if err := r.Store.SetSettingValues(write); err != nil {
 			return err
 		}
-	} else if err := config.DeleteEnvValue(path, "MINI_API_KEY"); err != nil {
-		// Blank means "no key", and leaving an earlier one in the file would mean
-		// the wizard had saved something it never tested.
-		return err
-	} else if err := os.Unsetenv("MINI_API_KEY"); err != nil {
-		// And the same answer out of this process. Deleting only the line would
-		// leave the credential `loadGlobalEnv` exported at startup sitting in the
-		// environment, where NewSushi reads it as the fallback - so the very next
-		// tab would send the key the human just cleared, to a server the wizard had
-		// tested without it. The file and the process have to be told the same
-		// thing, which is the rule the rest of this function already follows.
-		return err
 	}
-	if err := put("MINI_CONFIGURED", "true"); err != nil {
-		return err
+	if p.APIKey == "" {
+		// Blank means "no key", and it has to be forgotten rather than left alone:
+		// the pane tested this endpoint without a credential, so remembering the old
+		// one would send the next tab a key the human just cleared.
+		if err := r.Store.DeleteSetting("model.api_key"); err != nil {
+			return err
+		}
+		// And the same answer out of this process. The declared tier outranks the
+		// store by rule, so a key the human exported before starting mini is theirs
+		// to keep -- but not after they have just looked at a server, been asked for a
+		// credential, and answered "this one takes none". That answer is the most
+		// recent and most specific statement in the room, and shipping the old key to
+		// a server that was tested without it is a credential leaving the building,
+		// not a precedence question. So this unset is deliberate and it does not
+		// persist: nothing writes MINI_API_KEY any more, so the next process starts
+		// from whatever the human really exported and no leftover from this one.
+		if err := os.Unsetenv("MINI_API_KEY"); err != nil {
+			return err
+		}
 	}
 
 	// Re-merge exactly as buildRun does after the terminal wizard returns: the
@@ -974,7 +976,11 @@ type miniRun struct {
 // written, no claim taken, no context window fetched, because none of that is what
 // "I typed mini" asked for (ui.NewWindow).
 func buildRun(o *options, stdin *os.File, stdout io.Writer, logTarget *ui.LogTarget, openPrimary bool) (r *miniRun, err error) {
-	loadGlobalEnv()
+	// The loader is gone, and this is all of what it used to do that still has to
+	// happen before a database exists: find the state directory if the retired
+	// global file named one. Everything else the file held is a setting now, and
+	// settings arrive through the tier below.
+	bootstrapFromDotEnv()
 
 	// The store opens BEFORE the configuration is assembled, because remembered
 	// settings are one of the tiers that assembles it (cmd/mini/layers.go). It used
@@ -995,6 +1001,14 @@ func buildRun(o *options, stdin *os.File, stdout io.Writer, logTarget *ui.LogTar
 		return nil, fmt.Errorf("session store: %w", err)
 	}
 
+	// Then the move, before anything reads configuration: a first GUI start after
+	// this change has to open with the model the last terminal run saved, not with a
+	// setup question that implies nobody ever answered one.
+	if err := migrateDotEnv(store); err != nil {
+		_ = store.Close()
+		return nil, err
+	}
+
 	merged, configName, err := buildConfig(o, store)
 	if err != nil {
 		_ = store.Close()
@@ -1012,7 +1026,7 @@ func buildRun(o *options, stdin *os.File, stdout io.Writer, logTarget *ui.LogTar
 	// the merge before the next line. A window that starts empty asks the same
 	// question in its own pane, where the human can see it.
 	if openPrimary && needsFirstTimeSetup(merged) {
-		if err := runFirstTimeSetup(stdin, stdout); err != nil {
+		if err := runFirstTimeSetup(stdin, stdout, store); err != nil {
 			_ = store.Close()
 			return nil, err
 		}
@@ -1319,34 +1333,6 @@ func findResumable(store *session.Store, project, prefix string) (*session.Sessi
 	return store.Get(rows[0].ID)
 }
 
-// globalEnvOnce guards loadGlobalEnv because writing the process environment is
-// a thing that happens once per process, not once per session. It used to be
-// called from buildRun, which is only ever run once, so the distinction was
-// academic; with assembly callable N times it becomes a race between one
-// session's startup and another session's shells snapshotting os.Environ()
-// (env/local.go:119), which is exactly the kind of cross-talk a parallel session
-// must not have.
-var globalEnvOnce sync.Once
-
-// loadGlobalEnv applies the global .env without overriding real environment
-// variables, matching dotenv's default (override=False).
-func loadGlobalEnv() {
-	globalEnvOnce.Do(func() { loadGlobalEnvNow() })
-}
-
-func loadGlobalEnvNow() {
-	values, err := config.LoadEnv(config.GlobalConfigFile())
-	if err != nil {
-		slog.Warn("could not read the global config", "path", config.GlobalConfigFile(), "err", err)
-		return
-	}
-	for k, v := range values {
-		if _, ok := os.LookupEnv(k); !ok {
-			_ = os.Setenv(k, v)
-		}
-	}
-}
-
 func isTerminal(w io.Writer) bool {
 	f, ok := w.(*os.File)
 	if !ok {
@@ -1446,12 +1432,12 @@ func needsFirstTimeSetup(merged map[string]any) bool {
 // blocking on a prompt nobody will ever see. Whether anything needs asking is
 // needsFirstTimeSetup's question - and that one can only be asked once the config
 // has been merged.
-func runFirstTimeSetup(stdin *os.File, stdout io.Writer) error {
+func runFirstTimeSetup(stdin *os.File, stdout io.Writer, store *session.Store) error {
 	if !canPrompt(stdin) {
 		fmt.Fprintln(os.Stderr, "mini: no model configured. Run `mini config setup`, or pass -m/--model.")
 		return nil
 	}
-	return setupWizard(stdin, stdout, false)
+	return setupWizard(stdin, stdout, false, store)
 }
 
 // canPrompt is the whole question - is there a person on this file who could answer
@@ -1481,18 +1467,24 @@ func canPrompt(f *os.File) bool {
 	return !os.SameFile(fi, nfi)
 }
 
-func setupWizard(stdin *os.File, stdout io.Writer, force bool) error {
-	path := config.GlobalConfigFile()
-	if _, err := config.EnsureConfigDir(); err != nil {
-		return err
-	}
+func setupWizard(stdin *os.File, stdout io.Writer, force bool, store *session.Store) error {
+	path := config.SessionDB()
 	in := bufio.NewReader(stdin)
+	// remembered answers come from the store now, and a failed read is simply "no
+	// answer yet": the wizard is the one place a missing preference is expected.
+	remembered := func(key string) string {
+		if store == nil {
+			return ""
+		}
+		v, _, _ := store.Setting(key)
+		return v
+	}
 	fmt.Fprintf(stdout, `To get started, mini needs a default model and the URL of your sushi server.
 
 mini talks to an OpenAI-compatible /v1/chat/completions endpoint with native
 bash tool calls. Start one with:  sushi serve --port 1234 --model <pack>
 
-The config is written to %s
+Settings are saved to %s
 (You can leave any setting blank to skip it.)
 
 `, path)
@@ -1501,32 +1493,41 @@ The config is written to %s
 	// path too, so a wizard that was cut off before its first question left this
 	// process - and anything later in it - looking configured when nobody had
 	// configured a thing. `needsFirstTimeSetup` reads that env value as an answer.
-	modelName, err := prompt(in, stdout, "Enter your default model", os.Getenv("MINI_MODEL_NAME"))
+	modelName, err := prompt(in, stdout, "Enter your default model", remembered("model.model_name"))
 	if err != nil {
 		return err
 	}
+	saved := map[string]string{}
 	if modelName != "" {
-		if err := config.SetEnvValue(path, "MINI_MODEL_NAME", modelName); err != nil {
-			return err
-		}
-		_ = os.Setenv("MINI_MODEL_NAME", modelName)
+		saved["model.model_name"] = modelName
 	}
-	url, err := prompt(in, stdout, "Enter the sushi base URL", model.DefaultBaseURL)
+	url, err := prompt(in, stdout, "Enter the sushi base URL", firstNonEmpty(remembered("model.base_url"), model.DefaultBaseURL))
 	if err != nil {
 		return err
 	}
 	if url != "" && url != model.DefaultBaseURL {
-		if err := config.SetEnvValue(path, "MINI_BASE_URL", url); err != nil {
+		saved["model.base_url"] = url
+	}
+	// No MINI_CONFIGURED, and nothing to replace it with. Whether to ask again is
+	// answered by whether a model resolves -- which is the question the sentinel was
+	// a stand-in for, and a stand-in that could be true while nothing was configured
+	// (survey 6.12) is the thing being retired here, not being ported.
+	if len(saved) > 0 {
+		if err := store.SetSettingValues(saved); err != nil {
 			return err
 		}
-		_ = os.Setenv("MINI_BASE_URL", url)
 	}
-	if err := config.SetEnvValue(path, "MINI_CONFIGURED", "true"); err != nil {
-		return err
-	}
-	_ = os.Setenv("MINI_CONFIGURED", "true")
-	fmt.Fprintf(stdout, "\nConfig saved. Revisit it any time with `mini config setup`, or edit %s\n", path)
+	fmt.Fprintf(stdout, "\nSaved. Revisit it any time with `mini config setup`, or `mini config list` to see what is stored.\n")
 	return nil
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
 }
 
 func prompt(in *bufio.Reader, out io.Writer, label, def string) (string, error) {

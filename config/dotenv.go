@@ -2,14 +2,20 @@ package config
 
 import (
 	"bufio"
-	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 )
 
 // LoadEnv parses a dotenv file of `KEY='value'` lines (the format python-dotenv's
 // set_key writes) and returns it in file order. Missing files yield an empty map.
+// LoadEnv parses a KEY=VALUE file. It is the last survivor of mini's global .env:
+// the file is retired (cmd/mini/dotenv.go migrates its settings into the session
+// database and renames it), and this reader stays for exactly as long as that move
+// has to work on somebody's existing install. Its writers are gone with the file's
+// purpose -- SetEnvValue, DeleteEnvValue and writeLines went together, which also
+// closes survey 6.10's duplicate-key asymmetry by making the question unaskable:
+// there is no longer a code path that sets a line, replaces the first match, breaks,
+// and leaves LoadEnv to honour the last.
 func LoadEnv(path string) (map[string]string, error) {
 	values := map[string]string{}
 	f, err := os.Open(path)
@@ -47,73 +53,4 @@ func unquote(v string) string {
 		}
 	}
 	return v
-}
-
-// SetEnvValue writes KEY='value' to the dotenv file at path, replacing an
-// existing entry in place and keeping all other lines, like dotenv.set_key.
-func SetEnvValue(path, key, value string) error {
-	lines, err := readLines(path)
-	if err != nil {
-		return err
-	}
-	// python-dotenv writes KEY='value'; a value containing a quote is written
-	// double-quoted instead so the file stays parseable.
-	entry := fmt.Sprintf("%s='%s'", key, value)
-	if strings.Contains(value, "'") {
-		entry = fmt.Sprintf("%s=\"%s\"", key, strings.ReplaceAll(strings.ReplaceAll(value, `\`, `\\`), `"`, `\"`))
-	}
-	replaced := false
-	for i, l := range lines {
-		if k, _, ok := strings.Cut(strings.TrimSpace(l), "="); ok && strings.TrimSpace(k) == key {
-			lines[i] = entry
-			replaced = true
-			break
-		}
-	}
-	if !replaced {
-		lines = append(lines, entry)
-	}
-	return writeLines(path, lines)
-}
-
-// DeleteEnvValue removes a key from the dotenv file at path.
-func DeleteEnvValue(path, key string) error {
-	lines, err := readLines(path)
-	if err != nil {
-		return err
-	}
-	kept := lines[:0]
-	for _, l := range lines {
-		if k, _, ok := strings.Cut(strings.TrimSpace(l), "="); ok && strings.TrimSpace(k) == key {
-			continue
-		}
-		kept = append(kept, l)
-	}
-	return writeLines(path, kept)
-}
-
-func readLines(path string) ([]string, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, nil
-		}
-		return nil, err
-	}
-	if len(data) == 0 {
-		return nil, nil
-	}
-	lines := strings.Split(strings.TrimRight(string(data), "\n"), "\n")
-	return lines, nil
-}
-
-func writeLines(path string, lines []string) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
-	}
-	content := ""
-	for _, l := range lines {
-		content += l + "\n"
-	}
-	return os.WriteFile(path, []byte(content), 0o600)
 }

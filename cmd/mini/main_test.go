@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -13,6 +15,7 @@ import (
 	"uuid"
 
 	"github.com/VictorLowther/mini/agent"
+	"github.com/VictorLowther/mini/config"
 	"github.com/VictorLowther/mini/host"
 	"github.com/VictorLowther/mini/model"
 	"github.com/VictorLowther/mini/session"
@@ -522,31 +525,103 @@ func TestServerWindowOutranksAConfiguredOverride(t *testing.T) {
 	}
 }
 
-func TestConfigCommandSetUnsetPath(t *testing.T) {
-	dir := t.TempDir()
-	t.Setenv("MINI_GLOBAL_CONFIG_DIR", dir)
+// TestConfigCommandsWriteTheStore replaces the test that asserted on the .env a
+// `mini config set` wrote. The commands are the scriptable mirror of the pane, so
+// they are asserted against the table the pane reads: same keys, same values, same
+// precedence.
+func TestConfigCommandsWriteTheStore(t *testing.T) {
+	miniEnv(t)
 	devnull, _ := os.Open(os.DevNull)
 	defer devnull.Close()
-	if err := runConfigCommand([]string{"set", "MINI_MODEL_NAME", "qwen/test"}, devnull, os.Stdout); err != nil {
-		t.Fatal(err)
+
+	run := func(args ...string) string {
+		t.Helper()
+		var out bytes.Buffer
+		if err := runConfigCommand(args, devnull, &out); err != nil {
+			t.Fatalf("mini config %v: %v", args, err)
+		}
+		return out.String()
 	}
-	envFile := filepath.Join(dir, ".env")
-	data, err := os.ReadFile(envFile)
-	if err != nil {
-		t.Fatal(err)
+	fails := func(args ...string) string {
+		t.Helper()
+		var out bytes.Buffer
+		err := runConfigCommand(args, devnull, &out)
+		if err == nil {
+			t.Fatalf("mini config %v succeeded, want an error", args)
+		}
+		return err.Error()
 	}
-	if strings.TrimSpace(string(data)) != "MINI_MODEL_NAME='qwen/test'" {
-		t.Errorf(".env = %q", data)
+
+	// The MINI_ spelling a decade of .env files taught people still works, and
+	// lands on the dotted key the rest of the system uses.
+	run("set", "MINI_MODEL_NAME", "qwen/test")
+	if got := run("get", "model.model_name"); strings.TrimSpace(got) != "qwen/test" {
+		t.Errorf("get model.model_name = %q", got)
 	}
-	if err := runConfigCommand([]string{"unset", "MINI_MODEL_NAME"}, devnull, os.Stdout); err != nil {
-		t.Fatal(err)
+	run("set", "agent.compact_enabled", "false")
+	if got := run("get", "agent.compact_enabled"); strings.TrimSpace(got) != "false" {
+		t.Errorf("get agent.compact_enabled = %q", got)
 	}
-	data, _ = os.ReadFile(envFile)
-	if len(strings.TrimSpace(string(data))) != 0 {
-		t.Errorf(".env after unset = %q", data)
+
+	// Validation happens on the way in, because a row that will not parse falls
+	// back to its default silently and nobody would ever see the typo.
+	if msg := fails("set", "agent.compact_enabled", "perhaps"); !strings.Contains(msg, "true or false") {
+		t.Errorf("nonsense bool accepted: %q", msg)
 	}
-	if err := runConfigCommand([]string{"bogus"}, devnull, os.Stdout); err == nil {
+	if msg := fails("set", "agent.context_window", "wide"); !strings.Contains(msg, "whole number") {
+		t.Errorf("nonsense int accepted: %q", msg)
+	}
+	// And the rejected write left nothing behind, rather than storing half.
+	if got := run("get", "agent.compact_enabled"); strings.TrimSpace(got) != "false" {
+		t.Errorf("a rejected write changed the row: %q", got)
+	}
+	if msg := fails("set", "undotted", "1"); !strings.Contains(msg, "dotted path") {
+		t.Errorf("an unnameable key accepted: %q", msg)
+	}
+
+	// list covers everything remembered and does not print a credential. The
+	// whole point of survey 6.15 was that this question could not be asked.
+	run("set", "MINI_API_KEY", "sekret-value")
+	all := run("list")
+	for _, want := range []string{"model.model_name", "qwen/test", "agent.compact_enabled", "model.api_key"} {
+		if !strings.Contains(all, want) {
+			t.Errorf("list is missing %q:\n%s", want, all)
+		}
+	}
+	if strings.Contains(all, "sekret-value") {
+		t.Errorf("list printed a credential:\n%s", all)
+	}
+	if !strings.Contains(all, "(set, 12 characters)") {
+		t.Errorf("list did not redact with its shape kept:\n%s", all)
+	}
+
+	// unset is the only route back to a shipped default, which is why it is a
+	// command and not a manual SQL query (survey 6.16).
+	run("unset", "agent.compact_enabled")
+	fails("get", "agent.compact_enabled")
+	if msg := fails("unset", "agent.compact_enabled"); msg == "" {
+		t.Error("unsetting a key that is not there must say so")
+	}
+
+	if err := runConfigCommand([]string{"bogus"}, devnull, io.Discard); err == nil {
 		t.Error("an unknown config command must fail")
+	}
+}
+
+// TestConfigPathNamesTheStore is the one subcommand whose subject moved rather than
+// vanished: the question it answers -- where is my state -- has a new answer, and a
+// user told "the config file" and handed a database path is better served than one
+// pointed at a file that no longer exists.
+func TestConfigPathNamesTheStore(t *testing.T) {
+	miniEnv(t)
+	devnull, _ := os.Open(os.DevNull)
+	defer devnull.Close()
+	var out bytes.Buffer
+	if err := runConfigCommand([]string{"path"}, devnull, &out); err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(out.String()) != config.SessionDB() {
+		t.Errorf("path = %q, want %q", out.String(), config.SessionDB())
 	}
 }
 

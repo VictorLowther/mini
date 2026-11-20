@@ -79,17 +79,24 @@ func nobodyHomeStdin(t *testing.T) *os.File {
 	return r
 }
 
-// envFile reads back the global .env exactly as loadGlobalEnv would, so an
-// assertion about the file is an assertion about what the next `mini` process
-// will actually inherit.
-func envFile(t *testing.T) map[string]string {
+// rememberedNow reads the settings table the way the next start will, so an
+// assertion about a row is an assertion about what the next `mini` process
+// inherits. It replaces envFile, which read the global .env -- and the swap is the
+// point of those three assertions in the first place: "a start that asked no
+// questions wrote nothing down" is a claim about what mini remembers, which used to
+// live in a file and now lives here.
+func rememberedNow(t *testing.T) map[string]string {
 	t.Helper()
-	path := config.GlobalConfigFile()
-	values, err := config.LoadEnv(path)
+	store, err := session.Open(config.SessionDB(), config.ToolCallResultsDir())
 	if err != nil {
-		t.Fatalf("reading %s: %v", path, err)
+		t.Fatalf("opening %s: %v", config.SessionDB(), err)
 	}
-	return values
+	defer store.Close()
+	rows, err := store.AllSettings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rows
 }
 
 // mustMerge resolves an options the way buildRun does, so a test can state that
@@ -307,9 +314,11 @@ func TestSetupGateDoesNotFireForAnEmptyWindow(t *testing.T) {
 		if n := countRows(t, stateDir); n != 0 {
 			t.Errorf("%d sessions exist after a window that opened none", n)
 		}
-		for _, key := range []string{"MINI_CONFIGURED", "MINI_MODEL_NAME", "MINI_BASE_URL"} {
-			if v, ok := envFile(t)[key]; ok {
-				t.Errorf("%s=%q was written to the env file by a start that asks no questions", key, v)
+		// No sentinel any more -- needsFirstTimeSetup asks the config -- so the
+		// question is whether any setting was remembered, and the answer must be no.
+		for _, key := range []string{"model.model_name", "model.base_url", "model.api_key"} {
+			if v, ok := rememberedNow(t)[key]; ok {
+				t.Errorf("%s=%q was remembered by a start that asks no questions", key, v)
 			}
 		}
 	})
@@ -325,8 +334,8 @@ func TestSetupGateDoesNotFireForAnEmptyWindow(t *testing.T) {
 		if err == nil {
 			t.Fatalf("buildRun succeeded: the wizard was skipped even though openPrimary is true")
 		}
-		if v, ok := envFile(t)["MINI_CONFIGURED"]; ok {
-			t.Errorf("MINI_CONFIGURED=%q was written by a wizard that never got an answer", v)
+		if rows := rememberedNow(t); len(rows) > 0 {
+			t.Errorf("a wizard that never got an answer remembered %v", rows)
 		}
 	})
 
@@ -343,8 +352,8 @@ func TestSetupGateDoesNotFireForAnEmptyWindow(t *testing.T) {
 		if !strings.Contains(err.Error(), "no model set") {
 			t.Errorf("err = %v, want the model client's \"no model set\" refusal", err)
 		}
-		if v, ok := envFile(t)["MINI_CONFIGURED"]; ok {
-			t.Errorf("MINI_CONFIGURED=%q was written without asking anyone", v)
+		if rows := rememberedNow(t); len(rows) > 0 {
+			t.Errorf("a run that never asked anyone anything remembered %v", rows)
 		}
 	})
 }

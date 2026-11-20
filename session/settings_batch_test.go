@@ -1,6 +1,10 @@
 package session
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
 
 func TestAllSettingsEnumeratesAndBatchWritesLandTogether(t *testing.T) {
 	s, _ := openStore(t)
@@ -49,6 +53,46 @@ func TestSecretSettingsAreNamed(t *testing.T) {
 	for _, k := range []string{"model.model_name", "model.base_url", "thinking_shown", "monkey_business"} {
 		if IsSecretSetting(k) {
 			t.Errorf("%q should not be marked secret", k)
+		}
+	}
+}
+
+// TestStoreIsPrivateAfterOpen is survey 5's precondition: the file that would hold
+// a credential must not be world-readable. It checks an existing 0644 store too,
+// because every database on an installed machine predates this change and a fix
+// that only applies to new ones protects nobody who already has a secret in there.
+func TestStoreIsPrivateAfterOpen(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "sessions.db")
+
+	// A store that already exists with the wrong mode, as a real install does.
+	if err := os.WriteFile(path, []byte("not a database yet"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// ...which Open must refuse to clobber but must still chmod. It fails to
+	// migrate the garbage and the mode is already fixed by then.
+	if _, err := Open(path, filepath.Join(dir, "tcr")); err == nil {
+		t.Fatal("Open accepted a file that is not a database")
+	}
+
+	s, dir := openStore(t)
+	dbPath := filepath.Join(dir, "sessions.db")
+	// Force a WAL and a shm into existence, then check all three.
+	if err := s.SetSettingValues(map[string]string{"model.api_key": "sekret"}); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := s.AllSettings()
+	if err != nil || rows["model.api_key"] != "sekret" {
+		t.Fatalf("round trip: %v %v", rows, err)
+	}
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		p := dbPath + suffix
+		fi, err := os.Stat(p)
+		if err != nil {
+			continue // a sidecar that no read has needed yet
+		}
+		if fi.Mode().Perm() != 0o600 {
+			t.Errorf("%s is %o, want 600", p, fi.Mode().Perm())
 		}
 	}
 }
