@@ -309,6 +309,15 @@ For proportion: on the machine this survey ran on, `.env` holds only `MINI_MODEL
 latent here and live for anybody who points mini at a hosted endpoint, which is exactly
 what the setup pane invites them to do.
 
+> **Status after `b5c5f25`: the mechanism this section describes is gone.** There is no
+> longer a loader copying a file into the process environment, the setup pane writes the
+> credential to a `0600` settings row, and `saveSetup` no longer exports it into the
+> process at all — which also means it can no longer be exported into a test process and
+> leak into the ones that follow. What remains of the disclosure is one layer down and
+> still open: a `MINI_` variable the human exports themselves is a declared value under
+> rule 1, it is still inherited by `env/local.go:167`, and the prefix filter that would
+> stop it is §10.5. The trajectory and run-log modes are also unchanged.
+
 **A secret in the database additionally requires fixing the database's file mode.**
 `~/.mini` is `drwx------` but `sessions.db`, `-wal` and `-shm` are all `-rw-r--r--`
 (verified live), and `session.Open` never sets a mode — so the file that would hold the
@@ -325,12 +334,12 @@ fixing regardless, since that file may outlive the migration.
 ## 6. Bugs and mismatches surfaced by this survey
 
 1. **`MINI_API_KEY` reaches every command the model runs** (§5). Highest severity.
-2. **`mini sessions` and `mini` can open different databases.** `sessionsScope`
+2. **`mini sessions` and `mini` can open different databases.** *Closed by `5baaf7f` — one `openStore()` for every entry point.* `sessionsScope`
    (`cmd/mini/sessions.go`) calls `config.SessionDB()` without `loadGlobalEnv()`, while
    `buildRun` calls it (`main.go:977`). A `MINI_STATE_DIR` set in `.env` therefore
    directs the GUI to one store and `mini sessions`/`rm`/`gc` to `~/.mini`. Any
    DB-backed config must call the loader first, in every entry point.
-3. **Two settings are read and ignored.** **DECIDED — §10: delete both.** `MINI_GLOBAL_CALL_LIMIT` and
+3. **Two settings are read and ignored.** **DECIDED — §10: delete both. Not yet done; it is the next change on the list.** `MINI_GLOBAL_CALL_LIMIT` and
    `MINI_GLOBAL_COST_LIMIT` produce a limit error from `Stats.Add` (`model/stats.go:40-45`)
    that `model/sushi.go:190` discards; only the test double honours them. They are also
    latched once into the `GLOBAL_STATS` singleton, so they could not be changed live
@@ -353,7 +362,7 @@ fire a call early. Fix the comparison at the same moment you decide whether to e
    per turn (`ui/interactive.go:46`). If the whitelist ever grows a GUI affordance, the
    compiled cache must be invalidated — and that affordance is a security decision, not
    a storage one.
-6. **`mini config` cannot reach the database at all**, yet it is the documented way to
+6. **`mini config` cannot reach the database at all** *Closed by `b5c5f25` — the subcommand writes and reads rows now, and the file it could reach is retired.*, yet it is the documented way to
    "manage the global config file". `mini config set thinking_shown false` writes an
    environment variable no code reads. It also accepts arbitrary keys (`config.go:43-67`),
    so `.env` is an unrestricted environment injector — users keep `PATH`/`EDITOR`
@@ -388,7 +397,7 @@ fire a call early. Fix the comparison at the same moment you decide whether to e
    stops being a documentation complaint and becomes the work list: most of those 17 keys
    must gain a shipped default, and the few that must not are enumerated there, so the pass
    can be checked rather than eyeballed.
-10. **`.env` duplicate-key asymmetry**: `SetEnvValue` replaces the *first* matching line
+10. **`.env` duplicate-key asymmetry** *Closed by deletion in `b5c5f25`: `SetEnvValue`/`DeleteEnvValue` are gone, so there is no longer a setter that contradicts the reader.*: `SetEnvValue` replaces the *first* matching line
     and breaks (`dotenv.go:66-72`) while `LoadEnv` honours the *last* (`:34`), and
     `DeleteEnvValue` removes *all* matches (`:86-91`). A `.env` with a duplicated key
     can be "set" successfully and still read back the old value.
@@ -401,12 +410,12 @@ fire a call early. Fix the comparison at the same moment you decide whether to e
 13. **Flags cannot express "unset"**: `intOrUnset(0)`/`orUnset("")` (`:1171-1190`) map
     zero to `config.Unset`, so `--max-tokens 0` cannot clear a YAML value.
 14. Comment typo at `main.go:1206`: documents `MINI_MINI_CONFIG_PATH`.
-15. **The settings table cannot be enumerated.** `Setting`/`SetSetting`/`DeleteSetting`
+15. **The settings table cannot be enumerated.** *Closed by `0da1185`/`b5c5f25` — `AllSettings` plus `mini config list`, with credentials redacted by shape rather than printed.* `Setting`/`SetSetting`/`DeleteSetting`
     are the whole API — there is no `keys()`/list-all reader — so `sqlite3` is the
     documented way to look (`settings.go:18-20`), and a `mini config list` cannot exist
     until one is added. Moving a dozen keys into this table makes "what does mini remember
     about me?" unanswerable without it.
-16. **`DeleteSetting` has no non-test caller** (only `session/settings_test.go`). The
+16. **`DeleteSetting` has no non-test caller** *Closed by `b5c5f25` — `mini config unset`, and the pane's Revert row when it arrives.* (only `session/settings_test.go`). The
     store can forget a preference and nothing asks it to. That matters more once the
     database is the home: forgetting is the only route back to a shipped default.
 17. **Two idioms for "does this column exist", and the fragile one is still in use.**
@@ -419,7 +428,7 @@ fire a call early. Fix the comparison at the same moment you decide whether to e
     `migrateJobKeys`", i.e. the idiom the newer code was written to replace. New
     migrations should use `pragma_table_info`; this one is a live trap for whoever copies
     the nearest example.
-18. **`mini sessions` cannot bootstrap a machine mini has never run on.** `sessionsScope`
+18. **`mini sessions` cannot bootstrap a machine mini has never run on.** *Closed by `5baaf7f`.* `sessionsScope`
     (`cmd/mini/sessions.go:135-136`) opens the store without `config.EnsureStateDir()`,
     which `buildRun` does call (`main.go:1010`). Reproduced on a `HOME` with no `~/.mini`:
     `mini: session store: inspect sessions table: sqlite3: unable to open database file:
@@ -1076,7 +1085,7 @@ single default source with the constants reduced to genuinely-absent keys, or a 
 the pairs; leaving both to drift silently is the one way this design loses an argument it
 otherwise wins.
 
-### 11.2 The open question: does `.env` survive?
+### 11.2 `.env` does not survive — retired in `b5c5f25`
 
 The chain names *environment variables*, and says nothing about the cleartext file whose
 entire function is manufacturing them. Given the answer to the YAML question, the honest one
@@ -1105,11 +1114,24 @@ unmigrated `.env` line left in place would *outrank* the database, so a GUI pane
 to do nothing for exactly those users. The seed is not courtesy, it is what keeps rule 1 from
 reproducing §1's old write-only-column problem with a different file.
 
-**So, one decision:** `.env` is deleted with a first-run seed (my recommendation, on the
-evidence above), or `.env` stays as a legacy source for the bootstrap pair only. The answer
-determines whether steps 1–2 of §7 still need `writeLines` mode fixes and whether `mini
-config` keeps any subject at all — and it is the last architectural question in this
-document. Everything else in §10.6 is ready to build.
+**Decided and shipped:** the file is retired with a first-run seed, and only
+`MINI_STATE_DIR` keeps a read from it — because a settings table cannot locate the
+database it lives in, and an install that set that key in the file would otherwise watch
+its history vanish without an error. The reasoning above held, including the part about
+rule 1 making the seed load-bearing rather than courteous.
+
+What the change also settled, by arriving: the store was `0644` when this began, so
+migrating a credential into it first and fixing the mode second would have traded a
+cleartext file leak for a database file leak. `session.Open` now creates the file `0600`
+and restates that mode on the database and both WAL sidecars at each end of its life —
+the sidecars being created by the driver *after* the migrations, and the `-shm` only once
+a reader maps the WAL, which is the ordering subtlety a test caught rather than a review.
+
+And the retirement made a latent inconsistency unaffordable: `sessionsScope` opened the
+store without the bootstrap or `EnsureStateDir` while `buildRun` did both, which was
+annoying while the wrong database merely meant an empty session list and unacceptable
+once it meant the one without your provider. One `openStore()` now serves every entry
+point (`5baaf7f`).
 
 ### 11.3 The embedded `mini.yaml` is the single source of defaults
 
@@ -1192,24 +1214,25 @@ whether that was a decision or an oversight.
 
 ### 11.4 Implementation status
 
-Two commits have landed against this plan, and the second exists because the first would
-have been wrong without it.
-
 | state | what |
 |---|---|
-| **done** `c0d3ffd` | The embedded file is always the base layer; `-c` overrides rather than replaces (§11.3, §6.22). |
-| **done** `af77c0f` | The declared environment is a tier: one table (`cmd/mini/envlayer.go`), merged above the defaults and below `-c`. Five variables moved out of `def` arguments, which is where they were silently losing. |
-| **done** `af77c0f` | `mini.yaml` completed over the keys where a default is safe, plus the two invariant tests that keep it complete in both directions (§11.3). |
-| **open, by decision** | `model.max_concurrent_requests` still has no shipped default. `applyConcurrency` ranks any config value above the stored setting and cannot tell a shipped default from a `-c` override, so adding the value would make the stored knob write-only — §1's corollary, still correct in that one corner. The one allow-list entry that is debt rather than design; it is paid by the tier below. |
-| **open** | The stored tiers themselves: `session_settings` (§8.2.2), a store opened before the config merge (§4), and the namespaced key set. This is where the per-session and global rows land, between the defaults and the environment. |
-| **open** | Removing the now-redundant `config.FirstEnv` fallbacks in `model/sushi.go`. Left in place deliberately: they are what makes a literal-map caller behave, and `ui/setup.go`'s probe depends on a caller being able to hand over a map that ignores the ambient environment (§6.11). They go when the tiers are the mechanism rather than the fallbacks. |
-| **open** | Rule 3 (delete the budget variables) and rule 4 (no `MINI_` in a tool call). Both unblocked, neither started — §10.6. |
-| **open** | §11.1's deletions: the `-c` path and name spec forms, `config.Resolve`, `MINI_CONFIG_PATH`, `MINI_CONFIG_DIR`. Deferred until the stored tiers exist, because removing the file layer before the stored layer arrives would leave remembered settings nowhere to go. |
-| **open** | §11.2: whether `.env` survives. Still unanswered, and it has picked up a second consequence: `saveSetup` still calls `os.Setenv`, so a test that runs it leaks the declared tier into every later test in the package. The defaults test now blanks the tier for its own duration rather than measure the ambient environment, which is a fair summary of why the old pattern was hard to see — as a `def` argument, the tier was not readable from outside the call that used it. |
+| done `c0d3ffd` | The embedded file is always the base layer; `-c` overrides rather than replaces (§11.3, §6.22). |
+| done `af77c0f` | The declared environment is a tier: one table (`cmd/mini/envlayer.go`), merged above the defaults and below `-c`. Five variables out of `def` arguments, where they were silently losing. |
+| done `af77c0f` | `mini.yaml` completed over the keys where a default is safe, plus the two invariant tests that keep it complete in both directions (§11.3). |
+| done `0da1185` | **The stored tier.** `buildConfig` takes the store and merges defaults → settings → env → `-c` → flags, so the ladder is one call and one vocabulary: a settings row is named by its config path, and a dotted key is the whole contract. Store opened before the merge, which is why `applyConcurrency` ever existed. `AllSettings`, a one-transaction batch writer, and a named secret set. |
+| done `b5c5f25` | **`.env` retired** (§11.2): migrate-once into settings, rename to `.env.migrated`, loader deleted, both wizards writing rows, `mini config` rewritten against the store with type-checked writes, dotenv writers deleted (§6.10 closed by removal), and the store made `0600` at creation and restated on both WAL sidecars at each end of its life. |
+| done `5baaf7f` | One `openStore()` for every entry point (§6.2, §6.18). |
+| open | **Rule 4 — no `MINI_` in a tool call.** Now the only route by which a `MINI_` variable reaches a command environment: a real export by the user, which rule 1 protects as a declared value. `env/local.go:167`, `job/local.go:377` and the bare `&env.Local{Timeout: -1}` at `:566` still take `os.Environ()` unfiltered, and one shared prefix filter across those three is the whole job (§10.5). |
+| open | **Rule 3 — delete the budget variables** (§10.4). Two callers, a behavioural no-op, still not done. |
+| open | **The per-session tier.** `session_settings` as a parallel table (§8.2.2 — not a rebuild of `settings`, whose key is a single-column primary key), merged one position above the global rows. This is what makes "this conversation runs in yolo" a scoped row instead of a column, and it is the last tier in §10.1 without an implementation. |
+| open | `model.max_concurrent_requests` still has no shipped default, and the reason is now much smaller than it was. The merge order means adding `4` to the file would work — a stored row overlays it, a `-c` overlays that — but `applyConcurrency` still resolves the key by hand after the merge and logs which of three sources answered, so shipping the value asks it to derive that source from a map that has since collapsed them. The clean end is to let it read the merged map and log what it finds, which would also delete the last "debt" entry from the allow-list in `defaults_test.go`. |
+| open | Removing the now-redundant `config.FirstEnv` fallbacks in `model/sushi.go`. Deliberate: they are what makes a literal-map caller behave, and `ui/setup.go`'s probe depends on handing over a map that ignores the ambient environment (§6.11). |
+| open | §11.1's remaining deletions: the `-c` path and name spec forms, `config.Resolve`, `MINI_CONFIG_PATH`, `MINI_CONFIG_DIR`, and with them §6.21's cwd shadow — which is now reachable only through a flag a user names, not through the default tier, since the base layer is loaded from the embedded file first whatever else is passed. |
+| open | The settings pane itself (§8.3), which is the point of all of this, and the `agent.mode` control that is nearly free now that `Interactive.Cfg` is a pointer and the tiers can carry a scoped row. |
 
-The ordering lesson belongs in the file: the plan said complete the defaults, then build
-the tiers, and completing the defaults first produced an immediate failure — an exported
-`MINI_BASE_URL` losing to a shipped default, because the environment had only ever been a
-fallback and a fallback cannot beat a value that is present. That was the right outcome of
-doing defaults first. It turned an invisible structural inversion into a red test in the
-same commit that made the inversion matter, which is worth more than a reviewed design.
+The ordering lesson is kept in §11.4's place in the plan rather than in a footnote: the
+defaults were completed first, on the theory that they were the safe half, and the first
+thing that happened was an exported `MINI_BASE_URL` losing to a shipped default — a
+fallback cannot beat a value that is present. That red test is why the environment became
+a tier in the same change rather than a later one, and why the retirement of `.env`
+brought the file mode with it instead of leaving it as a step of its own.
