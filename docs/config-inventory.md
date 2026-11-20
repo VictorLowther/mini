@@ -450,6 +450,17 @@ fire a call early. Fix the comparison at the same moment you decide whether to e
     reaches the security boundary — confirmation mode is currently a function of the
     directory — and because the deletion only lands with §11, not before it.
 
+22. **A single `-c key=value` used to discard every default, prompts included — fixed in
+    `c0d3ffd`.** `buildConfig` loaded the embedded file only when no spec was given, so
+    naming `-c` replaced `mini.yaml` outright and the run failed in `ConfigFromMap` with
+    "the agent config needs system_template and instance_template" — a message naming nothing
+    the user had touched, for an override that asked to change one value. Filed here as well as
+    in §11.3 because a survey that lists open defects while silently omitting the ones it
+    closed is not a survey, and because the shape of the bug is the lesson: a flag whose own
+    help text advertised the behaviour ("replaces the default mini.yaml") plus a test asserting
+    the surprising semantics is exactly how a footgun becomes load-bearing. The test is
+    reversed; README's workaround recipe is gone.
+
 ## 7. Proposed shape
 
 Keep three tiers and reduce their overlap to two storage mechanisms:
@@ -1104,7 +1115,7 @@ Settled: the file must **always be present**, and it must carry the default for 
 setting where a default is reasonable at all. That answers §11.1's drift question by naming a
 winner — the file — so the Go constants below stop being a second authority.
 
-**Today the file is not always present, and that is a live bug rather than a design gap.**
+**Today the file was not always present, and that was a live bug rather than a design gap — fixed in `c0d3ffd`, before any of the rest of this plan. What follows is the record.**
 `buildConfig` loads it only inside `if len(specs) == 0` (`main.go:1135-1138`), so any `-c`
 *replaces* it — and `-c`'s own help admits it: "replaces the default mini.yaml" (`:169`). One
 `key=value` therefore discards all 10 KB of prompt templates. Reproduced:
@@ -1113,15 +1124,20 @@ winner — the file — so the Go constants below stop being a second authority.
     mini: the agent config needs system_template and instance_template
     $ mini -p -t hi -c mini -c agent.mode=yolo      # works
 
-The second form is what README:34 teaches (`./mini -c mini.yaml -c model.max_tokens=2048`),
-so the workaround is documented rather than missing — but under §11 the leading
-`-c mini.yaml` has nothing left to name, so that recipe has to change regardless. The
-directive supplies the real fix: **load the embedded file first, unconditionally, and merge
-declared layers over it.** `-c` becomes an override instead of a replacement, the fatal
-lone-`-c` case disappears, and the `-c <path|name>` spec forms retire with it as §11.1
-planned. Note this also repairs §1's qualification list: once the file is always the base
-layer, "a spec written before the config name loses to it" stops describing anything a user
-can write, because there is no config name to write.
+The second form is what README:34 taught, so the workaround was documented rather than
+missing. The fix is the plain one: **load the embedded file first, unconditionally, and merge
+declared layers over it.** `-c` is an override now, the fatal lone-`-c` case is gone, and the
+test that defended the old behaviour has been turned around to defend the new one —
+including the assertion that untouched defaults still read as shipped, which is the part no
+test covered either way.
+
+Two things this does **not** do, so they are not mistaken for done. The `-c <path|name>`
+spec forms are still accepted, retiring with §11.1 and not here, so §1's qualification
+survives unchanged: `-c agent.context_window=7 -c mini` still yields 262144, because the
+named file is the later spec. Only the *base* layer is guaranteed now, not the ordering above
+it — which is why "no config name to write" was the wrong claim and this is the right one.
+And the old recipe still runs, pinned by its own test: naming `mini` twice layers the same
+map over itself, and removing the need for a workaround is not the same as breaking it.
 
 **Sixteen default values currently live in code, and the file is meant to own them.** The
 duplication is the immediate problem; `compact_threshold_ratio` is stated three times.
