@@ -13,7 +13,9 @@ Where §1–§7 and §8 disagree, §8 is right; **§10 is the authority** on the
 decisions now adopted — precedence, bootstrap variables, the deleted budgets, and the
 rule that no `MINI_` variable reaches a tool call — and it supersedes anything below it
 that predates them, including §8. §9 enumerates the environment layer those decisions
-act on.
+act on, and **§11 is the target architecture** those rules resolve into: no on-disk YAML,
+the embedded file as defaults, `-c` and env above the database, and the database below them.
+Where §11 and §10 disagree, §11 is the later word.
 
 Line references are to the tree at commit `7a838cf`, which is where the GUI-first default, the setup pane and the tab-restore column all
 became the code rather than a proposal. Re-verify a line number before quoting it into a
@@ -173,12 +175,16 @@ Scope means what a change would affect if the user changed it in a running GUI:
 ## 4. What cannot move, and why
 
 - `MINI_GLOBAL_CONFIG_DIR` (`config/dir.go:13`) selects *which* `.env` is read, so
-  nothing can be configured before it. It must stay a real environment variable.
+  nothing can be configured before it. It must stay a real environment variable — and under
+  §11 it stops existing with the file, which is the cleaner answer: the reason it cannot
+  move into the database is that it locates a file the database is replacing.
 - `MINI_STATE_DIR` (`config/dir.go:48`) / `HOME` decide where the database *is*, so
   they cannot live in it. Today `.env` can still supply `MINI_STATE_DIR`, because
-  `loadGlobalEnv` (`main.go:977`) runs before `session.Open` (`:1013`). Keep that: a
-  two-step bootstrap (env for location, DB for everything else) is honest, and it is
-  already the de facto design.
+  `loadGlobalEnv` (`main.go:977`) runs before `session.Open` (`:1013`) — proved in §9.7,
+  along with the fact that `mini sessions` does not honour it and so opens a *different*
+  database. §11 collapses this to one step: with the file gone, `MINI_STATE_DIR` is a real
+  environment variable or nothing, and the two-entry-point disagreement disappears with the
+  thing it disagreed about.
 - Fyne's own `FYNE_*` variables are partly out of reach, and the split is worth knowing
   because it is not the one this document first assumed. `FYNE_THEME` and the three font
   variables are consumed inside `app.New()` (`main.go:295`) and are genuinely before any
@@ -431,10 +437,12 @@ fire a call early. Fix the comparison at the same moment you decide whether to e
     every prompt template — with nothing merged back from the shipped `mini.yaml`.
     Reproduced (see §9.6). This is a confirmation-policy decision made by a directory,
     which means a cloned repository can set yolo for whoever runs mini in it, and it is the
-    one finding here that touches the security boundary rather than the storage one. If the
-    embedded default is to remain a real default under §10, this candidate has to go, or
-    be demoted to an explicit opt-in; note it also makes the *system default* tier depend on
-    where the process was started, which no tier in the chain should.
+    one finding here that touches the security boundary rather than the storage one. Under §11 this is not a candidate to demote but a code path to
+    delete: with no on-disk YAML in the end state there is nothing to resolve against the
+    working directory, and the whole of `config.Resolve`'s candidate list goes with it.
+    Listed as a finding rather than a task because it is the one item in this section that
+    reaches the security boundary — confirmation mode is currently a function of the
+    directory — and because the deletion only lands with §11, not before it.
 
 ## 7. Proposed shape
 
@@ -529,9 +537,10 @@ managed in the window where possible — and §8.1 lists what moved and why.
    of the pane, sharing its readers, and redacting what the marker says is secret. It was
    step 6 and the last word on management in the first draft; under this goal it is the
    same data with a different face, so it follows the pane rather than substituting for it.
-9. Then deprecate writing to `.env` for the keys the window now owns, keeping the reader
-   for foreign variables. Not "only then": step 2 already stopped the worst of it, and
-   deferring that to last is what let a cleartext credential ship inside the new wizard.
+9. Then retire `.env` — for the keys the window now owns at minimum, and per §11.2, most
+   likely entirely, with a first-run seed so existing installs keep their provider. Not
+   "only then": step 2 already stopped the worst of it, and deferring this to last is what
+   let a cleartext credential ship inside the new wizard.
 
 ## 8. Amendments from the review of this survey
 
@@ -709,10 +718,10 @@ is a second, dead copy of the loader and is excluded as dead code (§6.8).
 
 | variable | what it configures | read at | written by mini? | disposition |
 |---|---|---|---|---|
-| `MINI_GLOBAL_CONFIG_DIR` | which `.env` is read at all | `config/dir.go:13` | no | **stays env, permanently.** It selects the file that would select it; no layer can hold it (§4) |
+| `MINI_GLOBAL_CONFIG_DIR` | which `.env` is read at all | `config/dir.go:13` | no | **stays env while `.env` exists; delete with it (§11).** `ConfigDir()` has exactly two users, `GlobalConfigFile` (`dir.go:37`) and `EnsureConfigDir` (`:40`), and all three `EnsureConfigDir` callers write `.env` — so this variable, `XDG_CONFIG_HOME` and `APPDATA` are all load-bearing for one file and nothing else |
 | `MINI_STATE_DIR` | where the database *is* | `config/dir.go:48` | no | **stays env, and `.env` keeps supplying it** — the run path already honours it from there (proved in §9.6). Fix the two paths that do not load it (§6.2, §6.18) |
 | `MINI_CONFIG_PATH` | the **default config spec** — a path or bare name, `.yaml` forced | `main.go:1209`, via `defaultConfigSpec` | no | **stays env.** Not an override at all: `buildConfig` consults it only when no `-c` was passed (`:1136-1138`), so any `-c` makes it inert (§9.6). It names a file; it stores no settings |
-| `MINI_CONFIG_DIR` | where a YAML spec is searched | `config/config.go:63` | no | **stays env**, same reason |
+| `MINI_CONFIG_DIR` | where a YAML spec is searched | `config/config.go:63` | no | **delete with the on-disk config (§11).** It only exists to find a file that will no longer exist |
 | `MINI_MODEL_NAME` | which model | `model/sushi.go:102`, wizard prefill `main.go:1477` | yes: both wizards, `mini config set` | **→ DB** `provider.model`. Keep the var as a deprecated fallback for one release; `-m` stays an override |
 | `MINI_BASE_URL` | which server | `model/sushi.go:97` | yes: both wizards, `mini config set` | **→ DB** `provider.base_url`. Read once, but in two steps: `:97-100` resolves env-or-`DefaultBaseURL` into `base`, and `:104` uses that as the `def` argument — so a `base_url` in the config map outranks it, unlike the model name which has no such local default |
 | `MINI_API_KEY` | `Authorization: Bearer` | `model/sushi.go:103` | yes: both wizards (`os.Setenv` too), `mini config set` | **→ DB with the `secret` marker, and out of the environment entirely** (§5, §8.1). The urgent one |
@@ -724,7 +733,7 @@ is a second, dead copy of the loader and is excluded as dead code (§6.8).
 | `MINI_SILENT_STARTUP` | suppress the startup banner | `main.go:1333` | no | **optional `ui.silent_startup`.** It is a genuine preference, but it configures output that only exists for one front end; low value either way |
 | `MINI_DEBUG_LAYOUT` | per-width layout dump | `ui/fyneview.go:28` | no | **stays env, and it is the proof that stage matters:** a package-level `var` is initialised before `main`, so no `.env` can ever reach it |
 | `EDITOR` | editor for `mini config edit` | `cmd/mini/config.go:87` | no | **stays env.** And see §9.4 — `.env` has never once been able to supply it |
-| `XDG_CONFIG_HOME`, `APPDATA` | platform config dir | `config/dir.go:24,29` | no | **stays env.** Platform contract, not mini's to own |
+| `XDG_CONFIG_HOME`, `APPDATA` | platform config dir | `config/dir.go:24,29` | no | **delete with `.env` (§11).** Mini reads them only to find the file that holds `.env`; the `last_mini_run.traj.json` sitting in that directory is not written by any Go code in this tree |
 | `HOME` (via `os.UserHomeDir`) | everything's root | `config/dir.go:16,51` | no | **stays env**, obviously |
 | `FYNE_*` | theme, fonts, scale, DPI | inside the library | no | **document, do not migrate.** But the boundary is not where §4 said: `FYNE_SCALE` and `FYNE_DISABLE_DPI_DETECTION` are read at *window* creation, after the loader, so `.env` can reach those and not the others |
 
@@ -960,6 +969,12 @@ than adding a sixth tier each time.
   or resolution has to carry provenance per key. The first is contained; the second is not.
   This replaces the earlier framing, which asked which tier a named file belonged to as
   though the distinction already existed. See §9.6 for the resolution order itself.
+
+  **Resolved by §11, and by elimination rather than by redesign.** The end state keeps only
+  the embedded file, so there is exactly one YAML source and the collapse this paragraph
+  worried about cannot happen: a value that did not come from a flag, an env var or the
+  database *is* the default, with no provenance to track and no restructuring of
+  `buildConfig` required. The prerequisite stated above is therefore withdrawn.
 - **`environment.env` (PAGER, LESS, …) is a bundle, not a setting.** It belongs to the
   command environment of a session, and rule 4 is a constraint on that channel too: a name
   starting `MINI_` must not arrive there either, even though the bundle is YAML rather than
@@ -1013,3 +1028,66 @@ Step 2 of §7 — the credential off `os.Setenv` — keeps its place right after
 rule 1 changes *how* it is done: env still outranks the store by design, so writing the
 key to the database while continuing to export it would leave the exported copy winning.
 The two directives pull in the same direction there, which is a good sign about the set.
+
+## 11. The end state: one binary, one process, one database
+
+Stated as settled: **there will be no on-disk YAML config file.** The copy embedded in the
+binary stays as the source of *defaults*; `-c` and the environment variables override when
+mini is started with them; where neither speaks, sqlite answers. Three sources — the binary,
+the process, the database — and no fourth.
+
+That is §10.1 rule 1 read to its conclusion, and the user's claim that it falls out
+naturally is right: the chain was already saying this, which is why the leftovers below
+become incoherent rather than merely optional.
+
+### 11.1 What this deletes rather than restructures
+
+| goes away | what it takes | evidence |
+|---|---|---|
+| **on-disk config resolution** | `config.Resolve` and its three-candidate search, `forceYAMLSuffix`, `defaultConfigSpec`, `MINI_CONFIG_PATH`, `MINI_CONFIG_DIR`, and the `-c <path>` / `-c <name>` spec forms — leaving `-c key=value`, i.e. `config.KeyOverride` and `config.Merge` alone | `config/config.go:56-88`, `main.go:1206-1213`, `:169`, `:1135-1150` |
+| **the cwd shadow** | §6.21 entirely. No candidate list means nothing to resolve against the launch directory, so a checkout can no longer set `agent.mode: yolo` for its users | deleted with the row above |
+| **the shipped-default provenance problem** | §10.3's prerequisite, withdrawn above: with one YAML source a value that came from no flag, env var or row *is* the default, so no per-key provenance and no `buildConfig` restructuring | — |
+| **the config name, optionally** | `ConfigName` is display-only — the banner and the transcript's session header line — so with one embedded config it is a constant. Nine call sites, all cosmetic | `ui/blocks.go:349-351`, `ui/fyneui.go:24,177,316,545`, `main.go:322,364,381,414,468` |
+
+One thing that must be *decided* rather than deleted, and it is the interesting one: with
+the shipped file at the bottom of the chain, **`mini.yaml` and the Go constants are now the
+same tier wearing two outfits.** `agent/agent.go:117-119` restates `mini.yaml:21-25` and
+`model/info.go:42` restates `:22`, and they agree today only by care. Either the file is the
+single default source with the constants reduced to genuinely-absent keys, or a test pins
+the pairs; leaving both to drift silently is the one way this design loses an argument it
+otherwise wins.
+
+### 11.2 The open question: does `.env` survive?
+
+The chain names *environment variables*, and says nothing about the cleartext file whose
+entire function is manufacturing them. Given the answer to the YAML question, the honest one
+here is **no** — and the code supports deleting it better than anything else in this
+document, because `ConfigDir()` exists for exactly that file: its only two users are
+`GlobalConfigFile` (`dir.go:37`) and `EnsureConfigDir` (`:40`), and all three callers of
+`EnsureConfigDir` (`config.go:36`, `main.go:507`, `:1459`) are `.env` writers. The
+`last_mini_run.traj.json` in that directory is not written by any Go code in this tree.
+
+Deleting it retires, in one move: `config/dotenv.go` whole, `loadGlobalEnv`/`loadGlobalEnvNow`
+/`globalEnvOnce`, the dead duplicate at `host/host.go:237-250`, `MINI_GLOBAL_CONFIG_DIR`
+along with `XDG_CONFIG_HOME` and `APPDATA` as far as mini is concerned, the `set`/`unset`/
+`edit`/`path` subcommands of `mini config` (whose subject is that file and nothing else), and
+**§5 in its entirety** — the credential stops reaching the model's shell because there is no
+longer a mechanism that copies a file into the process environment, which is a stronger
+satisfaction of rule 4 than a prefix filter. It also means `MINI_STATE_DIR` is real-env only,
+collapsing §4's two-step bootstrap to one step, and it finally explains why `EDITOR` in
+`.env` never worked: it was inert on the only path that could have read it.
+
+The cost is that every existing install has a `.env`, and this machine's contains
+`MINI_MODEL_NAME='beamster/qwen'` and `MINI_CONFIGURED=true`. So the deletion needs a
+**seed**: on first run with rows absent, read `.env` once, write the provider values into
+`settings`, then ignore the file forever after. Without it, every user who ever ran a wizard
+wakes up unconfigured — and note that rule 1 makes that worse rather than neutral, because an
+unmigrated `.env` line left in place would *outrank* the database, so a GUI pane would appear
+to do nothing for exactly those users. The seed is not courtesy, it is what keeps rule 1 from
+reproducing §1's old write-only-column problem with a different file.
+
+**So, one decision:** `.env` is deleted with a first-run seed (my recommendation, on the
+evidence above), or `.env` stays as a legacy source for the bootstrap pair only. The answer
+determines whether steps 1–2 of §7 still need `writeLines` mode fixes and whether `mini
+config` keeps any subject at all — and it is the last architectural question in this
+document. Everything else in §10.6 is ready to build.
