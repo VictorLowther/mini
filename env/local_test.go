@@ -151,15 +151,22 @@ func TestBashGrammar(t *testing.T) {
 	}
 }
 
+// TestEnvPrecedence uses neutral variable names on purpose. It once used
+// MINI_TEST_VAR and MINI_ONLY, and rule 4 (docs/config-inventory.md §10) now
+// strips that prefix from every command environment -- which is the right outcome
+// and the wrong fixture, because this test is about whether the config block wins
+// over and extends the process environment, not about whose namespace a name is
+// in. Any name that proves precedence will do; a MINI_ one now proves the filter
+// is live instead, and commandenv_test.go is where that claim is tested.
 func TestEnvPrecedence(t *testing.T) {
-	t.Setenv("MINI_TEST_VAR", "from-process")
-	l := &Local{Env: map[string]string{"MINI_TEST_VAR": "from-config", "MINI_ONLY": "added"}, Timeout: 10 * time.Second}
-	if _, out := run(t, l, `echo $MINI_TEST_VAR $MINI_ONLY`, ""); out != "from-config added\n" {
+	t.Setenv("SESSION_TEST_VAR", "from-process")
+	l := &Local{Env: map[string]string{"SESSION_TEST_VAR": "from-config", "SESSION_ONLY": "added"}, Timeout: 10 * time.Second}
+	if _, out := run(t, l, `echo $SESSION_TEST_VAR $SESSION_ONLY`, ""); out != "from-config added\n" {
 		t.Errorf("config env must win and extend the process env, got %q", out)
 	}
 	// The config env block also reaches the prompt variables.
-	if vars := l.TemplateVars(); vars["MINI_TEST_VAR"] != "from-process" {
-		t.Errorf("TemplateVars must expose the process environment, got %#v", vars["MINI_TEST_VAR"])
+	if vars := l.TemplateVars(); vars["SESSION_TEST_VAR"] != "from-process" {
+		t.Errorf("TemplateVars must expose the process environment, got %#v", vars["SESSION_TEST_VAR"])
 	}
 }
 

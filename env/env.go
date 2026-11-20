@@ -148,6 +148,35 @@ func isSecretName(name string) bool {
 	return false
 }
 
+// miniEnvPrefix is the namespace mini's own settings occupy in the environment --
+// MINI_API_KEY, MINI_MODEL_NAME, and whatever a user exports for a run.
+const miniEnvPrefix = "MINI_"
+
+// isMiniSetting reports an environment entry (a KEY=VALUE pair, or a bare name) that
+// belongs to mini rather than to the shell it is being handed to.
+//
+// The rule is a prefix, and it is worth being blunt about what that does and does not
+// do, because the difference is the whole design. It DOES mean a `MINI_` variable
+// cannot reach a tool call by any route: not the interpreter's expansion, not a real
+// child process (exec_unix.go:68 builds cmd.Env from the same list), and not a detached
+// job, because every one of those paths is served by the single commandEnv below. It
+// does NOT mean a command environment that has been made safe: an AWS_ACCESS_KEY_ID the
+// human exported is still visible to the model, on purpose -- that variable is the
+// user's declaration about their own machine, mini has no business deciding which of
+// them the model may see, and the earlier leak was that a FILE nobody thought of as an
+// interface was injecting them wholesale (docs/config-inventory.md §5, §9.5).
+//
+// It is also not the prompt's redaction, and the two must not be confused: isSecretName
+// below guards the template path by matching credential-shaped substrings, which is the
+// right heuristic for "do not print a secret into a prompt", and the wrong one for
+// "which settings belong to mini" -- it would strip AWS_SECRET_ACCESS_KEY from a build
+// that needs it, and pass MINI_MODEL_NAME through because nothing about that name reads
+// as a secret. One question per function.
+func isMiniSetting(entry string) bool {
+	name, _, _ := strings.Cut(entry, "=")
+	return strings.HasPrefix(name, miniEnvPrefix)
+}
+
 // EnvironMap returns the process environment as a map; later duplicates win,
 // like dict(os.environ).
 func EnvironMap() map[string]string {

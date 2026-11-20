@@ -164,7 +164,7 @@ func (l *Local) Execute(ctx context.Context, command, cwd string, out io.Writer)
 		// why output_bytes comes from Stat.
 		interp.StdIO(orNil(devnull), out, out),
 		interp.Interactive(false),
-		interp.Env(expand.ListEnviron(append(os.Environ(), l.envList()...)...)),
+		interp.Env(expand.ListEnviron(l.commandEnv()...)),
 		interp.Dir(dir),
 		// The singular, deprecated option on purpose: interp.ExecHandlers
 		// always appends DefaultExecHandler, which signals only the child PID
@@ -233,6 +233,38 @@ func (l *Local) Execute(ctx context.Context, command, cwd string, out io.Writer)
 		}
 	}
 	return Result{ReturnCode: code, CWD: dir}, nil
+}
+
+// commandEnv is the environment one tool call runs in: this process's environment
+// plus the session's own bundle, with mini's settings removed.
+//
+// It is the only place a command environment is built, which is what makes the rule
+// enforceable rather than aspirational. The alternative -- filtering wherever a
+// setting is read -- would have to be repeated at every spawn site, and the audit that
+// found the leak counted three separate paths that each took os.Environ() as-is, one of
+// them a bare &env.Local{Timeout: -1} for detached jobs inheriting the environment
+// through an entirely different call chain. They all arrive here, so there is one
+// filter to read, one to test, and no path that has to be remembered.
+//
+// The session's bundle (the YAML environment.env map: PAGER, LESS, ...) is filtered
+// too, not just what the process inherited: a name carrying the prefix must not arrive
+// from that direction either, even though today's bundle holds none. Both sources land
+// in the same list and the model cannot tell them apart, so neither may carry it.
+func (l *Local) commandEnv() []string {
+	inherited := os.Environ()
+	extra := l.envList()
+	out := make([]string, 0, len(inherited)+len(extra))
+	for _, kv := range inherited {
+		if !isMiniSetting(kv) {
+			out = append(out, kv)
+		}
+	}
+	for _, kv := range extra {
+		if !isMiniSetting(kv) {
+			out = append(out, kv)
+		}
+	}
+	return out
 }
 
 func (l *Local) envList() []string {
