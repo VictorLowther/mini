@@ -92,7 +92,10 @@ obligation with it.
 > carry forward is the weaker and still-useful one: do not add a *new* shipped value for a
 > key that is moving to the database, because a default that no stored value can beat is
 > how a pane ends up write-only — but present-and-below is now harmless, and
-> `context_window: 262144` sitting in the file is no longer a bug waiting to happen.
+> `context_window: 262144` sitting in the file is no longer a bug waiting to happen. And
+> since §11.3 makes the file the *only* default source, the corollary inverts outright: the
+> keys deliberately absent for this reason (`max_concurrent_requests`, `gc.*`) must now
+> **gain** shipped values, or their defaults have no home at all.
 
 **The two rules to carry forward, then, are not "YAML out, database in".** They are:
 the database is where a *remembered* value lives, and YAML/`-c`/flags remain where a
@@ -379,7 +382,10 @@ fire a call early. Fix the comparison at the same moment you decide whether to e
    retry_stop_after_attempt, temperature, parallel_tool_calls, pricing.*,
    max_concurrent_requests}`, `environment.{cwd, timeout}`. `whitelist_actions` is
    comment-only-documented too (`mini.yaml:167`), so this item names one of its two
-   instances. The file is not the complete surface it presents itself as.
+   instances. The file is not the complete surface it presents itself as. Under §11.3 this
+   stops being a documentation complaint and becomes the work list: most of those 17 keys
+   must gain a shipped default, and the few that must not are enumerated there, so the pass
+   can be checked rather than eyeballed.
 10. **`.env` duplicate-key asymmetry**: `SetEnvValue` replaces the *first* matching line
     and breaks (`dotenv.go:66-72`) while `LoadEnv` honours the *last* (`:34`), and
     `DeleteEnvValue` removes *all* matches (`:86-91`). A `.env` with a duplicated key
@@ -1091,3 +1097,77 @@ evidence above), or `.env` stays as a legacy source for the bootstrap pair only.
 determines whether steps 1–2 of §7 still need `writeLines` mode fixes and whether `mini
 config` keeps any subject at all — and it is the last architectural question in this
 document. Everything else in §10.6 is ready to build.
+
+### 11.3 The embedded `mini.yaml` is the single source of defaults
+
+Settled: the file must **always be present**, and it must carry the default for every
+setting where a default is reasonable at all. That answers §11.1's drift question by naming a
+winner — the file — so the Go constants below stop being a second authority.
+
+**Today the file is not always present, and that is a live bug rather than a design gap.**
+`buildConfig` loads it only inside `if len(specs) == 0` (`main.go:1135-1138`), so any `-c`
+*replaces* it — and `-c`'s own help admits it: "replaces the default mini.yaml" (`:169`). One
+`key=value` therefore discards all 10 KB of prompt templates. Reproduced:
+
+    $ mini -p -t hi -c agent.mode=yolo
+    mini: the agent config needs system_template and instance_template
+    $ mini -p -t hi -c mini -c agent.mode=yolo      # works
+
+The second form is what README:34 teaches (`./mini -c mini.yaml -c model.max_tokens=2048`),
+so the workaround is documented rather than missing — but under §11 the leading
+`-c mini.yaml` has nothing left to name, so that recipe has to change regardless. The
+directive supplies the real fix: **load the embedded file first, unconditionally, and merge
+declared layers over it.** `-c` becomes an override instead of a replacement, the fatal
+lone-`-c` case disappears, and the `-c <path|name>` spec forms retire with it as §11.1
+planned. Note this also repairs §1's qualification list: once the file is always the base
+layer, "a spec written before the config name loses to it" stops describing anything a user
+can write, because there is no config name to write.
+
+**Sixteen default values currently live in code, and the file is meant to own them.** The
+duplication is the immediate problem; `compact_threshold_ratio` is stated three times.
+
+| value | in Go | in `mini.yaml` | action |
+|---|---|---|---|
+| `agent.compact_threshold_ratio` 0.9 | `agent.go:117` **and** `compaction.go:73` | `:23` | delete both constants |
+| `agent.compact_keep_tokens` 40000 | `agent.go:118` | `:24` | delete |
+| `agent.compact_summary_max_tokens` 16384 | `agent.go:119` | `:25` | delete |
+| `agent.context_window` 262144 | `model/info.go:42` | `:22` | delete the const; the file's value becomes the last resort behind server discovery |
+| `agent.max_parallel_calls` 4 | `agent.go:2120` | `:21` says `0`, meaning "use the constant" | ship `4` in the file and drop the two-layer encoding; keep negative-means-whole-batch, which is a real rule |
+| `agent.mode` `confirm` | `agent.go:112` | `:166` | delete the const |
+| `model.max_concurrent_requests` 4 | `model/gate.go:24` | **absent deliberately** (§1) | **add to the file** — the reason for omitting it is gone |
+| `model.base_url` `http://127.0.0.1:1234` | `model/sushi.go:23` | absent | **add.** This inverts `saveSetup`'s rule about never freezing the default endpoint into the config (`main.go:509-512`), and with it `TestSaveSetupLeavesTheDefaultEndpointUnwritten` |
+| `model.retry_stop_after_attempt` 10 | `model/sushi.go:136` | absent | add |
+| `environment.timeout` 30 s | `env/local.go:20` | absent | add |
+| `gc.keep_per_project` 3, `gc.idle_days` 15 | `session/gc.go:48-49` | absent deliberately | add — a retention policy is precisely what a default belongs in |
+| `max_consecutive_format_errors` 3, `confirm_exit` true, `compact_enabled` true | `agent.go:110,114,116` | absent | add (`compact_enabled` is already documented at `mini.yaml:13-14`, which is §6.9's original complaint) |
+| `agent.whitelist_actions` none | `agent.go:113` | comments only at `:167-180` | add `[]` explicitly: a written-down empty whitelist beats an absent nil for a key whose absence means "ask about everything" |
+| `ui.thinking_shown` collapsed, window 960×720 | `ui/prefs.go:59` | absent | add, if GUI state is to be pane-editable at all (§8.3) |
+
+**The boundary of "reasonable", written down because otherwise this pass over-reaches.**
+Five kinds of key must stay out of the file:
+
+- **Presence-gated keys, where a default changes the wire protocol.**
+  `model.temperature` and `model.parallel_tool_calls` are read as
+  `if _, ok := cfg["temperature"]; ok` (`model/sushi.go:111`, `:121`) and sent as pointers
+  omitted when unset (`:546`, `:549`). Give them a value in `mini.yaml` and mini starts
+  sending a temperature with **every request**, changing sampling on servers that were
+  choosing for themselves. This is the sharpest trap in the whole change: adding a default
+  here is silently *not* a no-op.
+- **Secrets** — `model.api_key`. Never a default; §5 is why.
+- **Identity of the run** — `agent.output_path`, `environment.cwd`. Their emptiness means
+  "this run did not say", which no shipped value can express.
+- **The first-run signal** — `model.model_name` absent is load-bearing: `needsFirstTimeSetup`
+  is `NewSushi(...).Model == ""` (`main.go:1410-1414`). Ship a default and no fresh install
+  ever sees the setup pane, which is the opposite of GUI-first.
+- **Properties of an endpoint, not of mini** — `model.pricing.*`. A shipped price would be an
+  invented one; §3 already argues these belong keyed by endpoint.
+
+**Make the invariant checkable or it will not survive.** "Always present, complete where
+reasonable" is one test: walk the keys the Go code reads — the 44
+`config.String/Int/Bool/Float/Sub` sites of §8.2.1 *are* that list, and they are enumerable
+by grep — assert the embedded map answers each, and keep an explicit named allow-list for the
+deliberately-absent keys above, so a new setting with no default fails a build instead of
+resolving to a zero value nobody chose. That allow-list is also where `temperature` and
+`model_name` get recorded as *intentionally* missing, which is the actual defect this section
+exists to close: today seventeen read keys have no YAML entry and nothing anywhere says
+whether that was a decision or an oversight.
