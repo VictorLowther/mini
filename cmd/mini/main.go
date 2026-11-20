@@ -993,12 +993,9 @@ func buildRun(o *options, stdin *os.File, stdout io.Writer, logTarget *ui.LogTar
 	// A store that cannot be opened is still fatal -- a transcript source of truth
 	// that silently stopped recording is worse than a run that refuses to start. It
 	// only refuses to start one step earlier.
-	if _, err := config.EnsureStateDir(); err != nil {
-		return nil, fmt.Errorf("session store: %w", err)
-	}
-	store, err := session.Open(config.SessionDB(), config.ToolCallResultsDir())
+	store, err := openStore()
 	if err != nil {
-		return nil, fmt.Errorf("session store: %w", err)
+		return nil, err
 	}
 
 	// Then the move, before anything reads configuration: a first GUI start after

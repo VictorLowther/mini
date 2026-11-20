@@ -44,6 +44,25 @@ var envToSetting = map[string]string{
 // the migration unreviewable by anyone but the person who ran it.
 const migratedDotEnvName = ".env.migrated"
 
+// openStore finds and opens the session store from any entry point, and being one
+// function is the whole fix for survey 6.2 and 6.18: `buildRun` called the loader and
+// EnsureStateDir, `mini sessions` and `mini config` called neither, so a state
+// directory named in configuration sent the GUI to one database and the history
+// commands to another, and the history commands could not even create theirs on a
+// machine mini had never run on. Three callers, one order, no path that gets to
+// forget a step.
+func openStore() (*session.Store, error) {
+	bootstrapFromDotEnv()
+	if _, err := config.EnsureStateDir(); err != nil {
+		return nil, fmt.Errorf("session store: %w", err)
+	}
+	store, err := session.Open(config.SessionDB(), config.ToolCallResultsDir())
+	if err != nil {
+		return nil, fmt.Errorf("session store: %w", err)
+	}
+	return store, nil
+}
+
 // bootstrapFromDotEnv honours MINI_STATE_DIR from the global file, and it is the only
 // key the retired file can still supply. It has to run BEFORE the store opens,
 // because it says where the store is -- that is the whole content of survey 4's

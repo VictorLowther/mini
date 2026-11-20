@@ -11,7 +11,6 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"github.com/VictorLowther/mini/config"
 	"github.com/VictorLowther/mini/host"
 	"github.com/VictorLowther/mini/session"
 )
@@ -133,7 +132,10 @@ func runSessionsCommand(args []string, stdout io.Writer) error {
 // they mean: the repository (or working directory) the command runs in, the same
 // identity `mini -r` resolves against.
 func sessionsScope() (*session.Store, string, error) {
-	store, err := session.Open(config.SessionDB(), config.ToolCallResultsDir())
+	// Through the one opener, so this path stops a state directory in
+	// configuration the same way the GUI does and can create the store on a machine
+	// mini has never run on (survey 6.2, 6.18).
+	store, err := openStore()
 	if err != nil {
 		return nil, "", err
 	}

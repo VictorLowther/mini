@@ -50,12 +50,9 @@ func runConfigCommand(args []string, stdin *os.File, stdout io.Writer) error {
 	// not an afterthought -- which also fixes the entry point that could not create
 	// it (6.18: `mini sessions` opened a database on a machine that had never run
 	// mini and failed with an lstat, because only buildRun called EnsureStateDir).
-	if _, err := config.EnsureStateDir(); err != nil {
-		return fmt.Errorf("session store: %w", err)
-	}
-	store, err := session.Open(config.SessionDB(), config.ToolCallResultsDir())
+	store, err := openStore()
 	if err != nil {
-		return fmt.Errorf("session store: %w", err)
+		return err
 	}
 	defer store.Close()
 	if err := migrateDotEnv(store); err != nil {
