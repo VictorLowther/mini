@@ -17,7 +17,7 @@ act on, and **§11 is the target architecture** those rules resolve into: no on-
 the embedded file as defaults, `-c` and env above the database, and the database below them.
 Where §11 and §10 disagree, §11 is the later word.
 
-Line references are to the tree at commit `7a838cf`, which is where the GUI-first default, the setup pane and the tab-restore column all
+Line references are to the tree at commit `af77c0f`, which is where the GUI-first default, the setup pane and the tab-restore column all
 became the code rather than a proposal. Re-verify a line number before quoting it into a
 change: this document cites about a hundred of them, and a survey is only ever as current
 as the commit it was read against.
@@ -33,7 +33,9 @@ as the commit it was read against.
 
 The resolution order for a model key is **flag > later `-c` specs > merged YAML >
 earlier `-c` specs > env > hardcoded default**. Flags and later `-c` specs win because
-`config.Merge` puts overrides last (`main.go:1168`).
+`config.Merge` puts overrides last (`main.go:1168`). The base layer beneath it is now unconditional
+(`c0d3ffd`) and the environment is a tier rather than a `def` argument (`af77c0f`), so
+part of this ladder is live code; what is still only prose is marked in §11.4.
 
 The order is not the clean total chain it first looks like, and three qualifications have
 to travel with it:
@@ -1187,3 +1189,27 @@ resolving to a zero value nobody chose. That allow-list is also where `temperatu
 `model_name` get recorded as *intentionally* missing, which is the actual defect this section
 exists to close: today seventeen read keys have no YAML entry and nothing anywhere says
 whether that was a decision or an oversight.
+
+### 11.4 Implementation status
+
+Two commits have landed against this plan, and the second exists because the first would
+have been wrong without it.
+
+| state | what |
+|---|---|
+| **done** `c0d3ffd` | The embedded file is always the base layer; `-c` overrides rather than replaces (§11.3, §6.22). |
+| **done** `af77c0f` | The declared environment is a tier: one table (`cmd/mini/envlayer.go`), merged above the defaults and below `-c`. Five variables moved out of `def` arguments, which is where they were silently losing. |
+| **done** `af77c0f` | `mini.yaml` completed over the keys where a default is safe, plus the two invariant tests that keep it complete in both directions (§11.3). |
+| **open, by decision** | `model.max_concurrent_requests` still has no shipped default. `applyConcurrency` ranks any config value above the stored setting and cannot tell a shipped default from a `-c` override, so adding the value would make the stored knob write-only — §1's corollary, still correct in that one corner. The one allow-list entry that is debt rather than design; it is paid by the tier below. |
+| **open** | The stored tiers themselves: `session_settings` (§8.2.2), a store opened before the config merge (§4), and the namespaced key set. This is where the per-session and global rows land, between the defaults and the environment. |
+| **open** | Removing the now-redundant `config.FirstEnv` fallbacks in `model/sushi.go`. Left in place deliberately: they are what makes a literal-map caller behave, and `ui/setup.go`'s probe depends on a caller being able to hand over a map that ignores the ambient environment (§6.11). They go when the tiers are the mechanism rather than the fallbacks. |
+| **open** | Rule 3 (delete the budget variables) and rule 4 (no `MINI_` in a tool call). Both unblocked, neither started — §10.6. |
+| **open** | §11.1's deletions: the `-c` path and name spec forms, `config.Resolve`, `MINI_CONFIG_PATH`, `MINI_CONFIG_DIR`. Deferred until the stored tiers exist, because removing the file layer before the stored layer arrives would leave remembered settings nowhere to go. |
+| **open** | §11.2: whether `.env` survives. Still unanswered, and it has picked up a second consequence: `saveSetup` still calls `os.Setenv`, so a test that runs it leaks the declared tier into every later test in the package. The defaults test now blanks the tier for its own duration rather than measure the ambient environment, which is a fair summary of why the old pattern was hard to see — as a `def` argument, the tier was not readable from outside the call that used it. |
+
+The ordering lesson belongs in the file: the plan said complete the defaults, then build
+the tiers, and completing the defaults first produced an immediate failure — an exported
+`MINI_BASE_URL` losing to a shipped default, because the environment had only ever been a
+fallback and a fallback cannot beat a value that is present. That was the right outcome of
+doing defaults first. It turned an invisible structural inversion into a red test in the
+same commit that made the inversion matter, which is worth more than a reviewed design.
