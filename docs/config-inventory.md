@@ -45,7 +45,7 @@ to travel with it:
   (`model/sushi.go:102-107`, `config/get.go:36-39`), but
   `MINI_MODEL_RETRY_STOP_AFTER_ATTEMPT` is a separate fallback consulted *after* the
   config value (`model/sushi.go:129-137`), and the env-only keys sit **above** the YAML
-  layer entirely: `MINI_CONFIG_PATH` chooses which file loads (`main.go:1209`),
+  layer entirely: `MINI_CONFIG_PATH` chooses which file loads **when no `-c` was given** (`main.go:1209`, `:1136-1138`),
   `MINI_CONFIG_DIR` chooses where it is found (`config/config.go:63`), and
   `MINI_CONFIGURED` short-circuits first-run setup against the merged config (`main.go:1411`)
   — plus `MINI_SILENT_STARTUP` (`:1333`), the two global limits (`model/stats.go:33-34`)
@@ -424,6 +424,17 @@ fire a call early. Fix the comparison at the same moment you decide whether to e
     with no filter (`session/store.go:851-857`). It is listed here because it belongs to the
     bug inventory rather than to a disposition table — and because it is the one item on
     this list that GUI-first operation *creates* instead of merely revealing.
+21. **A `configs/` directory in the launch cwd replaces the system config wholesale.**
+    `config.Resolve`'s third candidate is `configs/<spec>` read from the **working
+    directory** before the embedded copy (`config/config.go:66-79`), so any local file
+    there becomes the entire configuration — `agent.mode`, `agent.whitelist_actions`,
+    every prompt template — with nothing merged back from the shipped `mini.yaml`.
+    Reproduced (see §9.6). This is a confirmation-policy decision made by a directory,
+    which means a cloned repository can set yolo for whoever runs mini in it, and it is the
+    one finding here that touches the security boundary rather than the storage one. If the
+    embedded default is to remain a real default under §10, this candidate has to go, or
+    be demoted to an explicit opt-in; note it also makes the *system default* tier depend on
+    where the process was started, which no tier in the chain should.
 
 ## 7. Proposed shape
 
@@ -645,7 +656,7 @@ and it is one of the four keys both wizards exist to produce.
 | variable | read at | note |
 |---|---|---|
 | `MINI_BASE_URL` | `model/sushi.go:97` | fallback for `model.base_url`; written by both wizards. Missing entirely from §3 |
-| `MINI_CONFIG_PATH` | `main.go:1209` | chooses *which YAML loads*, so it outranks the file layer. Belongs in §4 beside `MINI_GLOBAL_CONFIG_DIR` |
+| `MINI_CONFIG_PATH` | `main.go:1209` | the *default spec* when no `-c` was given — a file name, not a setting. Belongs in §4 beside `MINI_GLOBAL_CONFIG_DIR`; see §9.6 |
 | `MINI_CONFIG_DIR` | `config/config.go:63` | chooses where it is found |
 | `MINI_CONFIGURED` | `main.go:1411` | the sentinel gating first-run setup; written at `:543`, `:1497`; truthy on presence (§6.12) |
 | `MINI_SILENT_STARTUP` | `main.go:1333` | unlisted here until now |
@@ -700,7 +711,7 @@ is a second, dead copy of the loader and is excluded as dead code (§6.8).
 |---|---|---|---|---|
 | `MINI_GLOBAL_CONFIG_DIR` | which `.env` is read at all | `config/dir.go:13` | no | **stays env, permanently.** It selects the file that would select it; no layer can hold it (§4) |
 | `MINI_STATE_DIR` | where the database *is* | `config/dir.go:48` | no | **stays env, and `.env` keeps supplying it** — the run path already honours it from there (proved in §9.6). Fix the two paths that do not load it (§6.2, §6.18) |
-| `MINI_CONFIG_PATH` | which YAML loads | `main.go:1209` | no | **stays env.** Ranks above the YAML layer by construction (§1) |
+| `MINI_CONFIG_PATH` | the **default config spec** — a path or bare name, `.yaml` forced | `main.go:1209`, via `defaultConfigSpec` | no | **stays env.** Not an override at all: `buildConfig` consults it only when no `-c` was passed (`:1136-1138`), so any `-c` makes it inert (§9.6). It names a file; it stores no settings |
 | `MINI_CONFIG_DIR` | where a YAML spec is searched | `config/config.go:63` | no | **stays env**, same reason |
 | `MINI_MODEL_NAME` | which model | `model/sushi.go:102`, wizard prefill `main.go:1477` | yes: both wizards, `mini config set` | **→ DB** `provider.model`. Keep the var as a deprecated fallback for one release; `-m` stays an override |
 | `MINI_BASE_URL` | which server | `model/sushi.go:97` | yes: both wizards, `mini config set` | **→ DB** `provider.base_url`. Read once, but in two steps: `:97-100` resolves env-or-`DefaultBaseURL` into `base`, and `:104` uses that as the `def` argument — so a `base_url` in the config map outranks it, unlike the model name which has no such local default |
@@ -822,7 +833,38 @@ and rebuilt per session (`host/host.go:784-797`). Any design for "what may a com
 environment contain" has to speak about both, because `local.go:167` concatenates them and
 the model sees one environment.
 
-### 9.6 One variable, two databases — reproduced
+### 9.6 What a config spec is, and the shadow it casts
+
+Both `MINI_CONFIG_PATH` and `-c` name a **spec**, and `config.Resolve`
+(`config/config.go:56-80`) turns one into bytes by trying three candidates in order: the
+literal path, `$MINI_CONFIG_DIR/<spec>`, then `configs/<spec>` — where that last one is
+checked **on disk relative to the working directory first**, and against the embedded
+`configs/` only if the file-system read misses. Three consequences, none of which the
+survey stated:
+
+- **The working directory is part of the system-default tier.** A `configs/mini.yaml` in
+  the directory mini was launched from *replaces* the embedded file; nothing is merged with
+  the shipped copy. Reproduced: with such a file in the cwd, startup dies with
+  `mini: the agent config needs system_template and instance_template`, because the local
+  file had become the whole configuration. That file can set `agent.mode: yolo` and
+  `agent.whitelist_actions` just as easily, so **a cloned repository that ships a
+  `configs/` directory can choose the confirmation policy of anyone who runs mini inside it**
+  (§6.21). GUI-first makes this sharper, not less: the window is launched by double-click
+  or `mini` in whatever directory a human happened to be standing in, and its cwd is also
+  the project it opens.
+- **`MINI_CONFIG_PATH` is a default, not an override.** Any `-c` suppresses it entirely.
+  With both pointed at nonexistent files the error names only the `-c` spec
+  (`could not find config file for "/nope/theirs.yaml" (…)`) and the variable never
+  appears, because `buildConfig` reads it inside `if len(specs) == 0`. So it is more
+  accurate to say the variable *supplies the spec the user did not give* than that it
+  selects the config, and a pane or script that sets it alongside `-c` will see it ignored.
+- **A spec replaces wholesale, and `.yaml` is forced on it.** `forceYAMLSuffix` rewrites the
+  final element's extension rather than appending, so `foo.json` becomes `foo.yaml`;
+  `defaultConfigSpec` trims `.yaml` off the env value and `Resolve` puts it straight back.
+  Both halves are upstream's `pathlib.with_suffix` idiom, and both are invisible to someone
+  typing the value into `.env`.
+
+### 9.7 One variable, two databases — reproduced
 
 The asymmetry §6.2 asserts is worth seeing, because it is the clearest argument for why the
 migration must call the loader in *every* entry point, and because the fix is not one line.
@@ -903,13 +945,21 @@ than adding a sixth tier each time.
   exception: per-session beats global beats the shipped 262144. The corollary is that a
   per-session override of a discovered value must be explicit, or the pane will show a
   number nobody chose.
-- **A YAML file named by `MINI_CONFIG_PATH` is a declared choice, not a default.** The
-  *variable* is bootstrap (rule 2) and lives in the env tier; the *file it selects* is the
-  user's own text and must rank with the flags tier, or a hand-written config would be
-  silently outranked by settings the user made through a GUI months ago. Only the
-  **embedded** `mini.yaml` is a system default. This is the one point where the rule as
-  given needed an interpretation: if the intent was that any YAML ranks at the bottom,
-  user-selected config files become decorative, and nothing in §1–§9 suggests that.
+- **A file named by `MINI_CONFIG_PATH` is not a thing the chain has to place, and the
+  question behind it is worse.** Checked against the code: the variable holds no settings
+  at all — it is the *default spec* (`defaultConfigSpec`, `main.go:1206-1213`, `.yaml`
+  forced), it is consulted only when no `-c` was passed (`buildConfig`, `:1136-1138`), and
+  what it names arrives through `config.Resolve` (`config/config.go:56-80`) into the
+  **same merged map** as the embedded file. So the real problem is that there is no
+  shipped-default-versus-user-declared distinction in the code to place: `-c a.yaml`,
+  `MINI_CONFIG_PATH=a.yaml` and the embedded `mini.yaml` all collapse into one
+  `map[string]any` through `config.Merge`, and `applyConcurrency`'s "config beats the store"
+  cannot tell the three apart because nothing keeps them separate. Rule 1's top tier and
+  bottom tier therefore **cannot both be implemented on the current structure**: either
+  `buildConfig` holds the shipped default in its own map and merges declared layers over it,
+  or resolution has to carry provenance per key. The first is contained; the second is not.
+  This replaces the earlier framing, which asked which tier a named file belonged to as
+  though the distinction already existed. See §9.6 for the resolution order itself.
 - **`environment.env` (PAGER, LESS, …) is a bundle, not a setting.** It belongs to the
   command environment of a session, and rule 4 is a constraint on that channel too: a name
   starting `MINI_` must not arrive there either, even though the bundle is YAML rather than
