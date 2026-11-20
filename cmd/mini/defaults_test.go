@@ -143,7 +143,7 @@ func embeddedDefaults(t *testing.T) map[string]any {
 	}
 	// An empty options is what a run with no -c gets, and the base layer is now
 	// loaded unconditionally, so this is the shipped file and nothing else.
-	merged, _, err := buildConfig(&options{})
+	merged, _, err := buildConfig(&options{}, nil)
 	if err != nil {
 		t.Fatalf("the embedded defaults did not load: %v", err)
 	}

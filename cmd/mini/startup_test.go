@@ -96,7 +96,7 @@ func envFile(t *testing.T) map[string]string {
 // the configuration it is about to run with genuinely needs the wizard.
 func mustMerge(t *testing.T, o *options) map[string]any {
 	t.Helper()
-	merged, _, err := buildConfig(o)
+	merged, _, err := buildConfig(o, nil)
 	if err != nil {
 		t.Fatalf("buildConfig: %v", err)
 	}
@@ -487,7 +487,7 @@ func TestDeleteSessionsAnswersEveryId(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parseFlags: %v", err)
 	}
-	merged, _, err := buildConfig(o)
+	merged, _, err := buildConfig(o, nil)
 	if err != nil {
 		t.Fatalf("buildConfig: %v", err)
 	}

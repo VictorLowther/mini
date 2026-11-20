@@ -547,7 +547,7 @@ func (r *miniRun) saveSetup(p ui.SetupProvider) error {
 	// Re-merge exactly as buildRun does after the terminal wizard returns: the
 	// endpoint typed a moment ago has to reach the session the human opens next, not
 	// only the next process.
-	merged, _, err := buildConfig(r.O)
+	merged, _, err := buildConfig(r.O, r.Store)
 	if err != nil {
 		return err
 	}
@@ -976,8 +976,28 @@ type miniRun struct {
 func buildRun(o *options, stdin *os.File, stdout io.Writer, logTarget *ui.LogTarget, openPrimary bool) (r *miniRun, err error) {
 	loadGlobalEnv()
 
-	merged, configName, err := buildConfig(o)
+	// The store opens BEFORE the configuration is assembled, because remembered
+	// settings are one of the tiers that assembles it (cmd/mini/layers.go). It used
+	// to be the other way round -- config, then store -- which is exactly why
+	// applyConcurrency exists as a resolver run after the merge: it reads a database
+	// on a map that had already been built without it. Nothing here needs the config
+	// in order to open the store, and the store's location comes from
+	// MINI_STATE_DIR, which the line above has just settled.
+	//
+	// A store that cannot be opened is still fatal -- a transcript source of truth
+	// that silently stopped recording is worse than a run that refuses to start. It
+	// only refuses to start one step earlier.
+	if _, err := config.EnsureStateDir(); err != nil {
+		return nil, fmt.Errorf("session store: %w", err)
+	}
+	store, err := session.Open(config.SessionDB(), config.ToolCallResultsDir())
 	if err != nil {
+		return nil, fmt.Errorf("session store: %w", err)
+	}
+
+	merged, configName, err := buildConfig(o, store)
+	if err != nil {
+		_ = store.Close()
 		return nil, err
 	}
 
@@ -993,27 +1013,18 @@ func buildRun(o *options, stdin *os.File, stdout io.Writer, logTarget *ui.LogTar
 	// question in its own pane, where the human can see it.
 	if openPrimary && needsFirstTimeSetup(merged) {
 		if err := runFirstTimeSetup(stdin, stdout); err != nil {
+			_ = store.Close()
 			return nil, err
 		}
 		// The wizard exports what it wrote into this process, so re-merge: the
 		// answer typed a moment ago has to reach this run, not only the next one.
-		if merged, configName, err = buildConfig(o); err != nil {
+		if merged, configName, err = buildConfig(o, store); err != nil {
+			_ = store.Close()
 			return nil, err
 		}
 	}
 	modelCfg := config.Sub(merged, "model")
 	envCfg := config.Sub(merged, "environment")
-
-	// A store that cannot be opened is fatal: a transcript source of truth
-	// that silently stopped recording is worse than a run that refuses to
-	// start.
-	if _, err := config.EnsureStateDir(); err != nil {
-		return nil, fmt.Errorf("session store: %w", err)
-	}
-	store, err := session.Open(config.SessionDB(), config.ToolCallResultsDir())
-	if err != nil {
-		return nil, fmt.Errorf("session store: %w", err)
-	}
 
 	// The bound on in-flight chat completions is resolved before any session can
 	// ask a question, from the stored preference or the config or the default
@@ -1131,7 +1142,7 @@ func exitCode(info map[string]any, err error) int {
 
 // buildConfig resolves the -c specs left to right and merges the CLI flags on
 // top as UNSET-padded overrides, like run/mini.py.
-func buildConfig(o *options) (map[string]any, string, error) {
+func buildConfig(o *options, store settingsStore) (map[string]any, string, error) {
 	// The shipped defaults are the base layer, always, and -c layers over
 	// them. It used to be the opposite: the embedded file was loaded only when
 	// no spec was given, so a single `-c agent.mode=yolo` discarded all of
@@ -1153,7 +1164,7 @@ func buildConfig(o *options) (map[string]any, string, error) {
 	// shipped defaults, then the stored settings (per-session over global, once they
 	// exist here), then the environment, then -c specs, then the parsed flags.
 	// docs/config-inventory.md §10.2 is the rule; this is its only implementation.
-	maps := []map[string]any{base, envConfigLayer()}
+	maps := []map[string]any{base, settingsConfigLayer(store), envConfigLayer()}
 	for _, spec := range o.configSpecs {
 		m, err := config.FromSpec(spec)
 		if err != nil {

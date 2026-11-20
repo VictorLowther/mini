@@ -13,7 +13,7 @@ import (
 
 func providerOf(t *testing.T, o *options) model.Sushi {
 	t.Helper()
-	merged, _, err := buildConfig(o)
+	merged, _, err := buildConfig(o, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -80,7 +80,7 @@ func TestNonsenseEnvNumberIsUnset(t *testing.T) {
 	// for idle_days and for the same reason: the destructive reading of a typo is
 	// the worse one.
 	t.Setenv("MINI_MODEL_RETRY_STOP_AFTER_ATTEMPT", "soon")
-	merged, _, err := buildConfig(&options{})
+	merged, _, err := buildConfig(&options{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -102,7 +102,7 @@ func TestBuildConfigWithoutSpecsUsesEmbeddedMini(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	merged, name, err := buildConfig(o)
+	merged, name, err := buildConfig(o, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -129,7 +129,7 @@ func TestBuildConfigSpecsOverlayTheDefault(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	merged, name, err := buildConfig(o)
+	merged, name, err := buildConfig(o, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -162,7 +162,7 @@ func TestBuildConfigSingleOverrideKeepsThePrompts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	merged, _, err := buildConfig(o)
+	merged, _, err := buildConfig(o, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -184,7 +184,7 @@ func TestBuildConfigOldDocumentedRecipeStillRuns(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	merged, name, err := buildConfig(o)
+	merged, name, err := buildConfig(o, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -202,7 +202,7 @@ func TestBuildConfigCLIFlagsWin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	merged, _, err := buildConfig(o)
+	merged, _, err := buildConfig(o, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -220,7 +220,7 @@ func TestBuildConfigCLIFlagsWin(t *testing.T) {
 
 func TestExitImmediatelySetsConfirmExitFalse(t *testing.T) {
 	o, _ := parseFlags([]string{"--exit-immediately"})
-	merged, _, err := buildConfig(o)
+	merged, _, err := buildConfig(o, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -31,6 +31,87 @@ import (
 // microseconds; the cap exists for the locked-database case.
 const settingTimeout = 2 * time.Second
 
+// AllSettings returns every remembered key. The table has been enumerable since
+// it was the only way to answer "what does mini remember about me" -- which, when
+// the store held three GUI keys, was a rhetorical question, and is not any more
+// now that provider settings arrive in it. The caller must be able to redact:
+// use IsSecretSetting, because a list that prints values prints credentials too.
+func (s *Store) AllSettings() (map[string]string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), settingTimeout)
+	defer cancel()
+	rows, err := s.db.QueryContext(ctx, `SELECT key, value FROM settings ORDER BY key`)
+	if err != nil {
+		return nil, fmt.Errorf("session store: settings: %w", err)
+	}
+	defer rows.Close()
+	out := map[string]string{}
+	for rows.Next() {
+		var k, v string
+		if err := rows.Scan(&k, &v); err != nil {
+			return nil, fmt.Errorf("session store: settings scan: %w", err)
+		}
+		out[k] = v
+	}
+	return out, rows.Err()
+}
+
+// SetSettingValues writes several keys in one transaction.
+//
+// The single-key SetSetting is capped at settingTimeout per call, and that cap is
+// what keeps a busy database from hanging a window -- but a settings pane saves a
+// FORM, and a dozen sequential calls is a dozen caps on the calling goroutine.
+// Behind another process holding the write lock for the full 30s busy_timeout, that
+// is not a slow keystroke, it is a dead window (survey 4). One transaction costs
+// the lock once and either all of the pane's changes land or none of them do, which
+// is also the only honest answer to a Save button.
+func (s *Store) SetSettingValues(values map[string]string) error {
+	if len(values) == 0 {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), settingTimeout)
+	defer cancel()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("session store: settings batch: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	stmt, err := tx.PrepareContext(ctx,
+		`INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?)
+			ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`)
+	if err != nil {
+		return fmt.Errorf("session store: settings batch prepare: %w", err)
+	}
+	defer stmt.Close()
+	now := time.Now().UnixMilli()
+	for k, v := range values {
+		if _, err := stmt.ExecContext(ctx, k, v, now); err != nil {
+			return fmt.Errorf("session store: settings batch %q: %w", k, err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("session store: settings batch commit: %w", err)
+	}
+	return nil
+}
+
+// IsSecretSetting reports keys whose value must never be printed, logged, or
+// handed to an enumeration caller that echoes what it lists. The marker lives here
+// rather than in a column because the set is a property of the vocabulary, not of a
+// row: `model.api_key` is a credential whoever wrote it, and a schema field an
+// attacker-with-file-access can flip is not a guard.
+//
+// It is deliberately a list of names rather than a pattern: "contains key" would
+// match `monkey_business` and, worse, would silently pass a new secret named
+// something unfishy. A new secret key has to appear here to be redacted, which is
+// the failure direction worth choosing.
+func IsSecretSetting(key string) bool {
+	switch key {
+	case "model.api_key":
+		return true
+	}
+	return false
+}
+
 // SetSetting writes one global key, creating or replacing it.
 func (s *Store) SetSetting(key, value string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), settingTimeout)
