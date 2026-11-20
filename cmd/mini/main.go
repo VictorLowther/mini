@@ -1148,7 +1148,12 @@ func buildConfig(o *options) (map[string]any, string, error) {
 	if err != nil {
 		return nil, "", err
 	}
-	maps := []map[string]any{base}
+	// The tiers, bottom up, and Merge takes them later-wins -- so the call at the
+	// bottom of this function reads exactly like the precedence rule it implements:
+	// shipped defaults, then the stored settings (per-session over global, once they
+	// exist here), then the environment, then -c specs, then the parsed flags.
+	// docs/config-inventory.md §10.2 is the rule; this is its only implementation.
+	maps := []map[string]any{base, envConfigLayer()}
 	for _, spec := range o.configSpecs {
 		m, err := config.FromSpec(spec)
 		if err != nil {

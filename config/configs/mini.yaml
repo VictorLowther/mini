@@ -13,16 +13,24 @@ agent:
   # to stop automatic compaction altogether use compact_enabled: false (manual
   # /compact still works). 0 here means only "no local opinion".
   # Tool calls issued in one response are executed at the same time. This bounds
-  # how many run at once: 0 (here) means agent.DefaultMaxParallelCalls, a
-  # negative value starts the whole batch at once, and a batch is never given
-  # more workers than it has actions. Raise it on a machine that is idle while
-  # the model batches reads and greps; lower it to 1 to get the old serial loop
-  # back, which is the same transcript either way.
-  max_parallel_calls: 0
+  # how many run at once; a batch is never given more workers than it has
+  # actions. Raise it on a machine that is idle while the model batches reads and
+  # greps; lower it to 1 to get the old serial loop back, which is the same
+  # transcript either way. A negative value starts the whole batch at once, and
+  # 0 means "fall back to agent.DefaultMaxParallelCalls" -- kept as an accepted
+  # value for anyone who writes it, but no longer how the default is spelled:
+  # this file is the source of defaults, so the number says 4 (see
+  # docs/config-inventory.md §11.3).
+  max_parallel_calls: 4
   context_window: 262144
   compact_threshold_ratio: 0.9
   compact_keep_tokens: 40000
   compact_summary_max_tokens: 16384
+  # Whether compaction may run by itself at all. False stops the loop from ever
+  # summarizing on its own while /compact still works, which is what a
+  # long-lived conversation chooses when its verbatim history is worth more than
+  # the latency of the turn that loses it.
+  compact_enabled: true
   system_template: |
     You are a helpful assistant that can interact with a computer.
 
@@ -178,7 +186,28 @@ agent:
   # authorized to do exactly that. Valid values for mode are human, confirm, yolo;
   # any other value is rejected at startup rather than silently disabling prompts.
   # See docs/whitelist-gate-hardening.md before changing this semantics.
+  # Shipped as an explicit empty list. An absent key and an empty list are the
+  # same answer to the code -- nothing skips confirmation -- but only one of
+  # them is legible to a reader, and this is the setting whose default is "ask a
+  # human about every command".
+  whitelist_actions: []
+  # How many consecutive replies that are not a usable tool call the loop
+  # tolerates before it stops and hands the session to the human. The breaker
+  # exists because a stuck model is otherwise an unbounded bill, and because the
+  # alternative to giving up is repeating one's own last mistake forever.
+  max_consecutive_format_errors: 3
+  # Whether the end of a run asks before the program quits. --exit-immediately
+  # sets it false for one run; scripts that read the transcript never see the
+  # question either way, since there is no terminal to answer in.
+  confirm_exit: true
 environment:
+  # Seconds one command may run before it is killed. 0 here would mean
+  # env.DefaultTimeout and a negative value means no deadline, which is what a
+  # detached background job gets; the number is spelled out so the limit is
+  # visible in the file that sets it rather than in a constant elsewhere.
+  timeout: 30
+  # cwd is absent on purpose: empty means "the directory the session was opened
+  # in", which is a fact about the run and not a default mini could ship.
   env:
     PAGER: cat
     MANPAGER: cat
@@ -186,6 +215,38 @@ environment:
     PIP_PROGRESS_BAR: 'off'
     TQDM_DISABLE: '1'
 model:
+  # Which server to talk to when nothing else says. This is a default and not a
+  # lock: the embedded file sits at the bottom of the precedence chain
+  # (docs/config-inventory.md §10), so a flag, an environment variable or a
+  # stored setting all outrank it, and `-m`/`--url` remain the per-run override.
+  #
+  # model_name is deliberately absent. An unset model is not a missing default,
+  # it is the signal that opens the first-run setup pane -- needsFirstTimeSetup
+  # asks exactly that question -- so shipping a name would mean no fresh install
+  # ever gets asked what it wants to talk to. api_key is absent for a louder
+  # reason: it is a credential, and this file is embedded in a distributed
+  # binary. Neither belongs in a default.
+  base_url: http://127.0.0.1:1234
+  # Tokens a single response may generate. 0 means "the server decides", which is
+  # also what an absent key means; it is written down so the answer is legible in
+  # the file rather than implied by its silence.
+  max_tokens: 0
+  # How deep the model may think before answering. Empty means "do not ask for a
+  # depth at all", which is what a server that has no notion of one expects; it is
+  # written as an empty value rather than omitted because an omitted key and an
+  # empty one behave identically here, and only one of them shows up in this file.
+  reasoning_effort: ''
+  # How many times one request is retried before the run admits the server is
+  # not answering. Counted per call, so a long turn with several requests gets
+  # the budget each time.
+  retry_stop_after_attempt: 10
+  # temperature and parallel_tool_calls are NOT here, and adding them would not
+  # be a no-op: both are sent only when the key is present at all
+  # (model/sushi.go), so a shipped value makes mini send a sampling temperature
+  # with every request and changes behaviour on servers that were choosing it
+  # for themselves. That is the boundary of "have a default for everything" --
+  # some settings' default is the absence. Same reasoning for pricing: a shipped
+  # price would be an invented one, and pricing is a property of an endpoint.
   observation_template: |
     {{- if .output.pending -}}
     {
