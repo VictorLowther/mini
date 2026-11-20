@@ -339,7 +339,7 @@ fixing regardless, since that file may outlive the migration.
    `buildRun` calls it (`main.go:977`). A `MINI_STATE_DIR` set in `.env` therefore
    directs the GUI to one store and `mini sessions`/`rm`/`gc` to `~/.mini`. Any
    DB-backed config must call the loader first, in every entry point.
-3. **Two settings are read and ignored.** **DECIDED — §10: delete both. Not yet done; it is the next change on the list.** `MINI_GLOBAL_CALL_LIMIT` and
+3. **Two settings are read and ignored.** **Closed by `acb4fc5` — both variables, the `Stats` limit fields, the `limitsRead` latch, `envFloat`/`envInt` and `Add`'s error return are deleted.** `MINI_GLOBAL_CALL_LIMIT` and
    `MINI_GLOBAL_COST_LIMIT` produce a limit error from `Stats.Add` (`model/stats.go:40-45`)
    that `model/sushi.go:190` discards; only the test double honours them. They are also
    latched once into the `GLOBAL_STATS` singleton, so they could not be changed live
@@ -755,8 +755,8 @@ is a second, dead copy of the loader and is excluded as dead code (§6.8).
 | `MINI_API_KEY` | `Authorization: Bearer` | `model/sushi.go:103` | yes: both wizards (`os.Setenv` too), `mini config set` | **→ DB with the `secret` marker, and out of the environment entirely** (§5, §8.1). The urgent one |
 | `MINI_THINKING` | reasoning effort sent to server | `model/sushi.go:106` | **no writer at all** | **→ DB** `provider.reasoning_effort`, and rename in the same move — three unrelated things are called "thinking" (§6.7) |
 | `MINI_MODEL_RETRY_STOP_AFTER_ATTEMPT` | retry budget | `model/sushi.go:133` | no | **→ DB** `provider.retry_stop_after_attempt`. Mind the asymmetry in §9.3 |
-| `MINI_GLOBAL_CALL_LIMIT` | process-wide call budget | `model/stats.go:34` | no | **delete** (§10, with the `Stats` limit fields it feeds). A limit nothing checks is worse than no limit |
-| `MINI_GLOBAL_COST_LIMIT` | process-wide cost budget | `model/stats.go:33` | no | **delete**, as above |
+| ~~`MINI_GLOBAL_CALL_LIMIT`~~ | process-wide call budget | `model/stats.go:34` | no | **deleted in `acb4fc5`**, with the fields and the `error` return it fed |
+| ~~`MINI_GLOBAL_COST_LIMIT`~~ | process-wide cost budget | `model/stats.go:33` | no | **deleted in `acb4fc5`**, as above |
 | `MINI_CONFIGURED` | "stop asking the setup question" | `main.go:1411` | yes: `:1500`, `:543` | **delete as a user-facing setting.** Once the provider is a DB row, "is it configured" has a real answer — a row exists or it does not — and a sentinel that can be true while the provider is empty is strictly worse. Honour it for one release for hand-editors, and fix its truthiness while it survives (§6.12) |
 | `MINI_SILENT_STARTUP` | suppress the startup banner | `main.go:1333` | no | **optional `ui.silent_startup`.** It is a genuine preference, but it configures output that only exists for one front end; low value either way |
 | `MINI_DEBUG_LAYOUT` | per-width layout dump | `ui/fyneview.go:28` | no | **stays env, and it is the proof that stage matters:** a package-level `var` is initialised before `main`, so no `.env` can ever reach it |
@@ -1008,9 +1008,9 @@ than adding a sixth tier each time.
   starting `MINI_` must not arrive there either, even though the bundle is YAML rather than
   `.env`. Keep it in the file (§3).
 
-### 10.4 Deletions
+### 10.4 Deletions — done in `acb4fc5`
 
-Rule 3 removes `MINI_GLOBAL_CALL_LIMIT` and `MINI_GLOBAL_COST_LIMIT` and, with them, the
+Rule 3 removed `MINI_GLOBAL_CALL_LIMIT` and `MINI_GLOBAL_COST_LIMIT` and, with them, the
 machinery that pretends to honour them: `Stats.costLimit`, `Stats.callLimit`, `limitsRead`,
 the `envFloat`/`envInt` helpers and the `error` return of `Stats.Add`
 (`model/stats.go:25-66`), the discarded call at `model/sushi.go:190`, and the test double
@@ -1222,8 +1222,8 @@ whether that was a decision or an oversight.
 | done `0da1185` | **The stored tier.** `buildConfig` takes the store and merges defaults → settings → env → `-c` → flags, so the ladder is one call and one vocabulary: a settings row is named by its config path, and a dotted key is the whole contract. Store opened before the merge, which is why `applyConcurrency` ever existed. `AllSettings`, a one-transaction batch writer, and a named secret set. |
 | done `b5c5f25` | **`.env` retired** (§11.2): migrate-once into settings, rename to `.env.migrated`, loader deleted, both wizards writing rows, `mini config` rewritten against the store with type-checked writes, dotenv writers deleted (§6.10 closed by removal), and the store made `0600` at creation and restated on both WAL sidecars at each end of its life. |
 | done `5baaf7f` | One `openStore()` for every entry point (§6.2, §6.18). |
-| open | **Rule 4 — no `MINI_` in a tool call.** Now the only route by which a `MINI_` variable reaches a command environment: a real export by the user, which rule 1 protects as a declared value. `env/local.go:167`, `job/local.go:377` and the bare `&env.Local{Timeout: -1}` at `:566` still take `os.Environ()` unfiltered, and one shared prefix filter across those three is the whole job (§10.5). |
-| open | **Rule 3 — delete the budget variables** (§10.4). Two callers, a behavioural no-op, still not done. |
+| **next** | **Rule 4 — no `MINI_` in a tool call.** Now the only route by which a `MINI_` variable reaches a command environment: a real export by the user, which rule 1 protects as a declared value. `env/local.go:167`, `job/local.go:377` and the bare `&env.Local{Timeout: -1}` at `:566` still take `os.Environ()` unfiltered, and one shared prefix filter across those three is the whole job (§10.5). |
+| done `acb4fc5` | **Rule 3.** The budget variables, their `Stats` fields, the latch, the parse helpers and `Add`'s unread error are gone (§10.4, §6.3), taking the off-by-one with them by deletion rather than repair. |
 | open | **The per-session tier.** `session_settings` as a parallel table (§8.2.2 — not a rebuild of `settings`, whose key is a single-column primary key), merged one position above the global rows. This is what makes "this conversation runs in yolo" a scoped row instead of a column, and it is the last tier in §10.1 without an implementation. |
 | open | `model.max_concurrent_requests` still has no shipped default, and the reason is now much smaller than it was. The merge order means adding `4` to the file would work — a stored row overlays it, a `-c` overlays that — but `applyConcurrency` still resolves the key by hand after the merge and logs which of three sources answered, so shipping the value asks it to derive that source from a map that has since collapsed them. The clean end is to let it read the merged map and log what it finds, which would also delete the last "debt" entry from the allow-list in `defaults_test.go`. |
 | open | Removing the now-redundant `config.FirstEnv` fallbacks in `model/sushi.go`. Deliberate: they are what makes a literal-map caller behave, and `ui/setup.go`'s probe depends on handing over a map that ignores the ambient environment (§6.11). |
