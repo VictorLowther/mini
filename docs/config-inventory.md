@@ -851,6 +851,16 @@ keys "should keep working": **`EDITOR` in `.env` has never worked, on any path**
 reader (`config.go:87`) lives in `mini config`, which is one of the two entry points that
 never calls the loader. Keeping the `.env` reader preserves less than that sentence implies.
 
+> **Done in `1e5dd81`.** The requirement needed one predicate and one call site, not the
+> three the survey counted, because every path that builds a command environment — the
+> interpreter, the real child process at `env/exec_unix.go:68`, the detached jobs, the
+> bare zero-value `Local` — already funnels through `env.Local.Execute`. `commandEnv` is
+> that junction, and the session's own `environment.env` bundle is filtered there too, so
+> the prefix cannot arrive from the YAML side either. The tests are confirmed to fail with
+> the filter reverted, including the `printenv` and `env | grep` cases, which are the only
+> ones that distinguish withholding a variable from execve from merely hiding it from
+> `${X}` — and that distinction is the entire leak.
+
 **Adopted as a requirement (§10): no `MINI_` variable may reach a tool call.** The clean
 fix is the migration itself — stop copying `.env` into the process environment and the
 prefix has nothing to leak — but the directive should also be enforced at the boundary,
@@ -1027,16 +1037,28 @@ sentence and the false one.
 Per-session settings get their own table (rule 1 requires the tier, §8.2.2 requires that it
 not be a rebuild of `settings`), and `MINI_CONFIGURED` dies with the provider move (§9.1).
 
-### 10.5 The filter, and what it does not claim
+### 10.5 The filter, and what it does not claim — done in `1e5dd81`
 
 Rule 4 is enforced where a command environment is built, not where a setting is read,
 because the leak has three separate paths (§5, §9.5) and a fix at the reader would have to
 be repeated at every one of them. One function, called by all three, dropping any name with
 the `MINI_` prefix; a test per path; and a comment saying out loud that this is a prefix
 policy and not a general secret filter, so that nobody reads it as protection against the
-`AWS_ACCESS_KEY_ID` a user exported themselves. The migration will still remove the reason
-any of this is urgent — `.env` copied wholesale into the process environment — but the
-directive stands on its own and should land before that does.
+`AWS_ACCESS_KEY_ID` a user exported themselves. The migration did remove the reason
+any of this was urgent — `.env` copied wholesale into the process environment — and
+`b5c5f25` landed first, which left the filter guarding something narrower than it was
+written for: an exported `MINI_` variable is a declared value that rule 1 protects as
+configuration, and the filter is what stops that declaration from also being an
+instruction to every command the model runs. One existing test had to move its fixtures
+off the namespace (`TestEnvPrecedence`'s `MINI_TEST_VAR`), which is the right outcome for
+the rule and the wrong fixture for that test — and the collision is the evidence that the
+rule is enforced rather than merely recorded.
+
+Residue, named so the next spawn site does not repeat the mistake: `env/uname.go:63`
+still inherits the environment whole. It runs a fixed `uname` with no model-supplied
+argument, so it is a probe rather than a tool call and was left alone deliberately — but
+"no spawn path may take `os.Environ()` unfiltered" is a rule with one honest exception
+sitting in it, and the exception should be known rather than discovered.
 
 ### 10.6 What the directives do to the order at the end of §7
 
@@ -1045,12 +1067,11 @@ depend on the §8.2 fork, on the `session_settings` shape, or on the pane — an
 small, testable and worth shipping first. So they go **ahead of** the numbered steps in
 §7, and those steps keep their relative order:
 
-- **the `MINI_` filter at the command-environment boundary** (§10.5): three call sites,
-  one function, one test per path. This is the only change in the plan that reduces
-  exposure today, with no migration in place, and it does not care that the credential is
-  still in `.env`.
-- **the two limit deletions** (§10.4): a behavioural no-op with two call sites, and it
-  removes the off-by-one and the misleading `error` return without arguing about them.
+- **the `MINI_` filter at the command-environment boundary** (§10.5) — **done `1e5dd81`**,
+  needing one call site rather than the three projected, because the three were symptoms
+  of one junction.
+- **the two limit deletions** (§10.4) — **done `acb4fc5`**, a behavioural no-op with two
+  call sites, the off-by-one and the unread `error` return removed along with them.
 
 Step 2 of §7 — the credential off `os.Setenv` — keeps its place right after them, and
 rule 1 changes *how* it is done: env still outranks the store by design, so writing the
@@ -1222,7 +1243,7 @@ whether that was a decision or an oversight.
 | done `0da1185` | **The stored tier.** `buildConfig` takes the store and merges defaults → settings → env → `-c` → flags, so the ladder is one call and one vocabulary: a settings row is named by its config path, and a dotted key is the whole contract. Store opened before the merge, which is why `applyConcurrency` ever existed. `AllSettings`, a one-transaction batch writer, and a named secret set. |
 | done `b5c5f25` | **`.env` retired** (§11.2): migrate-once into settings, rename to `.env.migrated`, loader deleted, both wizards writing rows, `mini config` rewritten against the store with type-checked writes, dotenv writers deleted (§6.10 closed by removal), and the store made `0600` at creation and restated on both WAL sidecars at each end of its life. |
 | done `5baaf7f` | One `openStore()` for every entry point (§6.2, §6.18). |
-| **next** | **Rule 4 — no `MINI_` in a tool call.** Now the only route by which a `MINI_` variable reaches a command environment: a real export by the user, which rule 1 protects as a declared value. `env/local.go:167`, `job/local.go:377` and the bare `&env.Local{Timeout: -1}` at `:566` still take `os.Environ()` unfiltered, and one shared prefix filter across those three is the whole job (§10.5). |
+| done `1e5dd81` | **Rule 4.** No `MINI_` name reaches a tool call: one predicate, one call site (`env.Local.commandEnv`, the single junction every spawn path already shared), the session bundle filtered alongside the inherited environment, five tests that fail when it is reverted. One exception remains and is named in §9.5: `env/uname.go:63`, a fixed probe with no model-supplied argument. |
 | done `acb4fc5` | **Rule 3.** The budget variables, their `Stats` fields, the latch, the parse helpers and `Add`'s unread error are gone (§10.4, §6.3), taking the off-by-one with them by deletion rather than repair. |
 | open | **The per-session tier.** `session_settings` as a parallel table (§8.2.2 — not a rebuild of `settings`, whose key is a single-column primary key), merged one position above the global rows. This is what makes "this conversation runs in yolo" a scoped row instead of a column, and it is the last tier in §10.1 without an implementation. |
 | open | `model.max_concurrent_requests` still has no shipped default, and the reason is now much smaller than it was. The merge order means adding `4` to the file would work — a stored row overlays it, a `-c` overlays that — but `applyConcurrency` still resolves the key by hand after the merge and logs which of three sources answered, so shipping the value asks it to derive that source from a map that has since collapsed them. The clean end is to let it read the merged map and log what it finds, which would also delete the last "debt" entry from the allow-list in `defaults_test.go`. |
