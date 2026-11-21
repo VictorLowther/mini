@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/VictorLowther/mini/config"
 	"github.com/VictorLowther/mini/session"
@@ -196,6 +197,14 @@ func settingsSections() []ui.SettingsSection {
 // directory lands on the key the store already records rather than on a near-miss no
 // session will ever ask about.
 func resolveProjectFor(path string) string {
+	if strings.TrimSpace(path) == "" {
+		// projectOf resolves an empty path to the process's own directory, which
+		// would let a blank path box silently configure whichever checkout mini was
+		// launched in. The pane checks this too; the seam checks it because a
+		// function that invents a scope from whitespace cannot be trusted by its
+		// callers to mean what it was given.
+		return ""
+	}
 	_, project := projectOf(path)
 	return project
 }
