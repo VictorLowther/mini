@@ -166,7 +166,7 @@ Scope means what a change would affect if the user changed it in a running GUI:
 
 | key | today | effect | scope today | disposition |
 |---|---|---|---|---|
-| `agent.mode` | YAML `confirm`; runtime-mutated by `/y /c /u` (`ui/slash.go:13,51`; `/u` → human is a third mutator), never persisted | whether each command batch asks a human | session, reset every start | **DB system default + DB per-session scoped row** (scoped *row*, not a `sessions` column — see §4 and §8.2). The one key that is already mutated mid-run and already lost on quit; "start in yolo" is a preference the user expresses with a flag every single time |
+| `agent.mode` | YAML `confirm`; runtime-mutated by `/y /c /u` (`ui/slash.go:13,51`; `/u` → human is a third mutator), never persisted | whether each command batch asks a human | session, reset every start | **DB global default + DB project-scoped row** (`bbfe4df` supplies both scopes), and **deliberately not persisted per conversation** — see §11.5. The one key that is already mutated mid-run and already lost on quit, which is the correct behaviour for it: what the human says with `/y` is a statement about *this* run, derived and transient, not a setting to remember. "start in yolo" is a preference the user expresses with a flag every single time |
 | `agent.whitelist_actions` | YAML absent (nil) | regexes letting commands skip confirmation | session; compiled once (`ui/interactive.go:25`) | **DB system + per-session, with a recompile hook.** See §6: editing it at runtime currently has no effect |
 | `agent.confirm_exit` | YAML absent (true) | whether end-of-run asks | process (`--exit-immediately`) | **stays declared.** A scripting flag for scripts |
 | `agent.max_parallel_calls` | YAML `0`→4 | concurrent tool calls per batch | session, read per step | **DB system default**; `-c`/flag override above it, shipped YAML below it (§10). The key stays in the file — the old obligation to delete it is lifted |
@@ -494,17 +494,16 @@ Keep three tiers and reduce their overlap to two storage mechanisms:
    budget, concurrency), GUI state, GC policy. Namespace consistently
    (`provider.base_url`, `agent.mode`, `ui.thinking_shown`, `gc.keep_per_project`) —
    today `thinking_shown` and `gc.idle_days` disagree about whether keys are namespaced.
-   Consider a `scope` and `session_id` alongside `key`/`value` (or a parallel
-   `session_settings` table) so per-session overrides use the same machinery as
-   system-wide ones, and so "this conversation runs in yolo" does not need a column —
-   which is the wording §3 used to contradict, and which has to mean a **parallel** table
-   rather than new columns on `settings`, for the reason given in §4.
+   Consider a `scope` alongside `key`/`value`, and a **parallel** table rather than new
+   columns on `settings` — whose `key` is a single-column primary key, for the reason §4
+   gives. *Settled as `project_settings (project, key, value)` in `bbfe4df`; the session
+   scope proposed here was the wrong shape, and §11.5 says why.*
    Keep the two hard-won properties: absence ≠ stored default, and a 2 s bound **per call**
    (§4 explains why that qualifier decides whether a settings pane can freeze a window).
 
    The chain itself is no longer open to interpretation — it is fixed in **§10**:
-   **flags > env vars > per-session settings > global settings > system defaults.** Note
-   that this puts env *above* both database tiers and the embedded YAML *below* them, so
+   **flags > env vars > per-project settings > global settings > system defaults** (as
+   amended in §10.1). Note that this puts env *above* both database tiers and the embedded YAML *below* them, so
    `applyConcurrency`'s current "config beats the stored value" is the behaviour that has
    to change, not the behaviour to copy: it is right about `-c` (a flag) and wrong about a
    value that merely came from the shipped file.
@@ -663,8 +662,11 @@ suite will argue the leak back into place.
   (`ui/shell.go:1280-1368`: Run, Edit, Session, View, Help) has **no mode affordance at all**
   — it is set with `/y /c /u` in the input box and only *readable* through a help note
   (`:1322`). Yet `Interactive.Cfg` is a pointer that `slash.go:13,51` already mutates and
-  `interactive.go:46` already consults per action, so a per-session control needs no new
-  plumbing: a scoped row plus a menu item, and the persistence §3 already asked for. It is
+  `interactive.go:46` already consults per action, so a control needs no new plumbing — a
+  menu item, and a row at whichever scope it is being set for. Per-conversation changes
+  stay in memory as they are today, which is what "derived, not stated" means for a key
+  this volatile (§10.1, §11.5): the pane sets the default for the install or the project,
+  and `/y` overrides the moment. It is
   also the key the report describes as "a preference the user expresses with a flag every
   single time", which is a description of the problem GUI-first exists to solve.
 - **Do not put a raw whitelist regex field in the window.** §6.5 is right that the compiled
@@ -974,8 +976,14 @@ draft got wrong have been corrected in place rather than left to be discovered.
 
 ### 10.1 The four rules
 
-1. **Precedence: command line flags > environment variables > per-session settings >
+1. **Precedence: command line flags > environment variables > per-project settings >
    global settings > system defaults.**
+
+   *Amended from the original, which said "per-session". Sessions are ephemeral and
+   their configuration should be **derived, not stated** — a scope that has to be
+   created before it can be read and destroyed afterwards is a lifecycle nobody wants
+   to reason about, and it made the merge circular (§11.5). A project is durable, and
+   the session already carries one.*
 2. **Bootstrap environment variables have no database representation.** They are not
    awaiting migration; they are the layer the database sits on.
 3. **The budget variables we no longer enforce are deleted**, not migrated and not
@@ -991,7 +999,7 @@ remaining design work.
 |---|---|---|
 | **flags** | said on this command line, for this run | `parseFlags` plus every `-c` spec — which is itself a flag, so `-c model.max_tokens=2048` and `-c my.yaml` both land here, above the env, and keep their existing argv-order merge rule (§1). The file form is honoured only when the path is typed: nothing is discovered (§9.6) |
 | **env vars** | declared outside the program: exported, or parked in `.env` | `loadGlobalEnv` + `os.Getenv`. Ranks **above** both database tiers, so an exported `MINI_MODEL_NAME` deliberately freezes out the remembered value — the same reason `applyConcurrency` already lets `-c` do it |
-| **per-session** | true of one conversation | new `session_settings` table (§8.2.2), plus what the session row already carries |
+| **per-project** | true of a checkout, wherever it is opened from | `project_settings (project, key, value)`, keyed by the string `sessions.project` already holds (`bbfe4df`) |
 | **global settings** | remembered preference for this install | the `settings` table |
 | **system defaults** | what a fresh install with an empty database does | embedded `mini.yaml` **and** the Go constants, which are the same thing wearing two outfits (`agent/agent.go:117-119` duplicating `mini.yaml:21-25`, `model/info.go:42` duplicating `:22`) and belong in one place |
 
@@ -1016,11 +1024,13 @@ than adding a sixth tier each time.
 
 - **`agent.context_window` is discovered, not chosen.** Server reporting outranks every
   tier including `-c` (§1, `model/info.go:212-216`), which would break the chain. Treat the
-  discovered number as **populating the per-session tier** — which is what already happens
-  in substance, since the session row stores the resolved window — and the chain needs no
-  exception: per-session beats global beats the shipped 262144. The corollary is that a
-  per-session override of a discovered value must be explicit, or the pane will show a
-  number nobody chose.
+  discovered number as **state on the session row**, not as a tier of configuration —
+  which is what already happens, since the row stores the resolved window — and the chain
+  needs no exception: the discovered value beats the project setting beats the global
+  setting beats the shipped 262144. That is also the clean example of the amended rule: a
+  discovered number is *derived* per session and recorded, never *stated* per session, so
+  a pane showing it must show it as an observation with the source that produced it, not
+  as an editable field.
 - **A file named by `MINI_CONFIG_PATH` is not a thing the chain has to place, and the
   question behind it is worse.** Checked against the code: the variable holds no settings
   at all — it is the *default spec* (`defaultConfigSpec`, `main.go:1206-1213`, `.yaml`
@@ -1273,7 +1283,7 @@ whether that was a decision or an oversight.
 | done `5baaf7f` | One `openStore()` for every entry point (§6.2, §6.18). |
 | done `1e5dd81` | **Rule 4.** No `MINI_` name reaches a tool call: one predicate, one call site (`env.Local.commandEnv`, the single junction every spawn path already shared), the session bundle filtered alongside the inherited environment, five tests that fail when it is reverted. One exception remains and is named in §9.5: `env/uname.go:63`, a fixed probe with no model-supplied argument. |
 | done `acb4fc5` | **Rule 3.** The budget variables, their `Stats` fields, the latch, the parse helpers and `Add`'s unread error are gone (§10.4, §6.3), taking the off-by-one with them by deletion rather than repair. |
-| open, **and blocked on a design decision** | **The per-session tier** — see §11.5. It is the last tier in §10.1 without an implementation, and it cannot be dropped into the obvious place. |
+| done `bbfe4df` | **The project tier**, as amended in §10.1 — `project_settings`, and `configLayers.ForSession(project)` merging it between the global settings and the declared overrides. Applied at every site that opens a session; reload takes the project from the row, not from the directory. |
 | done `d08ef8f` | `model.max_concurrent_requests` shipped its default; `applyConcurrency` stopped being a parallel precedence order and reads the merged map; the last "debt" entry in the defaults allow-list is gone. It keeps the two jobs a merge cannot do — refusing to close the gate on a nonsense bound, and naming which tier answered, since provenance is exactly what a collapsed map loses. |
 | open | Removing the now-redundant `config.FirstEnv` fallbacks in `model/sushi.go`. Deliberate: they are what makes a literal-map caller behave, and `ui/setup.go`'s probe depends on handing over a map that ignores the ambient environment (§6.11). |
 | done `1fcad32`, corrected `0ec56af` | **§11.1's deletion of *discovery*.** `config.Resolve` and its three-candidate search, `forceYAMLSuffix`, `defaultConfigSpec`, `MINI_CONFIG_PATH`, `MINI_CONFIG_DIR`, and §6.21's cwd shadow. A `-c` spec is classified from its text — `key=value`, an explicit path read literally or not at all, or a bare name meaning only the built-in config — and a bare name never touches the filesystem. The first cut also deleted `-c <path>`; that was overreach, restored, since naming a file is the explicit act the rule permits. |
@@ -1286,58 +1296,68 @@ fallback cannot beat a value that is present. That red test is why the environme
 a tier in the same change rather than a later one, and why the retirement of `.env`
 brought the file mode with it instead of leaving it as a step of its own.
 
-### 11.5 The per-session tier is not a merge away — the ordering is circular
+### 11.5 The per-session tier was the wrong shape; the project tier is the right one
 
-Rule 1 puts per-session settings **between** the environment and the global rows. That
-position is the problem, and it only becomes visible when you try to implement it.
+*Kept because the reasoning is the useful part, and because the dead design will
+otherwise be proposed again by someone reading §10.1's original wording.*
 
-The obvious place is the funnel: `host.Open` assembles every session — GUI, headless,
-subagent — and calls `agentConfigOf(spec.Config)` (`host/host.go:326`) and
-`modelClientOf` (`:774`) on a map the CLI already built. Overlaying the session's rows
-there is two lines. **It would put per-session settings above the environment and above
-`-c`,** because the map they arrive in has those tiers folded into it already — a merged
-map is mute about provenance, which is the property the whole design buys (§8.2.1) and
-pays for here.
+Per-session settings were specified first, and they cannot be placed anywhere. The
+obvious site was the funnel — `host.Open` assembles every session and already holds
+`spec.Config` — but overlaying a session's rows there puts them **above** the
+environment and `-c`, because the map they would merge into has those tiers folded in
+already. The other site, `buildConfig`, has the ordering right and cannot use it:
+`buildRun` resolves a session's project from `projectOf(startDir)`, `startDir` comes
+from `config.String(envCfg, "cwd", "")`, and `envCfg` is a slice of the merged map —
+so the id needs the config and the config needs the id. Creating the row early was not
+open either, deliberately: `host.Open` carries a comment explaining that assembling
+after insertion used to leave "a top-level row that no process owns, no run will ever
+write, and the desktop's collection pane lists as a session the human never started".
 
-The other place is inside `buildConfig`, where the tiers are ordered correctly. That needs
-the session id *before* the merge, and the merge is what produces the two inputs the
-resume lookup needs: `buildRun` resolves `-r` with `findResumable(store, project, …)`,
-`project` comes from `projectOf(startDir)`, and `startDir` starts from
-`config.String(envCfg, "cwd", "")` — configuration. So: the id needs the config, the
-config needs the id.
+**The directive that resolved it did not pick between those options — it removed the
+premise.** Sessions are ephemeral; their configuration should be derived rather than
+stated. So there is no per-session tier, and the durable scope beneath the declared
+tiers is the **project**, which the session already records. The circularity was a
+symptom of asking an ephemeral thing to be a configuration root.
 
-Note that creating the row first is not available either, and deliberately: `host.Open`
-carries a comment explaining that assembly used to create the row and then validate,
-which left "a top-level row that no process owns, no run will ever write, and the
-desktop's collection pane lists as a session the human never started". A fix that
-reintroduces orphan rows to save a merge is not a fix.
+What landed (`bbfe4df`):
 
-Two shapes resolve it, and they are genuinely different products rather than two ways of
-writing one thing:
+- `buildConfig` returns the ladder split at the seam a session can occupy — `Base`
+  (defaults + global settings) and `Declared` (env + `-c` + flags) — and
+  `ForSession(project)` merges `Base → project_settings → Declared`. `Merged()` is the
+  process view, which is still the right answer for the banner, the first-run gate and
+  the provider the setup pane shows when there is no conversation to ask about.
+- The tier is applied by every site that opens a session: the first conversation, a new
+  tab in another checkout, and a reload — where **the row's project wins over the
+  directory's**, so a session created under checkout A and resumed from a copy that now
+  resolves to B keeps A's configuration, because that is the configuration its
+  transcript was produced under.
+- `host.Spec` is unchanged. By the time a Spec exists the project is known, so the host
+  still receives one merged map, and subagents inherit their parent's project and
+  therefore its resolved configuration for free.
+- Storage is a parallel table keyed by `(project, key)`. No `projects` table and no
+  column on `sessions`, so the schema const / `sessionColumns` / `scanSession`
+  lockstep that §4 calls "the whole contract" is never touched, and it stays in the
+  additive regime — no migration, no `user_version`. The project string is the identity
+  because `sessions.project` already is one: every query, the `idx_sessions_project_updated`
+  index and GC's `keep_per_project` key on it. Promoting it to a surrogate id buys
+  nothing anybody asked for and costs a backfill of the paths already stored.
+- Rows outlive the sessions that read them. Deleting a conversation is not a statement
+  about a checkout's preferences, so there is no cascade and no orphan sweep — the same
+  rule the global table follows.
+- A project with no rows is not a special case: empty and unknown are one answer, and
+  `ForSession` returns the merged process map for both. A store that cannot answer is
+  logged and treated the same way; a preference tier must never be able to refuse a
+  start.
 
-1. **Split `spec.Config` into what a session may override and what it may not.**
-   `buildConfig` returns `(base, declared)` — defaults + global settings, versus env +
-   specs + flags — and `host.Open` merges `base`, then the session rows, then
-   `declared`. Correct by construction, keeps the ordering in one function, and it makes
-   the two halves a real interface concept that `applyConcurrency`-style resolvers and the
-   eventual settings pane both have to respect. Cost: `host.Spec` changes shape and every
-   construction site follows.
-2. **Re-merge once the id is known.** `buildConfig` takes a session id (empty for a new
-   conversation), `buildRun` moves `projectOf`/`findResumable` ahead of the merge, and
-   `environment.cwd` — the only config value that path needs — is resolved from the base
-   layer alone before the full merge. Cost: a second `buildConfig` call on the resume path
-   and a special case for one key, which is precisely the kind of seam that becomes a rule
-   later.
+The residual risk this shape creates, and it is the kind that survives review:
+`configs()` still returns the process map, so **opening a session from it is correct for
+a project with no rows and silently wrong for every other**, with nothing in the
+transcript to show. It is marked in the comment on `sessionConfig`, and one test drives
+a real `buildRun` rather than a hand-built `configLayers`, because the layer tests can
+all pass while the wiring hands sessions the wrong map.
 
-Recommendation: **(1)**. It is the version that admits what the tiers actually are — a
-partition at the point a session diverges from the process, not merely a precedence list
-— and option 2 buys correctness for one key by teaching `buildConfig` to be called twice
-for different reasons. Whatever is chosen, the per-session tier's first real consumer
-should be `agent.mode` (§8.3), because "this conversation runs in yolo" is the setting a
-human most obviously wants scoped, and it is already mutated in place through
-`Interactive.Cfg`, so nothing else has to move.
+The settings editor is the next change and the first consumer of both scopes; its API is
+already the store's (`AllSettings`, `ProjectSettings`, the two batch writers,
+`DeleteSetting`, `DeleteProjectSetting`, `IsSecretSetting`). `mini config` deliberately
+gained no `--project` flag — see §11.4.
 
-Storage is settled either way: `session_settings` as a **parallel table**, not columns on
-`settings`, whose `key` is a single-column primary key (§8.2.2), and it can go into the
-schema const as `CREATE TABLE IF NOT EXISTS` with `ON DELETE CASCADE` — which is additive
-in the cheap regime §4 defines, needing no migration and no `user_version`.
