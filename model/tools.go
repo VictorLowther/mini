@@ -43,8 +43,8 @@ func TopLevelTools() ToolSet {
 		Tool{Name: ToolBash, Brief: "run a bash command; long work moves to the background instead of being killed", Schema: BASH_TOOL},
 		Tool{Name: ToolJobs, Brief: "list this session's jobs and where their output is accumulating", Schema: JOBS_TOOL},
 		Tool{Name: ToolJobKill, Brief: "end a job, or all of them", Schema: JOB_KILL_TOOL},
-		Tool{Name: ToolAgent, Brief: "start a subagent to finish one task and report back", Schema: AGENT_TOOL},
-		Tool{Name: ToolJobSend, Brief: "send a message to one of your subagents, running or finished", Schema: JOB_SEND_TOOL},
+		Tool{Name: ToolAgent, Brief: "delegate one task to a subagent, then wait for its report", Schema: AGENT_TOOL},
+		Tool{Name: ToolJobSend, Brief: "send text to one of your jobs, running or finished, to steer it", Schema: JOB_SEND_TOOL},
 	}
 }
 
@@ -60,6 +60,14 @@ func TopLevelTools() ToolSet {
 // agent jobs at all. So it is a tool with no possible target - and a tool with
 // no possible target is one the model should not be told exists, for exactly the
 // reason §5.6 gives for hiding the spawn tool rather than refusing it.
+//
+// That second half rests on a fact about the registry and not on the ruling, so it
+// is dated: `job_send` is job-general by §9.11, and the only reason nothing is
+// left to send to is that subagents are the only kind accepting input today. When
+// an interactive command grows a readable stdin, a subagent's own background jobs
+// become legal targets and this omission has to be re-decided rather than
+// inherited - which is the other half of why the description is written about jobs
+// in the first place.
 func SubagentTools() ToolSet {
 	set := ToolSet{}
 	for _, t := range TopLevelTools() {
@@ -153,13 +161,26 @@ func (t ToolSet) Listing() string {
 // file, the terminal state, the firing and the delivery at a step boundary, so
 // spawning costs one new kind rather than a new mechanism, and `jobs` and
 // `job_kill` work on a subagent with no changes (§5.10, §9.5).
+//
+// The description leads with what to do *after* the call rather than with the
+// call itself, because that is where the observed failure is. A parent that
+// spawns an agent and then keeps working has not delegated anything: it has
+// started the same task twice and paid for both, on the same model, in the same
+// tree, and it usually arrives at an answer its own child is still deriving.
+// The mechanism cannot prevent that - the parent's next turn is legitimate, and
+// nothing in the registry says "do not query me while my child is running"
+// without becoming the polling this design removed (§9.7, and the watchdog note
+// at host/spawn.go:340 that the harness declines to do what the prompt forbids).
+// So it is a prompt-contract requirement, stated where the model reads the
+// capability: hand over, end the turn, wait for the whole fan-out, and answer a
+// bad report with `job_send` instead of with a redo.
 var AGENT_TOOL = map[string]any{
 	"type": "function",
 	"function": map[string]any{
 		"name": ToolAgent,
 		// The description carries the contract, because this is the only place
 		// a model learns that the result is not in this response.
-		"description": "Start a subagent to complete one task and report back. It runs as a job in its own session: the call returns immediately with a job id, and the subagent's report - the text of its final turn - reaches you at a step boundary when it has finished, exactly like any other background result. Do not poll for it and do not start a second one to do the same work. Give it a short unique name: it is the label a human sees, and a name is held until that subagent is genuinely done. Write the prompt so it stands alone - a subagent cannot see this conversation, and cannot ask you anything once it starts.",
+		"description": "Start a subagent to complete one task and report back. It runs as a job in its own session: the call returns immediately with a job id, and the subagent's report - the text of its final turn - reaches you at a step boundary when it has finished, exactly like any other background result. Delegation is a handover, not a head start. The agent is this same model, pointed at the same task in the same tree, so anything you work on while it runs is bought twice, and a disagreement between you is a second bill on top. So launch it, then stop: do not investigate its task, re-run its probes, or check whether it has finished, because ending your turn is not losing the result - the report is pushed to you and starts the next turn by itself. Wait for every agent you launched before acting on any of them, and never start a second one for a task an agent already has. Work again when the reports land: check them against what you asked for, and answer a misleading, contradictory or incomplete result by steering its author with `job_send` rather than redoing its work here. Give each agent a short unique name: it is the label a human sees, and a name is held until that subagent is genuinely done. Write the prompt so it stands alone - a subagent sees neither this conversation nor your reasons for the task, and cannot ask you anything once it starts.",
 		"parameters": map[string]any{
 			"type": "object",
 			"properties": map[string]any{
@@ -182,11 +203,24 @@ var AGENT_TOOL = map[string]any{
 // for a job that has already finished it restores the session and starts another
 // run with the message queued first, which is what §9.3's "revival is
 // restore-plus-send" means in practice.
+//
+// The description is written about *jobs* and not about subagents, which is the
+// whole of §9.11's naming argument carried into the prose: the tool is
+// `job_send` rather than `agent_send` because its argument is a job id taken from
+// `jobs`, and a subagent is only the first kind that can answer one. Whether a
+// kind accepts input is a fact about the registry today - `Session.Send` refuses
+// anything but KindSubagent, because a background command's stdin is /dev/null
+// and making it readable is an interpreter change rather than a branch in the
+// send path - so the description states that restriction as a restriction, not as
+// the tool's identity. It matters for the guidance layered on top of it too: the
+// "redirect rather than redo" rule is phrased about a result, so the day
+// interactive commands grow a stdin the sentence still holds, and nobody has to
+// hunt through the delegation prose to widen it a second time.
 var JOB_SEND_TOOL = map[string]any{
 	"type": "function",
 	"function": map[string]any{
 		"name":        ToolJobSend,
-		"description": "Send text to one of your subagents. A running subagent receives it as a user message at its next step boundary - steer it, correct it, or answer a question it has not asked yet. A finished one is resumed with its full history and continues from there. Only agent jobs accept input for now; sending to a background command is refused. The job id comes from `jobs`.",
+		"description": "Send text to one of your jobs that can take input. A running job receives it as a user message at its next step boundary - exactly the path a typed keystroke takes - so you can steer it, correct it, or answer a question it has not asked yet. A finished job is resumed with its full history and continues from there, so a send reaches a job whether or not it has already reported. Subagents are the jobs that accept input today; a job of another kind is refused with a reason, because a background command has no stdin to read. Reach for this before redoing anything: a result that misleads, contradicts another, or stops short can be sent back to the job that produced it, which already holds everything it learned, where starting that work over here pays for it again and a second job pays for it twice. The job id comes from `jobs`.",
 		"parameters": map[string]any{
 			"type": "object",
 			"properties": map[string]any{
@@ -196,7 +230,7 @@ var JOB_SEND_TOOL = map[string]any{
 				},
 				"text": map[string]any{
 					"type":        "string",
-					"description": "The message. It arrives as a user turn, so write it as an instruction, not a note to self.",
+					"description": "The text to deliver. A session job reads it as a user turn, so write it as an instruction rather than a note to self.",
 				},
 			},
 			"required": []string{"id", "text"},
