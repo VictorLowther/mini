@@ -240,7 +240,7 @@ func ContextTokens(proj []Message) (tokens int, reported bool) {
 		if roleOf(m) != "assistant" {
 			continue
 		}
-		if u := usageOf(m); u != nil {
+		if u := UsageOf(m); u != nil {
 			if tt := num(u["total_tokens"]); tt > 0 {
 				anchor = i
 				tokens = int(tt)
@@ -290,8 +290,12 @@ func UncachedPromptTokens(usage map[string]any) int {
 	return int(prompt - cached)
 }
 
-// usageOf digs the usage object out of a live or replayed assistant turn.
-func usageOf(m Message) map[string]any {
+// UsageOf digs the usage object out of a live or replayed assistant turn. It tries
+// the response's own usage first and the folded model_stats second, because a turn
+// that just arrived and a turn read back out of the store do not carry it in the same
+// place -- and any reader that checks only one of the two silently reports zero for
+// the other. The loop's resume seeding is the caller that cares most.
+func UsageOf(m Message) map[string]any {
 	extra, _ := m["extra"].(map[string]any)
 	if extra == nil {
 		return nil

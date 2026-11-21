@@ -7,6 +7,10 @@ import (
 	"time"
 
 	"fyne.io/fyne/v2/test"
+
+	"github.com/VictorLowther/mini/agent"
+	"github.com/VictorLowther/mini/env"
+	"github.com/VictorLowther/mini/model"
 )
 
 // The settings pane's logic, tested where the risk is: what a Save would write, and
@@ -337,4 +341,42 @@ func waitForSaves(t *testing.T, f *fakeSettings, want int) {
 		time.Sleep(2 * time.Millisecond)
 	}
 	t.Fatalf("the store saw %d saves, want %d", 0, want)
+}
+
+// TestResumedSessionShowsItsFooterAtOpen is the user-visible claim, checked at the
+// surface it was reported on: a tab opened on a stored conversation draws its totals
+// immediately, not after the first message. prepareTranscript ends by refreshing the
+// status line, which is how a seeded snapshot reaches the screen without any GUI
+// change -- the gap was data, not painting.
+func TestResumedSessionShowsItsFooterAtOpen(t *testing.T) {
+	c := newConfig("confirm")
+	// The context window comes from the session's own resolved config in production
+	// (discovered from the server, else the shipped value), and the footer only
+	// prints ctx against a window -- so the fixture supplies one rather than
+	// asserting a field away.
+	c.ContextWindow = 1048576
+	l := &agent.Loop{Cfg: c, Env: &env.Local{Timeout: 10 * time.Second}, Model: &model.Deterministic{}}
+	l.Cost, l.NCalls = 2.5, 9
+	l.Resume([]model.Message{
+		{"role": "user", "content": "the task"},
+		{"role": "assistant", "content": "an answer", "extra": map[string]any{
+			"cost_in":     0.4,
+			"cost_out":    0.05,
+			"model_stats": map[string]any{"prompt_tokens": 50000.0, "completion_tokens": 250.0},
+		}},
+	})
+
+	p := newGUIForTest(t, c, l)
+	p.setTask("T")
+	p.do(func() { p.prepareTranscript() })
+
+	got := p.v.status.Text
+	for _, want := range []string{"step 9", "$2.50", "in: 50000 out: 250", "ctx 50k"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("footer at open = %q, missing %q", got, want)
+		}
+	}
+	if strings.Contains(got, "step 0") {
+		t.Errorf("the footer still reads an unseeded run: %q", got)
+	}
 }

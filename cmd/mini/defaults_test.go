@@ -61,6 +61,13 @@ var nonConfigReads = map[string]string{
 	"cost_in":              "per-turn stats, read from the message extra map (agent.go:1873)",
 	"cost_out":             "per-turn stats, read from the message extra map",
 	"predicted_per_second": "server timing, read from the timings map (agent.go:1895)",
+	// The resume seed reads a stored reply's usage to rebuild the footer, and the
+	// compaction anchor reads the same map; both are per-call response data. Listed
+	// because the accessors here are generic typed-map readers, so the pattern that
+	// finds configuration also finds these -- and an unlisted one fails the build
+	// until somebody decides which kind it is, which is exactly what happened when
+	// the seed was added.
+	"prompt_tokens": "response usage: the anchor for a resumed session's ctx figure",
 }
 
 // knownUnread defaults are rot the survey already recorded (6.8) rather than new

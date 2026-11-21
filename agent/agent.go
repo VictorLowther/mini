@@ -334,7 +334,94 @@ func (l *Loop) scratchToolCall(action model.Action) (model.ToolCall, error) {
 // transcript already carries the system and instance messages, so Run will not
 // render or append them again; Cost and NCalls are seeded by the caller from
 // the session row.
-func (l *Loop) Resume(msgs []model.Message) { l.resumed = msgs }
+//
+// It also seeds the run's own numbers from those same rows, and publishes them,
+// so a reopened tab opens showing what it knows. Before this, the footer read
+// "step 0" with no cost and no tokens until the human sent a message: the row
+// had the calls and the spend, the transcript had every reply's usage, and
+// nothing put them in front of the reader. The window that reloaded a 40-step
+// conversation had less on screen than the one that never loaded it.
+//
+// The figures are folded with the SAME readers a live run uses (see
+// recordCostSplit) rather than with a query over the table, which is what keeps
+// a restored total and a live total meaning one thing -- the mistake this
+// project has already made once with two sources for one number (section 8.19).
+func (l *Loop) Resume(msgs []model.Message) {
+	l.resumed = msgs
+	l.rememberStoredProgress(msgs)
+}
+
+// rememberStoredProgress folds the stored transcript's per-call numbers into the
+// loop's totals and publishes the result. Called from Resume, before any run is
+// in flight, so the writes need no lock beyond the one the snapshot itself is
+// read under.
+//
+// What it declines to restore is deliberate:
+//
+//   - Cost and NCalls come from the session row, from the caller. They are what
+//     RecordProgress persisted for exactly this purpose, and they are what the
+//     step and cost limits are compared against, so a second arithmetic -- this
+//     sum over rows -- would be a figure that can disagree with the number that
+//     decides whether a run continues.
+//   - A reply stored before the priced split existed contributes nothing to the
+//     halves. costText already omits a half it does not have, which is the right
+//     answer: "$0.00" would claim a free turn, and an absent half says the
+//     transcript never said.
+//   - The context figure is anchored on the newest reply that reported usage,
+//     which understates whatever was appended after it -- the observation that
+//     follows the last answer. That is the same relationship the live number
+//     has to its anchor, so the footer's tilde logic keeps working unchanged.
+//     A transcript with no usage anywhere leaves it at zero, and the footer
+//     omits ctx rather than inventing a chars/4 figure for a conversation this
+//     process has not yet projected.
+func (l *Loop) rememberStoredProgress(msgs []model.Message) {
+	var ctxTokens int
+	var ctxReported bool
+	var tokPerSec float64
+	for _, m := range msgs {
+		extra, _ := m["extra"].(map[string]any)
+		if extra == nil {
+			continue
+		}
+		l.costIn += config.Float(extra, "cost_in", 0)
+		l.costOut += config.Float(extra, "cost_out", 0)
+		// model.UsageOf, not a direct key read: a reply stored a turn ago carries
+		// its usage under response, and the live loop folds it from model_stats.
+		// Reading one of the two would make the restored footer quietly zero for
+		// transcripts that do have the numbers.
+		if usage := model.UsageOf(m); usage != nil {
+			l.tokensIn += model.UncachedPromptTokens(usage)
+			l.tokensOut += int(config.Float(usage, "completion_tokens", 0))
+			if prompt := int(config.Float(usage, "prompt_tokens", 0)); prompt > 0 {
+				ctxTokens, ctxReported = prompt, true
+			}
+		}
+		// The last call's speed is genuinely that call's own, and the newest
+		// reply that has it is still the newest there is: a resumed tab showing
+		// no tok/s beside a tok/s it will show after one keystroke is the same
+		// inconsistency in miniature.
+		if resp, ok := extra["response"].(map[string]any); ok {
+			if timings, ok := resp["timings"].(map[string]any); ok {
+				if v := config.Float(timings, "predicted_per_second", 0); v > 0 {
+					tokPerSec = v
+				}
+			}
+		}
+	}
+	l.lastCtxTokens = ctxTokens
+	l.mu.Lock()
+	l.pending = Snapshot{
+		Calls: l.NCalls, Cost: l.Cost,
+		CostIn: l.costIn, CostOut: l.costOut,
+		TokensIn: l.tokensIn, TokensOut: l.tokensOut,
+		ModelTokPerSec: tokPerSec,
+		CtxTokens:      ctxTokens, CtxReported: ctxReported,
+	}
+	// snap, not merely pending: publish() would also record progress back to the
+	// row, and a reload that has run nothing has nothing to report.
+	l.snap = l.pending
+	l.mu.Unlock()
+}
 
 // callContext applies the model's own budget for one command. The deadline
 // travels on the context because that is how env.Local is told to prefer a
