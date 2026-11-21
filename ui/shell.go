@@ -81,6 +81,21 @@ type shell struct {
 	// pre-fills. Plain data rather than a getter because it is read once, at the
 	// moment the window is assembled, from a config nobody can change under it.
 	setupCurrent SetupProvider
+	// settingsEdits is the settings pane's seam: read one scope, write one scope, and
+	// list the projects worth offering. It belongs to the window like the others, so a
+	// tab opened on a subagent can still edit the install's settings -- configuration
+	// is not per-conversation. nil means this window has no store to edit, and the menu
+	// entry then says so rather than opening an empty form.
+	settingsEdits SettingsStore
+	// settingsForm is what the pane shows: which keys, in what order, with which
+	// labels. It is passed in rather than declared here because the answer comes from
+	// the shipped defaults, and a second hard-coded list of settings in the UI is a
+	// list that drifts from the file that owns them.
+	settingsForm []SettingsSection
+	// resolveProject turns a typed directory into the project string sessions use,
+	// which is the caller's rule (git toplevel, else the canonical path) and not
+	// something a pane should guess at.
+	resolveProject func(path string) string
 	// deleter is the collection pane's seam: remove these sessions, with their
 	// subagents and their result files, and answer per id so a batch can carry on
 	// past one refusal. It blocks on the database and the filesystem, so the window
@@ -140,16 +155,19 @@ func newShell(o GUIOptions) *shell {
 		logWrite: o.LogWriter,
 		// The thinking toggle comes back from the store; with nothing stored the
 		// transcript opens collapsed, as it always did.
-		thinking:     loadThinkingShown(o.Settings),
-		opener:       o.Opener,
-		exporter:     o.Exporter,
-		display:      o.Display,
-		restorer:     o.Restorer,
-		startDir:     o.StartDir,
-		candidates:   o.Candidates,
-		deleter:      o.Deleter,
-		setup:        o.Setup,
-		setupCurrent: o.SetupCurrent,
+		thinking:       loadThinkingShown(o.Settings),
+		opener:         o.Opener,
+		exporter:       o.Exporter,
+		display:        o.Display,
+		restorer:       o.Restorer,
+		startDir:       o.StartDir,
+		candidates:     o.Candidates,
+		deleter:        o.Deleter,
+		setup:          o.Setup,
+		setupCurrent:   o.SetupCurrent,
+		settingsEdits:  o.SettingsEdits,
+		settingsForm:   o.SettingsSections,
+		resolveProject: o.ResolveProject,
 	}
 	sh.window = a.NewWindow("mini")
 	sh.tabs = container.NewDocTabs()
@@ -913,6 +931,49 @@ func (sh *shell) openSetup() {
 	sh.showPicker(pane)
 }
 
+// openSettings is Session > Settings: the editor, in the window's one picker slot.
+//
+// It is a tab rather than a dialog for the reason it was asked for: a setting worth
+// changing is usually worth changing while something is running, and a modal would
+// either stop the conversation the human is watching or hide the pane behind it. The
+// strip already carries non-conversation tabs -- the wizard, the reopen list, the
+// collection list -- and the editor belongs beside them: reachable from any session,
+// editable while none of them is idle, and closable like any other tab.
+//
+// One at a time, like every other pane in the slot: re-opening shows the one already
+// open, so a second set of reads is not started and the human is not asked to choose
+// between two forms editing the same scope.
+func (sh *shell) openSettings() {
+	if sh.settingsEdits == nil || len(sh.settingsForm) == 0 {
+		if g := sh.selected(); g != nil {
+			g.v.noteLocal("this window has no settings to edit")
+		}
+		return
+	}
+	if sh.picker != nil && sh.picker.settings != nil {
+		sh.tabs.Select(sh.picker.item)
+		return
+	}
+	view := sh.newSettingsPane()
+	go func() {
+		projects, err := sh.settingsEdits.ListProjects()
+		if err != nil {
+			// The picker still offers Global, which is a complete answer on a
+			// machine where no session has ever been recorded.
+			return
+		}
+		sh.post(func() {
+			if !view.releasedNow() {
+				view.addProjects(sortedProjects(projects))
+			}
+		})
+	}()
+	pane := newPane("settings", view.root)
+	pane.settings = view
+	sh.showPicker(pane)
+	view.reload()
+}
+
 // cancelAction is the dismiss every session pane carries, and the reason the view's
 // selection gate is per-action: it is pressed exactly when nothing is checked.
 func (sh *shell) cancelAction() pickerAction {
@@ -972,6 +1033,10 @@ func (sh *shell) reopenPicker() {
 type pickerPane struct {
 	item *container.TabItem
 	view *sessionPicker // nil for a form that has no list, like the "+"
+	// settings is the settings editor, when this pane is one. It shares the slot for
+	// the same reason the wizard does: it is a pane the human can walk away from with
+	// a read in flight, and the read has to notice.
+	settings *settingsPane
 	// setup is the wizard, when this pane is one. It is a third kind of thing in
 	// the same slot because a wizard is a pane the human can walk away from mid-
 	// flight, and the network requests it started have to notice.
@@ -1128,6 +1193,9 @@ func (sh *shell) closePicker() {
 	// in-flight probes.
 	if pane.view != nil {
 		pane.view.release()
+	}
+	if pane.settings != nil {
+		pane.settings.release()
 	}
 	if pane.setup != nil {
 		pane.setup.release()
@@ -1360,10 +1428,11 @@ func (sh *shell) menus() *fyne.MainMenu {
 	// Setup is the wizard, reachable after the first run too: a server that moves to
 	// another port is a routine event, and the alternative is finding the env file.
 	setup := fyne.NewMenuItem("Set up the model server\u2026", func() { sh.openSetup() })
+	settings := fyne.NewMenuItem("Settings\u2026", func() { sh.openSettings() })
 
 	return fyne.NewMainMenu(run, fyne.NewMenu("Edit", copyItem),
 		fyne.NewMenu("Session", next, prev, pause, export,
-			fyne.NewMenuItemSeparator(), reopen, remove, setup,
+			fyne.NewMenuItemSeparator(), reopen, remove, setup, settings,
 			fyne.NewMenuItemSeparator(), closeItem),
 		fyne.NewMenu("View", thinking), fyne.NewMenu("Help", commands))
 }

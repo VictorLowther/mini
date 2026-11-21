@@ -610,6 +610,15 @@ func (r *miniRun) windowInto(o *ui.GUIOptions, a fyne.App, logTarget *ui.LogTarg
 	// environment variable happens to say.
 	o.Setup = r.saveSetup
 	o.SetupCurrent = r.currentProvider()
+	// The settings editor's three seams. The store is the run's, because the pane
+	// edits what this process resolves from -- a second handle on the same file is
+	// fine, and a stale snapshot of the config is not. The form is built from the
+	// shipped defaults so the pane and mini.yaml cannot disagree about which settings
+	// exist, and the path box borrows the rule sessions already use to name a
+	// project, so a typed directory keys the same way a created session would.
+	o.SettingsEdits = settingsScope{store: r.Store}
+	o.SettingsSections = settingsSections()
+	o.ResolveProject = resolveProjectFor
 	// And what /export does: rebuild one session's trajectory from the store. The
 	// project scope is empty on purpose - it used to be the CLI's first session's
 	// project, which quietly meant a tab opened in a second checkout could not

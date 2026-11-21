@@ -106,6 +106,20 @@ type GUIOptions struct {
 	// wizard pre-fills: the common first answer to "set your endpoint" is "the one
 	// you already guessed".
 	SetupCurrent SetupProvider
+	// SettingsEdits is the settings pane's seam: read and write one scope, and list
+	// the projects worth offering. It belongs to the window rather than to a session
+	// because configuration is not per-conversation -- and it is an interface rather
+	// than a store so the package keeps not importing session, which is what lets a
+	// window (and this pane's tests) be built against a map.
+	SettingsEdits SettingsStore
+	// SettingsSections is the form: which keys are editable, with what labels, in
+	// what order. The caller builds it from the shipped defaults so the pane and the
+	// file cannot disagree about which settings exist.
+	SettingsSections []SettingsSection
+	// ResolveProject turns a directory the human typed into the project string
+	// sessions record. Only the caller owns that rule, and guessing it here would
+	// let the pane write settings under a name no session will ever ask for.
+	ResolveProject func(path string) string
 	// Deleter removes the sessions behind the ids it is given, each with its
 	// subagents, their transcripts and their result files, and answers per id so a
 	// batch of refusals reads as N decisions rather than one abort. It is the
