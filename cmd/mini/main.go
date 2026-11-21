@@ -461,11 +461,28 @@ func (r *miniRun) openSibling(dir string) (ui.GUIOptions, error) {
 	workdir, project := projectOf(dir)
 	// The process, not r.HS: a window that started with no conversation can still
 	// start its first one, which is precisely the case this seam exists for.
-	hs, err := r.Proc.OpenTop(r.configs(), workdir, project)
+	hs, err := r.Proc.OpenTop(r.sessionConfig(project), workdir, project)
 	if err != nil {
 		return ui.GUIOptions{}, err
 	}
 	return sessionGUI(hs, r.ConfigName), nil
+}
+
+// sessionConfig is the running configuration of ONE session: the base tiers, that
+// session's project settings, then everything declared for the run on top.
+//
+// This is what to call when opening or resuming a conversation. configs() returns the
+// process-level map, and using it for a session is how the project tier gets skipped
+// silently -- correct for a project with no rows, wrong for every other, and
+// indistinguishable in the transcript either way.
+func (r *miniRun) sessionConfig(project string) map[string]any {
+	r.cfgMu.RLock()
+	layers := r.Layers
+	r.cfgMu.RUnlock()
+	if layers == nil {
+		return r.configs()
+	}
+	return layers.ForSession(r.Store, project)
 }
 
 // configs reads the merged configuration in whatever state it is in right now.
@@ -549,12 +566,12 @@ func (r *miniRun) saveSetup(p ui.SetupProvider) error {
 	// Re-merge exactly as buildRun does after the terminal wizard returns: the
 	// endpoint typed a moment ago has to reach the session the human opens next, not
 	// only the next process.
-	merged, _, err := buildConfig(r.O, r.Store)
+	layers, err := resolveLayers(r.O, r.Store)
 	if err != nil {
 		return err
 	}
 	r.cfgMu.Lock()
-	r.Configs = merged
+	r.Layers, r.Configs = layers, layers.Merged()
 	r.cfgMu.Unlock()
 	slog.Info("provider configured", "base_url", p.BaseURL, "model", p.Model, "with_key", p.APIKey != "")
 	return nil
@@ -659,7 +676,15 @@ func runEmptyWindow(ctx context.Context, r *miniRun, a fyne.App, logTarget *ui.L
 // reaches a subagent too - which store.Find deliberately will not, and which is
 // why the picker keys its rows on project, date and title instead (host.Reopen).
 func (r *miniRun) reopenSession(id string) (ui.GUIOptions, error) {
-	hs, err := r.Proc.Reopen(r.configs(), id)
+	// The row first, because on reload the project is whatever the session was
+	// created under -- not what this process's directory would have inferred.
+	project := ""
+	if sid, perr := uuid.Parse(id); perr == nil {
+		if row, err := r.Store.Get(sid); err == nil && row != nil {
+			project = row.Project
+		}
+	}
+	hs, err := r.Proc.Reopen(r.sessionConfig(project), id)
 	if err != nil {
 		return ui.GUIOptions{}, err
 	}
@@ -952,7 +977,11 @@ type miniRun struct {
 	// is what every session after the first is built from. HS carries the same map
 	// for the session the CLI opened, but a GUI that starts with no conversation
 	// has no HS to ask - and the window still has to be able to start one.
-	Configs    map[string]any
+	Configs map[string]any
+	// Layers is the resolved ladder held apart at the project seam. Every session
+	// this process opens takes its running configuration from sessionConfig, so a
+	// session never inherits a merged map that forgot to ask about its project.
+	Layers     *configLayers
 	ResumeMsgs []model.Message
 	ResumeNote string
 	ConfigName string
@@ -1006,11 +1035,12 @@ func buildRun(o *options, stdin *os.File, stdout io.Writer, logTarget *ui.LogTar
 		return nil, err
 	}
 
-	merged, configName, err := buildConfig(o, store)
+	layers, err := resolveLayers(o, store)
 	if err != nil {
 		_ = store.Close()
 		return nil, err
 	}
+	merged, configName := layers.Merged(), layers.Name
 
 	// First-run setup is gated on the configuration mini is about to run with, so
 	// it has to come after the merge and not before it. It used to be a test on two
@@ -1029,10 +1059,11 @@ func buildRun(o *options, stdin *os.File, stdout io.Writer, logTarget *ui.LogTar
 		}
 		// The wizard exports what it wrote into this process, so re-merge: the
 		// answer typed a moment ago has to reach this run, not only the next one.
-		if merged, configName, err = buildConfig(o, store); err != nil {
+		if layers, err = resolveLayers(o, store); err != nil {
 			_ = store.Close()
 			return nil, err
 		}
+		merged, configName = layers.Merged(), layers.Name
 	}
 	modelCfg := config.Sub(merged, "model")
 	envCfg := config.Sub(merged, "environment")
@@ -1058,7 +1089,10 @@ func buildRun(o *options, stdin *os.File, stdout io.Writer, logTarget *ui.LogTar
 	}
 	workdir, project := projectOf(startDir)
 
-	spec := host.Spec{Config: merged, Workdir: workdir, Project: project}
+	// The session's own configuration, derived from the project it belongs to: for a
+	// fresh conversation, the project its workdir resolves to, recorded on the row as
+	// it is created; for a resumed one, whatever the row already says.
+	spec := host.Spec{Config: layers.ForSession(store, project), Workdir: workdir, Project: project}
 	if o.resume.present {
 		found, err := findResumable(store, project, o.resume.value)
 		if err != nil {
@@ -1069,6 +1103,14 @@ func buildRun(o *options, stdin *os.File, stdout io.Writer, logTarget *ui.LogTar
 			return nil, fmt.Errorf("session store: %w", err)
 		}
 		spec.Resume = found
+		// Reload takes its project from the row, not from the directory: a session
+		// created under project A and resumed from inside a checkout that now
+		// resolves to B keeps A's configuration, because that is the configuration
+		// its transcript was produced under.
+		if found != nil && found.Project != "" {
+			spec.Project = found.Project
+			spec.Config = layers.ForSession(store, found.Project)
+		}
 	}
 
 	if !openPrimary {
@@ -1077,8 +1119,8 @@ func buildRun(o *options, stdin *os.File, stdout io.Writer, logTarget *ui.LogTar
 		// the resolved config and the GC pass, and stops there - the first
 		// session arrives from a pane, on the human's side of that line.
 		return &miniRun{
-			O: o, Store: store, Proc: proc, Configs: merged, StartDir: startDir,
-			ConfigName: configName, LogTarget: logTarget,
+			O: o, Store: store, Proc: proc, Configs: merged, Layers: layers,
+			StartDir: startDir, ConfigName: configName, LogTarget: logTarget,
 			closeStore: func() {
 				_ = proc.Close()
 				_ = store.Close()
@@ -1112,7 +1154,7 @@ func buildRun(o *options, stdin *os.File, stdout io.Writer, logTarget *ui.LogTar
 	return &miniRun{
 		O: o, AgentCfg: hs.Cfg, Model: sushi, Env: hs.Env, Loop: hs.Loop,
 		Sess: hs.Sess, Store: store, Jobs: hs.Jobs, Proc: proc, HS: hs,
-		Configs: merged, StartDir: startDir,
+		Configs: merged, Layers: layers, StartDir: startDir,
 		ResumeMsgs: hs.ResumeMsgs, ResumeNote: hs.ResumeNote,
 		ConfigName: configName, LogTarget: logTarget,
 		// Reaping rides the one cleanup path both front ends already share, and
@@ -1153,7 +1195,7 @@ func exitCode(info map[string]any, err error) int {
 
 // buildConfig resolves the -c specs left to right and merges the CLI flags on
 // top as UNSET-padded overrides, like run/mini.py.
-func buildConfig(o *options, store settingsStore) (map[string]any, string, error) {
+func resolveLayers(o *options, store settingsStore) (*configLayers, error) {
 	// The shipped defaults are the base layer, always, and -c layers over
 	// them. It used to be the opposite: the embedded file was loaded only when
 	// no spec was given, so a single `-c agent.mode=yolo` discarded all of
@@ -1168,20 +1210,27 @@ func buildConfig(o *options, store settingsStore) (map[string]any, string, error
 	name := shippedConfigName
 	base, err := config.Embedded(name)
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
-	// The tiers, bottom up, and Merge takes them later-wins -- so the call at the
-	// bottom of this function reads exactly like the precedence rule it implements:
-	// shipped defaults, then the stored settings (per-session over global, once they
-	// exist here), then the environment, then -c specs, then the parsed flags.
-	// docs/config-inventory.md §10.2 is the rule; this is its only implementation.
-	maps := []map[string]any{base, settingsConfigLayer(store), envConfigLayer()}
+	// The ladder, bottom up, with Merge taking layers later-wins, so what this
+	// function builds reads exactly like the rule it implements:
+	//
+	//	shipped defaults -> global settings -> [ project settings ] -> env -> -c -> flags
+	//
+	// The brackets are the session's own tier, and they are merged by
+	// configLayers.ForSession rather than here, because a project is only known once
+	// there is a session to ask about -- it is recorded on the session row at
+	// creation or reload, and inferring one from the launch directory would give a
+	// different session's answer (docs/config-inventory.md §10.1, §11.5).
+	defaults := base
+	environment := envConfigLayer()
+	var specs []map[string]any
 	for _, spec := range o.configSpecs {
 		m, err := config.FromSpec(spec)
 		if err != nil {
-			return nil, "", err
+			return nil, err
 		}
-		maps = append(maps, m)
+		specs = append(specs, m)
 	}
 	overrides := map[string]any{
 		"run": map[string]any{"task": orUnset(o.task)},
@@ -1197,7 +1246,68 @@ func buildConfig(o *options, store settingsStore) (map[string]any, string, error
 			"max_tokens":       intOrUnset(o.maxTokens),
 		},
 	}
-	return config.Merge(append(maps, overrides)...), name, nil
+	// baseLayer is everything a project may be merged into; declared is everything
+	// the user has already said for this run, which outranks even a project that
+	// disagrees. Holding them apart rather than returning one merged map is what
+	// lets a session's configuration be DERIVED from its own project without the
+	// project ever overruling the command line.
+	baseLayer := config.Merge(defaults, settingsConfigLayer(store))
+	declared := config.Merge(append([]map[string]any{environment}, append(specs, overrides)...)...)
+	return &configLayers{Base: baseLayer, Declared: declared, Name: name}, nil
+}
+
+// configLayers is the resolved configuration held apart at the one seam a session
+// can be inserted into. The tiers, in merge order (later wins), are:
+//
+//	shipped defaults -> global settings -> [ project settings ] -> environment -> -c -> flags
+//
+// and the brackets are the session's. docs/config-inventory.md \u00a710.1 is the rule;
+// this type is the only implementation of it, and Merged()/ForSession() are the only
+// ways the ladder is walked.
+type configLayers struct {
+	// Base is defaults + global settings: the half a project overrides.
+	Base map[string]any
+	// Declared is env + specs + flags: the half a project never overrides.
+	Declared map[string]any
+	Name     string
+}
+
+// Merged is the process-level configuration -- what a run resolves to before any
+// session has said which project it belongs to, which is exactly what the banner,
+// the first-run gate and the provider shown by the setup pane need.
+func (c *configLayers) Merged() map[string]any {
+	if c == nil {
+		return nil
+	}
+	return config.Merge(c.Base, c.Declared)
+}
+
+// ForSession is the running configuration of one session, derived from the project
+// recorded on it. A project with no settings is not a special case -- it gets Merged,
+// by way of the same code path, because "no overrides" and "no such project" are the
+// same answer and neither should be loud.
+func (c *configLayers) ForSession(store settingsStore, project string) map[string]any {
+	if c == nil {
+		return nil
+	}
+	layer := projectSettingsLayer(store, project)
+	if len(layer) == 0 {
+		return c.Merged()
+	}
+	return config.Merge(c.Base, layer, c.Declared)
+}
+
+// buildConfig is the process-level view, kept as the shape the whole file already
+// speaks: resolve the ladder and collapse it. Anything opening a SESSION wants
+// configLayers.ForSession instead, or it will silently run on the global settings
+// with the project tier missing -- which is the entire failure mode this split
+// exists to prevent.
+func buildConfig(o *options, store settingsStore) (map[string]any, string, error) {
+	layers, err := resolveLayers(o, store)
+	if err != nil {
+		return nil, "", err
+	}
+	return layers.Merged(), layers.Name, nil
 }
 
 func orUnset(s string) any {

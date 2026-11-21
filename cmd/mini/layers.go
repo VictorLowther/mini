@@ -31,6 +31,7 @@ import (
 // and any future store-less host pass.
 type settingsStore interface {
 	AllSettings() (map[string]string, error)
+	ProjectSettings(project string) (map[string]string, error)
 }
 
 // settingsLayerName is where the tier's provenance is recorded for the log line, so
@@ -53,6 +54,36 @@ const settingsLayerName = "settings"
 // policy. A dot is the difference between "a path into the config map" and "a name
 // some code chose", and the rule is stated here so the next key picks a side on
 // purpose.
+// projectSettingsLayer is the same shape scoped to one project, and the reason the
+// project tier sits where it does: a session's project is recorded on its row and
+// chosen when the session is created or reloaded, so this layer cannot be folded into
+// the process merge at all -- there is no project to ask about until there is a
+// session, and a project inferred from the launch directory would be a different
+// session's answer.
+//
+// An unknown project returns an empty layer, which is not a special case: most
+// projects have no overrides, and the run continues on the global settings and the
+// shipped defaults. A store that will not answer is logged and treated the same way,
+// because a preference tier must never be able to refuse a start.
+func projectSettingsLayer(store settingsStore, project string) map[string]any {
+	out := map[string]any{}
+	if store == nil || project == "" {
+		return out
+	}
+	rows, err := store.ProjectSettings(project)
+	if err != nil {
+		slog.Debug("could not read project settings", "project", project, "err", err)
+		return out
+	}
+	for key, value := range rows {
+		if !strings.Contains(key, ".") || strings.TrimSpace(value) == "" {
+			continue
+		}
+		insertPath(out, key, value)
+	}
+	return out
+}
+
 func settingsConfigLayer(store settingsStore) map[string]any {
 	out := map[string]any{}
 	if store == nil {

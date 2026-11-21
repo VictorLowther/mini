@@ -24,6 +24,7 @@ Commands:
   set KEY VALUE    remember a value
   unset KEY        forget one, which is the only way back to a shipped default
 
+
 Keys are the dotted paths the shipped configuration uses -- model.base_url,
 agent.mode, agent.compact_keep_tokens -- so one string names a setting in the
 defaults file, in the database, here, and in the window. A MINI_-style variable
@@ -176,6 +177,16 @@ func runConfigCommand(args []string, stdin *os.File, stdout io.Writer) error {
 	return fmt.Errorf("unknown config command %q (try: setup, list, get, set, unset, path)", args[0])
 }
 
+// `mini config` has no --project flag, deliberately, and no plan for one. Project
+// settings are a tier like any other and the store API for them is complete
+// (ProjectSettings, SetProjectSettingValues, DeleteProjectSetting) -- what they lack
+// is an interface, and that interface is the settings editor, which will already know
+// which project it is editing because it opens from a session that recorded one.
+// Putting a path-scoped flag on a terminal command to bridge that gap would design
+// the pane's vocabulary backwards from a shell, and then keep it after the pane
+// arrived. Until then the tier is read-only from the CLI, and `mini config list`
+// showing the global scope is honest about that rather than pretending otherwise.
+//
 // settingKey normalises what a human typed into a settings key. The MINI_ aliases are
 // kept on purpose: they are the only spelling a decade of `.env` files, shell
 // profiles and blog posts taught people, and refusing them here would mean the

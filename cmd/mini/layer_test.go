@@ -15,13 +15,30 @@ import (
 // value of merging them into one map is that no consumer can see where a value
 // came from -- which is also what makes a wrong order invisible from the outside.
 
+// fakeStore is a settings table with no project rows; projectFake has them.
 type fakeStore map[string]string
 
 func (f fakeStore) AllSettings() (map[string]string, error) { return f, nil }
+func (f fakeStore) ProjectSettings(string) (map[string]string, error) {
+	return map[string]string{}, nil
+}
+
+type projectFake struct {
+	global   map[string]string
+	projects map[string]map[string]string
+}
+
+func (p projectFake) AllSettings() (map[string]string, error) { return p.global, nil }
+func (p projectFake) ProjectSettings(project string) (map[string]string, error) {
+	return p.projects[project], nil
+}
 
 type brokenStore struct{}
 
 func (brokenStore) AllSettings() (map[string]string, error) {
+	return nil, errors.New("database is busy")
+}
+func (brokenStore) ProjectSettings(string) (map[string]string, error) {
 	return nil, errors.New("database is busy")
 }
 
@@ -35,6 +52,7 @@ func provider(t *testing.T, o *options, store settingsStore) *model.Sushi {
 }
 
 func TestStoredSettingBeatsTheShippedDefault(t *testing.T) {
+	cleanDeclaredTier(t)
 	// The tier this exists for: mini.yaml ships a base_url, and a remembered
 	// setting has to be able to move it, because a setting nobody can override is
 	// the write-only column survey 1 warned about.
@@ -45,6 +63,7 @@ func TestStoredSettingBeatsTheShippedDefault(t *testing.T) {
 }
 
 func TestEnvBeatsStoredSetting(t *testing.T) {
+	cleanDeclaredTier(t)
 	t.Setenv("MINI_BASE_URL", "http://from-env:1")
 	s := provider(t, &options{}, fakeStore{"model.base_url": "http://remembered:1"})
 	if s.BaseURL != "http://from-env:1" {
@@ -70,6 +89,7 @@ func TestFlagBeatsStoredSetting(t *testing.T) {
 }
 
 func TestTheWholeLadderInOneRun(t *testing.T) {
+	cleanDeclaredTier(t)
 	// defaults < stored < env < -c < flag, all five answering the same key at once.
 	// Someone reordering the merge in buildConfig should not be able to leave this
 	// green.
@@ -102,6 +122,7 @@ func TestTheWholeLadderInOneRun(t *testing.T) {
 }
 
 func TestStoredValuesAreReadInTheTypeTheFileUses(t *testing.T) {
+	cleanDeclaredTier(t)
 	// The settings table holds text. Every accessor coerces it the way pydantic
 	// did, so a stored "false" must switch a bool and a stored "12345" an int --
 	// otherwise the tier works for strings only and fails for everything a pane
@@ -136,6 +157,7 @@ func TestUndottedRowsAreNotConfiguration(t *testing.T) {
 }
 
 func TestEmptyStoredSettingFallsThrough(t *testing.T) {
+	cleanDeclaredTier(t)
 	// A pane that clears a field must reveal the tier below it, not pin an empty
 	// string over the default. This is the same rule the env tier follows, and the
 	// reason they need to match is the os.Setenv the old wizard used: the two tiers
@@ -203,5 +225,172 @@ func TestNamedConfigFileIsAttributedSeparately(t *testing.T) {
 	o2, _ := parseFlags([]string{"-c", other})
 	if got := concurrencySource(o2, nil, model.DefaultMaxConcurrentRequests); got != "shipped default" {
 		t.Errorf("source = %q, want the default when the named file is silent on this key", got)
+	}
+}
+
+// The project tier, and the ordering that makes it worth having: a project may set
+// the model its sessions default to, and may never overrule what the human typed
+// this time.
+
+// cleanDeclaredTier blanks the provider variables the ambient environment may be
+// carrying. The machine this suite runs on exports MINI_MODEL_NAME in the shell, and
+// the first version of the project tests came back with "beamster/qwen" where they
+// expected a project value -- which was rule 1 working exactly as specified, against a
+// test that had forgotten the operator is allowed to have opinions. Anything asserting
+// the order of the tiers below the environment has to say so about the environment
+// first.
+func cleanDeclaredTier(t *testing.T) {
+	t.Helper()
+	for _, name := range []string{"MINI_MODEL_NAME", "MINI_BASE_URL", "MINI_API_KEY",
+		"MINI_THINKING", "MINI_MODEL_RETRY_STOP_AFTER_ATTEMPT"} {
+		t.Setenv(name, "")
+	}
+}
+
+func projectLayers(t *testing.T, store settingsStore, args ...string) *configLayers {
+	t.Helper()
+	o, err := parseFlags(args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	layers, err := resolveLayers(o, store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return layers
+}
+
+func baseURL(m map[string]any) string {
+	return str(sub(m, "model"), "base_url")
+}
+
+func TestProjectBeatsGlobalAndDefaults(t *testing.T) {
+	cleanDeclaredTier(t)
+	store := projectFake{
+		global: map[string]string{"model.base_url": "http://global:1"},
+		projects: map[string]map[string]string{
+			"checkout-a": {"model.base_url": "http://projA:1"},
+		},
+	}
+	layers := projectLayers(t, store)
+	if got := baseURL(layers.Merged()); got != "http://global:1" {
+		t.Errorf("process config = %q, want the global setting", got)
+	}
+	if got := baseURL(layers.ForSession(store, "checkout-a")); got != "http://projA:1" {
+		t.Errorf("session config = %q, want the project to beat the global setting", got)
+	}
+}
+
+func TestAProjectWithNoSettingsIsNotASpecialCase(t *testing.T) {
+	cleanDeclaredTier(t)
+	// The common case, and the one that must be quiet: most projects have no rows,
+	// and "empty" and "never heard of it" are the same answer.
+	store := projectFake{global: map[string]string{"model.base_url": "http://global:1"}}
+	layers := projectLayers(t, store)
+	for _, project := range []string{"", "unseen-project"} {
+		if got := baseURL(layers.ForSession(store, project)); got != "http://global:1" {
+			t.Errorf("ForSession(%q) = %q, want the global setting", project, got)
+		}
+	}
+}
+
+func TestDeclaredTiersStillBeatTheProject(t *testing.T) {
+	cleanDeclaredTier(t)
+	store := projectFake{projects: map[string]map[string]string{
+		"checkout-a": {"model.base_url": "http://projA:1"},
+	}}
+	// environment
+	t.Setenv("MINI_BASE_URL", "http://from-env:1")
+	if got := baseURL(projectLayers(t, store).ForSession(store, "checkout-a")); got != "http://from-env:1" {
+		t.Errorf("env over project = %q", got)
+	}
+	t.Setenv("MINI_BASE_URL", "")
+	// -c
+	if got := baseURL(projectLayers(t, store, "-c", "model.base_url=http://from-spec:1").ForSession(store, "checkout-a")); got != "http://from-spec:1" {
+		t.Errorf("-c over project = %q", got)
+	}
+	// flag
+	if got := baseURL(projectLayers(t, store, "--url", "http://from-flag:1").ForSession(store, "checkout-a")); got != "http://from-flag:1" {
+		t.Errorf("--url over project = %q", got)
+	}
+}
+
+func TestProjectSettingsAreScopedToTheirProject(t *testing.T) {
+	cleanDeclaredTier(t)
+	store := projectFake{projects: map[string]map[string]string{
+		"a": {"model.model_name": "a/model"},
+		"b": {"model.model_name": "b/model"},
+	}}
+	layers := projectLayers(t, store)
+	if got := str(sub(layers.ForSession(store, "a"), "model"), "model_name"); got != "a/model" {
+		t.Errorf("project a sees %q", got)
+	}
+	if got := str(sub(layers.ForSession(store, "b"), "model"), "model_name"); got != "b/model" {
+		t.Errorf("project b sees %q", got)
+	}
+}
+
+func TestABusyStoreDoesNotStopAProjectTierBeingRead(t *testing.T) {
+	// Same rule as the global tier: a preference layer must never be able to refuse
+	// a start, and a session still gets its process configuration.
+	layers := projectLayers(t, brokenStore{})
+	if layers.Merged() == nil || layers.ForSession(brokenStore{}, "checkout-a") == nil {
+		t.Error("a failing settings read collapsed the configuration")
+	}
+	if got := baseURL(layers.ForSession(brokenStore{}, "checkout-a")); got != model.DefaultBaseURL {
+		t.Errorf("base_url = %q, want the shipped default", got)
+	}
+}
+
+// TestSessionConfigAppliesProjectSettingsInARun drives the tier through a real
+// buildRun rather than a hand-built layer, because the wiring is the part that can
+// be wrong while every unit test stays green: buildConfig returns the merged process
+// map, and a session opened from that map silently runs without its project.
+func TestSessionConfigAppliesProjectSettingsInARun(t *testing.T) {
+	cleanDeclaredTier(t)
+	miniEnv(t)
+	r := windowRun(t)
+
+	workdir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(workdir, ".git"), []byte("gitdir: /nowhere\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, project := projectOf(workdir)
+	if project == "" {
+		t.Fatal("the fixture did not resolve to a project")
+	}
+
+	// A project with nothing remembered is not a special case, and the session and
+	// process views agree.
+	process := baseURL(r.configs())
+	if got := baseURL(r.sessionConfig(project)); got != process {
+		t.Errorf("empty project changed the session config: %q vs %q", got, process)
+	}
+
+	// The write path the settings editor will use.
+	if err := r.Store.SetProjectSettingValues(project, map[string]string{
+		"model.base_url": "http://per-project:1",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := baseURL(r.sessionConfig(project)); got != "http://per-project:1" {
+		t.Errorf("session config = %q, want the project's endpoint", got)
+	}
+	// The process view stays clean: a project must not leak into the banner, the
+	// first-run gate or the provider the setup pane shows when it opens from.
+	if got := baseURL(r.configs()); got != process {
+		t.Errorf("configs() = %q after a project write; the process tier moved", got)
+	}
+	// And a different project in the same run still sees nothing of this one's.
+	if got := baseURL(r.sessionConfig("/some/other/checkout")); got != process {
+		t.Errorf("another project inherited these settings: %q", got)
+	}
+	// Forgetting returns the session to the process answer, which is the only route
+	// back -- unset on the global row would be the wrong button here.
+	if err := r.Store.DeleteProjectSetting(project, "model.base_url"); err != nil {
+		t.Fatal(err)
+	}
+	if got := baseURL(r.sessionConfig(project)); got != process {
+		t.Errorf("after delete session config = %q, want %q", got, process)
 	}
 }

@@ -118,6 +118,21 @@ CREATE TABLE IF NOT EXISTS settings (
 	updated_at INTEGER NOT NULL
 );
 
+-- Project configuration, one row per key per project, joined on the same string
+-- sessions.project already holds. No projects table and no foreign key: the
+-- session's own recorded project is the identity, a project with no rows simply
+-- has no overrides, and nothing here has to be created before it can be used.
+-- ON DELETE is not an option because there is nothing to delete -- these rows are
+-- configuration, and configuration outlives the sessions that read it, exactly as
+-- the global table above does.
+CREATE TABLE IF NOT EXISTS project_settings (
+	project    TEXT    NOT NULL,
+	key        TEXT    NOT NULL,
+	value      TEXT    NOT NULL DEFAULT '',
+	updated_at INTEGER NOT NULL,
+	PRIMARY KEY (project, key)
+);
+
 CREATE TABLE IF NOT EXISTS turns (
 	session_id   TEXT    NOT NULL,
 	seq          INTEGER NOT NULL,
