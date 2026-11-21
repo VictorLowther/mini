@@ -11,8 +11,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"sync"
-	"sync/atomic"
+	// sync and sync/atomic come back with the prefill gauges (prefill.go).
 	"time"
 
 	"github.com/VictorLowther/mini/config"
@@ -69,8 +68,9 @@ type Sushi struct {
 	// reaches the transcript (cmd/mini/main.go:346-348).
 	OnGateWait func(GateWait)
 	// OnPrefill, when set, is told about the wait for a streamed reply's first
-	// chunk: the server's live prefill counts while it has them, elapsed time
-	// when it does not, and a nil the moment the wait ends. It exists for the
+	// chunk: how long this attempt has been waiting, and a nil the moment the wait
+	// ends. It reports elapsed only -- the server's prefill counts are not read,
+	// because they cannot be tied to this request (TODO in prefill.go). It exists for the
 	// same reason OnRetry does -- a resumed conversation re-sends its whole
 	// stored context, and minutes of silence above an empty input line is
 	// indistinguishable from a crash. It arrives on a watcher goroutine.
@@ -98,13 +98,20 @@ type Sushi struct {
 	// backoff converts a zero-based attempt index into a wait. Exponential
 	// with min 4s and cap 60s by default; replaceable so tests stay fast.
 	backoff func(attempt int) time.Duration
+	// prefillGrace and prefillTick are this client's cue timings -- how long a wait
+	// goes unremarked, and how often the line refreshes. Zero means the package
+	// defaults; they are fields so a test can run against a short clock without
+	// rewriting state another client's watcher may be reading, which is the same
+	// reason backoff is a field.
+	prefillGrace time.Duration
+	prefillTick  time.Duration
 
-	// metricsOff is set once /metrics.json proves it will not answer (no such
-	// route, or a 503 that enabling did not lift), so an endpoint without the
-	// feed is asked once rather than every second of every turn. metricsTry
-	// bounds the enable POST to one per client for the same reason.
-	metricsOff atomic.Bool
-	metricsTry sync.Once
+	// metricsOff and metricsTry belong to the prefill gauges, which are commented
+	// out and unpolled -- see TODO(prefill-provenance) in prefill.go. They are kept
+	// commented alongside the code so the restore is one uncomment and not a hunt.
+	//
+	// metricsOff atomic.Bool
+	// metricsTry sync.Once
 }
 
 // NewSushi builds a model client from a `model:` config section.

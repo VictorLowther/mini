@@ -2010,10 +2010,14 @@ func (v *guiView) refreshStatus() {
 // be minutes away. Until this line existed the window said nothing at all for
 // those minutes, which reads exactly like a hang.
 //
-// The counts are the server's, not an estimate: sushi forwards
-// prefill_tokens_live/expected live, and the pair is the same one its own index
-// panel draws. A server that reports neither still gets the line, because elapsed
-// time on its own already separates "working" from "stuck".
+// Only the elapsed branch runs today. The counts branch below is kept because the
+// model still carries the fields and the restore path is real (see
+// TODO(prefill-provenance) in model/prefill.go), but nothing populates them:
+// sushi's prefill_tokens_live/expected name the server's one in-flight prefill, not
+// this request's, and there is no join key on the sessions[] row that would change
+// that. A percentage that quietly belongs to another tab's prompt is worse than the
+// plain "still working" line, which already answers the question the user came to
+// the window to ask.
 func (v *guiView) setPrefill(p *model.Prefill) {
 	text := ""
 	if p != nil {

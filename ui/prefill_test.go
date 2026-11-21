@@ -14,18 +14,12 @@ import (
 func TestPrefillLineReportsTheWaitThenClearsIt(t *testing.T) {
 	p := newGUIForTest(t, newConfig("yolo"), newTestLoop())
 
-	p.do(func() {
-		p.v.setPrefill(&model.Prefill{Live: 137000, Expected: 524000, Elapsed: 41 * time.Second})
-	})
-	if !p.v.prefill.Visible() {
-		t.Fatal("a prefill the server reported counts for drew nothing")
-	}
-	if got, want := p.v.prefill.Text, "prefilling 137k/524k tok (26%) · 41s"; got != want {
-		t.Errorf("text = %q, want %q", got, want)
-	}
-
-	// A server that forwards no counts (a non-sushi endpoint, or a step still
-	// queued) still gets the one thing that separates work from a hang.
+	// The one form the watcher can produce today. setPrefill still draws counts
+	// when something hands it a Prefill with them, but nothing does: the gauges are
+	// server-wide and cannot be tied to the request asking, so the read is commented
+	// out and this line is elapsed-only (model/prefill.go,
+	// TODO(prefill-provenance)). Testing the counts branch here would only prove
+	// that a code path no caller reaches still formats a string.
 	p.do(func() { p.v.setPrefill(&model.Prefill{Elapsed: 12 * time.Second}) })
 	if got, want := p.v.prefill.Text, "waiting for the model · 12s"; got != want {
 		t.Errorf("elapsed-only text = %q, want %q", got, want)

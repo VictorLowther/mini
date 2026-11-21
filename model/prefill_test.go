@@ -64,53 +64,25 @@ func recordPrefill(s *Sushi) func() []*Prefill {
 	}
 }
 
-func shrinkPrefillTimings(t *testing.T) {
-	t.Helper()
-	poll, grace := prefillPoll, prefillGrace
-	prefillPoll, prefillGrace = 10*time.Millisecond, 30*time.Millisecond
-	t.Cleanup(func() { prefillPoll, prefillGrace = poll, grace })
+// shrinkPrefillTimings puts a client on a short clock. It configures the Sushi
+// rather than the package, because these intervals are read by the watcher's
+// goroutine on every tick: rewriting a shared var from a test cleanup while a
+// goroutine spawned by the previous test is still reading it is a data race, which
+// -race duly reported. Per-client settings also mean two tests can want different
+// clocks.
+func shrinkPrefillTimings(s *Sushi) *Sushi {
+	s.prefillGrace = 30 * time.Millisecond
+	s.prefillTick = 10 * time.Millisecond
+	return s
 }
 
-func TestPrefillWatchReportsTheServersCounts(t *testing.T) {
-	shrinkPrefillTimings(t)
-	srv := prefillStub(t, true, 200*time.Millisecond, func() uint64 { return 1000 })
+func TestPrefillWatchReportsElapsedAndReadsNothing(t *testing.T) {
+	var metricsReads atomic.Int64
+	srv := prefillStub(t, true, 120*time.Millisecond, func() uint64 {
+		return uint64(metricsReads.Add(1))
+	})
 
-	s := newSushi(t, srv.URL)
-	seen := recordPrefill(s)
-	if _, err := s.Query(context.Background(), []Message{{"role": "user", "content": "hi"}}, &Handler{}); err != nil {
-		t.Fatalf("Query: %v", err)
-	}
-
-	got := seen()
-	if len(got) < 2 {
-		t.Fatalf("the wait reported %#v; want progress and then a clear", got)
-	}
-	if last := got[len(got)-1]; last != nil {
-		t.Errorf("the last callback is %+v, want nil to retire the line", last)
-	}
-	var first *Prefill
-	for _, p := range got {
-		if p != nil {
-			first = p
-			break
-		}
-	}
-	if first == nil {
-		t.Fatalf("no progress was ever reported: %#v", got)
-	}
-	if first.Expected != 4000 || first.Live != 1000 {
-		t.Errorf("counts = %d/%d, want the server's 1000/4000", first.Live, first.Expected)
-	}
-	if first.Elapsed <= 0 {
-		t.Errorf("elapsed = %v, want the time waited for the first chunk", first.Elapsed)
-	}
-}
-
-func TestPrefillWatchFallsBackToElapsedWhenThereAreNoCounts(t *testing.T) {
-	shrinkPrefillTimings(t)
-	srv := prefillStub(t, false, 200*time.Millisecond, nil)
-
-	s := newSushi(t, srv.URL)
+	s := shrinkPrefillTimings(newSushi(t, srv.URL))
 	seen := recordPrefill(s)
 	if _, err := s.Query(context.Background(), []Message{{"role": "user", "content": "hi"}}, &Handler{}); err != nil {
 		t.Fatalf("Query: %v", err)
@@ -128,24 +100,43 @@ func TestPrefillWatchFallsBackToElapsedWhenThereAreNoCounts(t *testing.T) {
 		}
 	}
 	if first == nil {
-		t.Fatal("a server with no metrics silenced the cue; elapsed alone still answers the question")
+		t.Fatal("nothing was ever reported; a window this long is exactly what the cue is for")
 	}
-	if first.Expected != 0 {
-		t.Errorf("an endpoint that 404s reported %d expected tokens", first.Expected)
+	if first.Elapsed <= 0 {
+		t.Errorf("elapsed = %v, want the time waited for the first chunk", first.Elapsed)
 	}
-	if !s.metricsOff.Load() {
-		t.Error("a /metrics.json that does not exist will be asked again every turn")
+	if first.Live != 0 || first.Expected != 0 {
+		t.Errorf("counts = %d/%d, want none: they cannot be tied to this request", first.Live, first.Expected)
+	}
+	if n := metricsReads.Load(); n != 0 {
+		t.Errorf("/metrics.json was read %d times by a client that should not be reading it", n)
 	}
 }
 
-// A client with no sink installed is the print front end, the probes and every
-// test that never asked to be told: it must not poll the endpoint at all, because
-// nobody is listening and the read is one more request competing with the reply.
+// The grace window is what stops the cue from flickering once per turn: a step whose
+// prompt is cached answers inside it, and a line that appears and vanishes every
+// second teaches the reader to ignore the one time it matters. Shrunk to 30ms here,
+// and the stub holds its first byte for less than that.
+func TestPrefillWatchStaysQuietForACachedReply(t *testing.T) {
+	srv := prefillStub(t, false, 5*time.Millisecond, nil)
+
+	s := shrinkPrefillTimings(newSushi(t, srv.URL))
+	seen := recordPrefill(s)
+	if _, err := s.Query(context.Background(), []Message{{"role": "user", "content": "hi"}}, &Handler{}); err != nil {
+		t.Fatalf("Query: %v", err)
+	}
+	for _, p := range seen() {
+		if p != nil {
+			t.Errorf("a reply inside the grace period still drew a cue: %+v", p)
+			break
+		}
+	}
+}
+
 func TestPrefillWatchIsAbsentWithoutASink(t *testing.T) {
-	shrinkPrefillTimings(t)
 	var reads atomic.Int64
 	srv := prefillStub(t, true, 0, func() uint64 { return uint64(reads.Add(1)) })
-	s := newSushi(t, srv.URL)
+	s := shrinkPrefillTimings(newSushi(t, srv.URL))
 	if _, err := s.Query(context.Background(), []Message{{"role": "user", "content": "hi"}}, &Handler{}); err != nil {
 		t.Fatalf("Query: %v", err)
 	}
