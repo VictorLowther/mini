@@ -3670,6 +3670,59 @@ button back, the secret's three cases, the superseded-read guard, and that a wri
 to the scope on display rather than to whichever table felt convenient.
 
 
+### 8.25 A resumed tab opens already knowing
+
+**The symptom.** Reopen a session and the footer is blank -- `step 0`, no cost, no
+tokens, no ctx -- until the human sends a message. The store had the call count and the
+spend on the session row, every turn row carried its own usage, and nothing assembled
+them into the line the window draws. `Loop.Resume` took messages and no numbers.
+
+**The fix sits in the loop, not in a query.** Resume folds the stored turns with the
+*same* readers a live run uses -- the same keys, the same accessor, the same
+uncached-prompt rule -- rather than computing totals with a second SQL pass. Two ways of
+arriving at one number is the mistake already made once with per-card and per-footer
+token counts (section 8.19), and a restored total that disagrees with a live total is
+worse than a blank one, because it is trusted. It also means the next call accumulates
+on top of the seed instead of restarting, which is asserted directly: the difference
+between the snapshot before and after one new reply is that reply's contribution, no
+more.
+
+**What is restored, and what is refused.** Calls and Cost stay seeded from the session
+row by the caller -- they are what `RecordProgress` persists for exactly this purpose and
+what the step and cost limits are compared against, so a second arithmetic over rows
+would be a figure able to disagree with the one that decides whether a run continues.
+The priced halves and the token totals come from the turns: a resumed run used to print
+`$2.50` with no split at all, halves appearing only after a keystroke, from a run that
+had already spent them. The context figure anchors on the newest reply that reported
+usage, which understates whatever was appended after it -- the same relationship the live
+number has to its anchor, so the footer's tilde logic carries on working unchanged. A
+transcript with no usage anywhere leaves every figure absent, and the formatters omit a
+zero rather than printing one, so "this server never told us" stays invisible instead of
+becoming `in: 0`, which would claim the model read nothing. Generation speed comes from
+the last reply that carried it: instantaneous by nature, and a tab showing no tok/s that
+grows one after a single turn is the same inconsistency in miniature.
+
+**The accessor was already right.** `model.usageOf` tried `response.usage` then the
+folded `model_stats`, because a turn that just arrived and a turn read back out of the
+store do not carry usage in the same place. It is exported as `UsageOf` and is what the
+seed calls -- a seeder reading only one of the two would report zero for transcripts that
+have the numbers, which is the bug this whole change is about, one level down.
+
+**No GUI change was needed**, which is worth saying plainly: `prepareTranscript` already
+ends by refreshing the status line, so the gap was data rather than painting. The
+restore note and the replayed cards were already there; only the run totals were missing.
+
+Tests at the three places the seam could break: the loop's arithmetic and its two usage
+shapes; `host` reopening a session whose rows carry stats, which is the one that proves
+the assembly path actually asks; and the footer text a resumed GUI draws at open.
+
+And the defaults invariant caught the change instead of the change catching it. The new
+`config.Float(usage, "prompt_tokens", ...)` looked to the scanner exactly like a new
+setting with no shipped default, and failed the build until it was classified as per-call
+response data -- which is the mechanism working: a non-config allow-list nobody is forced
+to maintain is an allow-list that quietly stops being true.
+
+
 ## 9. Open questions
 
 Organised by whether implementation can start without the answer, because that
