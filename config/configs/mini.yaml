@@ -240,6 +240,15 @@ model:
   # not answering. Counted per call, so a long turn with several requests gets
   # the budget each time.
   retry_stop_after_attempt: 10
+  # How many chat completions may be in flight at once, process-wide, because the
+  # resource behind them is one GPU and a bound a subagent can step around by
+  # building its own client is not a bound. This entry exists even though a stored
+  # setting can override it -- the ladder puts the shipped file last -- and it did
+  # not used to, on the theory that a value here would freeze the preference out
+  # forever. That reason died with the precedence order (docs/config-inventory.md
+  # §1 and §11.4), and the omission then cost more than it saved: a default with
+  # no home anywhere but a Go constant nobody reads.
+  max_concurrent_requests: 4
   # temperature and parallel_tool_calls are NOT here, and adding them would not
   # be a no-op: both are sent only when the key is present at all
   # (model/sushi.go), so a shipped value makes mini send a sampling temperature

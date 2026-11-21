@@ -664,8 +664,27 @@ func TestApplyConcurrencyChain(t *testing.T) {
 	}
 	defer store.Close()
 
+	// The chain runs through the real resolver now. Handing applyConcurrency a
+	// literal map used to be the only way to test it, because the bespoke
+	// stored-then-config ladder lived inside that function -- which is also why the
+	// ladder was easy to get wrong and hard to see: it was a second precedence
+	// order, parallel to the one buildConfig was building. So each rung below is a
+	// buildConfig call, and the tier that answers is the tier the run answers with.
+	resolve := func(t *testing.T, args ...string) {
+		t.Helper()
+		o, err := parseFlags(args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		merged, _, err := buildConfig(o, store)
+		if err != nil {
+			t.Fatal(err)
+		}
+		applyConcurrency(o, store, sub(merged, "model"))
+	}
+
 	// 1. Nobody has said anything: the shipped default, and nothing written.
-	applyConcurrency(store, map[string]any{})
+	resolve(t)
 	if got := model.DefaultGate.Limit(); got != model.DefaultMaxConcurrentRequests {
 		t.Errorf("default limit = %d, want %d", got, model.DefaultMaxConcurrentRequests)
 	}
@@ -673,37 +692,64 @@ func TestApplyConcurrencyChain(t *testing.T) {
 		t.Error("a default got stored; a preference nobody expressed must stay absent")
 	}
 
-	// 2. The stored preference wins over the default.
-	if err := store.SetSetting(settingMaxConcurrentRequests, "2"); err != nil {
+	// 2. The stored preference wins over the shipped default. This is the pair the
+	//    old \u00a71 corollary was about, and it only works because the ladder puts the
+	//    embedded file last.
+	if err := store.SetSettingValues(map[string]string{settingMaxConcurrentRequests: "2"}); err != nil {
 		t.Fatal(err)
 	}
-	applyConcurrency(store, map[string]any{})
+	resolve(t)
 	if got := model.DefaultGate.Limit(); got != 2 {
 		t.Errorf("limit from the stored setting = %d, want 2", got)
 	}
 
-	// 3. And an explicit config value wins over the stored preference: a script
-	//    that passes -c model.max_concurrent_requests=1 means it for this run.
-	applyConcurrency(store, map[string]any{"max_concurrent_requests": 1})
+	// 3. And a -c spec wins over the stored preference: a script that asks for one
+	//    request at a time means it for this run.
+	resolve(t, "-c", "model.max_concurrent_requests=1")
 	if got := model.DefaultGate.Limit(); got != 1 {
-		t.Errorf("limit from config = %d, want 1", got)
+		t.Errorf("limit from the spec = %d, want 1", got)
 	}
 
 	// 4. Garbage in the settings row is not an opinion, and it must not crash a
-	//    startup or wedge the gate at zero.
-	if err := store.SetSetting(settingMaxConcurrentRequests, "lots"); err != nil {
+	//    startup or wedge the gate at zero. The stored value reaches the map as
+	//    text, so config.Int falls back to the shipped default for "lots" -- and
+	//    the explicit guard catches the case where the fallback is itself a zero.
+	for _, nonsense := range []string{"lots", "0", "-3"} {
+		if err := store.SetSettingValues(map[string]string{settingMaxConcurrentRequests: nonsense}); err != nil {
+			t.Fatal(err)
+		}
+		resolve(t)
+		if got := model.DefaultGate.Limit(); got < 1 {
+			t.Errorf("stored %q produced limit %d; the gate must never be closed", nonsense, got)
+		}
+	}
+
+	// 5. The attribution the log line carries has to be right, or the whole
+	//    function is a mystery generator: "why is the bound 1" is answered from the
+	//    log, and a wrong source is worse than none.
+	if err := store.SetSettingValues(map[string]string{settingMaxConcurrentRequests: "3"}); err != nil {
 		t.Fatal(err)
 	}
-	applyConcurrency(store, map[string]any{})
-	if got := model.DefaultGate.Limit(); got != model.DefaultMaxConcurrentRequests {
-		t.Errorf("limit with an unparseable setting = %d, want the default", got)
-	}
-	if err := store.SetSetting(settingMaxConcurrentRequests, "0"); err != nil {
+	o, _ := parseFlags(nil)
+	merged, _, err := buildConfig(o, store)
+	if err != nil {
 		t.Fatal(err)
 	}
-	applyConcurrency(store, map[string]any{})
-	if got := model.DefaultGate.Limit(); got < 1 {
-		t.Errorf("a stored zero produced limit %d; the gate must never be closed", got)
+	// First that the tier delivered the row at all -- the dotted key is what makes
+	// settingsConfigLayer pick it up, and the name change in this commit is exactly
+	// the kind of thing that silently turns a setting into an undotted no-op.
+	if got := config.Int(sub(merged, "model"), "max_concurrent_requests", -1); got != 3 {
+		t.Errorf("the stored setting reached the merged map as %d, want 3", got)
+	}
+	if got := concurrencySource(o, store, 3); got != "stored setting" {
+		t.Errorf("source = %q, want the stored setting to claim its own value", got)
+	}
+	specs, _ := parseFlags([]string{"-c", "model.max_concurrent_requests=1"})
+	if got := concurrencySource(specs, store, 1); got != "command-line spec" {
+		t.Errorf("source = %q, want the spec to outrank the setting in the log too", got)
+	}
+	if got := concurrencySource(o, store, model.DefaultMaxConcurrentRequests); got != "shipped default" {
+		t.Errorf("source = %q, want the default when neither tier answered", got)
 	}
 }
 

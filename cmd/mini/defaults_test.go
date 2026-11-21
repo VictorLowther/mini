@@ -47,13 +47,6 @@ var deliberatelyAbsent = map[string]string{
 	// Their emptiness means "this run did not say", which no shipped default can spell.
 	"output_path": "a filename for this invocation, not a preference",
 	"cwd":         "the directory the session was opened in, which the file cannot know",
-	// The one entry that is debt rather than design. applyConcurrency
-	// (main.go:1237-1248) still ranks any config value above the stored setting and
-	// cannot tell a shipped default from a -c override, so shipping 4 here would make
-	// the stored knob write-only -- the exact failure the old \u00a71 corollary existed to
-	// prevent. It leaves this list in the commit that gives the chain its tiers, not
-	// before it.
-	"max_concurrent_requests": "awaits the precedence tiers: today a shipped value would outrank the stored setting and freeze it",
 }
 
 // nonConfigReads are keys the pattern above over-collects, because config.Float

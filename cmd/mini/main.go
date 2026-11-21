@@ -1042,7 +1042,7 @@ func buildRun(o *options, stdin *os.File, stdout io.Writer, logTarget *ui.LogTar
 	// (§5.7). It needs the store to read the stored preference, so it goes
 	// immediately after opening it and before host.New, whose sweeps are the
 	// other process-level startup step.
-	applyConcurrency(store, modelCfg)
+	applyConcurrency(o, store, modelCfg)
 
 	proc := host.New(store, context.Background())
 
@@ -1256,11 +1256,19 @@ func defaultConfigSpec() string {
 // (ui/prefs.go:12-20): it is a preference about this box, it should still be
 // there next launch, and `mini -p` must not rewrite anybody's config to keep it.
 //
-// The key deliberately has NO entry in the embedded mini.yaml. Precedence below
-// treats a config value as an explicit statement for this run, so a shipped
-// default sitting in the file would outrank the stored preference forever and
-// the setting would be a write-only column.
-const settingMaxConcurrentRequests = "max_concurrent_requests"
+// It is spelled as the dotted config path, not the bare `max_concurrent_requests`
+// this constant used to hold, because a settings row is named by its path into the
+// config map (cmd/mini/layers.go) and an undotted key is by that contract NOT
+// configuration -- so the old name was a row the settings tier would skip, which is
+// how the knob ended up with no reader after all. Nothing in the wild can hold the
+// old spelling: it never had a writer (survey 6.4).
+//
+// The key now DOES have an entry in mini.yaml, which inverts the reason this comment
+// used to give for not having one. That reason was that a shipped value would
+// outrank the stored preference forever; the precedence ladder put the embedded file
+// at the bottom, so a shipped default can no longer freeze anything out and the
+// omission left the default with nowhere to live instead (§1's corollary, closed).
+const settingMaxConcurrentRequests = "model.max_concurrent_requests"
 
 // applyConcurrency resolves the process-wide bound on in-flight chat completion
 // requests and installs it. It is process-wide rather than per-session because
@@ -1268,24 +1276,60 @@ const settingMaxConcurrentRequests = "max_concurrent_requests"
 // session in the process, and a bound a subagent can step around by building
 // its own client is not a bound (docs/parallel-sessions.md §5.7).
 //
-// The chain is ordered by specificity, which is how the context window resolves
-// in model.DiscoverContextWindow, and it logs its answer with the same
-// "source" field so a reader can tell which of the three moved.
-func applyConcurrency(store *session.Store, modelCfg map[string]any) {
-	limit, source := model.DefaultMaxConcurrentRequests, "default"
-	if stored, ok, err := store.Setting(settingMaxConcurrentRequests); err == nil && ok {
-		if n, err := strconv.Atoi(strings.TrimSpace(stored)); err == nil && n > 0 {
-			limit, source = n, "setting"
-		}
-	}
-	// A config value - from the file or a -c override - outranks the stored
-	// preference: a script that asks for one request at a time means it for this
-	// run, and that is what the config file is for.
-	if n := config.Int(modelCfg, "max_concurrent_requests", 0); n > 0 {
-		limit, source = n, "config"
+// The value is read from the merged map, which is what the tiers are FOR: this
+// function used to resolve stored-setting-then-config by hand because it was the
+// only reader allowed to see the database, and that bespoke ladder is exactly what
+// cmd/mini/layers.go replaced. It keeps two jobs the merge cannot do. The first is
+// refusing to close the gate, because a limit that parses to zero would stop every
+// request rather than bound them -- the destructive reading of a typo, which the
+// GC knobs refuse for the same reason (session/gc.go:63-70). The second is naming
+// the tier that answered, since a merged map is deliberately mute about provenance
+// and "why is the bound 1?" deserves an answer from the log rather than from a
+// reader who has to reproduce the run.
+func applyConcurrency(o *options, store *session.Store, modelCfg map[string]any) {
+	limit := config.Int(modelCfg, "max_concurrent_requests", model.DefaultMaxConcurrentRequests)
+	source, corrected := concurrencySource(o, store, limit), ""
+	if limit < 1 {
+		limit, corrected = model.DefaultMaxConcurrentRequests, " (not a usable bound; the gate is never closed)"
 	}
 	model.DefaultGate.SetLimit(limit)
-	slog.Info("model concurrency", "limit", limit, "source", source)
+	slog.Info("model concurrency", "limit", limit, "source", source+corrected)
+}
+
+// concurrencySource names the highest tier that has an opinion matching the limit
+// that won. It is attribution for a log line, not resolution -- the answer is
+// already in the map -- so it is allowed to be approximate where the merge is not:
+// a `-c mini.yaml` that carries the key reads as "shipped default", and that is a
+// fair description of a value that arrived as text rather than as a choice for this
+// run.
+func concurrencySource(o *options, store *session.Store, limit int) string {
+	if specSetsKey(o, settingMaxConcurrentRequests) {
+		return "command-line spec"
+	}
+	if store != nil {
+		if raw, ok, err := store.Setting(settingMaxConcurrentRequests); err == nil && ok {
+			if n, conv := strconv.Atoi(strings.TrimSpace(raw)); conv == nil && n == limit {
+				return "stored setting"
+			}
+		}
+	}
+	return "shipped default"
+}
+
+// specSetsKey reports whether a -c override named this config path, which is the
+// difference between "the machine's remembered bound" and "this script said one at
+// a time", and the log has to tell them apart for the same reason applyConcurrency
+// still exists at all.
+func specSetsKey(o *options, path string) bool {
+	if o == nil {
+		return false
+	}
+	for _, spec := range o.configSpecs {
+		if key, _, cut := strings.Cut(spec, "="); cut && key == path {
+			return true
+		}
+	}
+	return false
 }
 
 // projectOf canonicalises dir and walks up to the nearest directory containing
