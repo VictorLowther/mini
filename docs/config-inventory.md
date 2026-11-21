@@ -47,8 +47,10 @@ to travel with it:
   "`-c` beats the file" is true of trailing specs only.
 - **env is not always the fallback.** It is the `def` argument for most model keys
   (`model/sushi.go:102-107`, `config/get.go:36-39`), but
-  `MINI_MODEL_RETRY_STOP_AFTER_ATTEMPT` is a separate fallback consulted *after* the
-  config value (`model/sushi.go:129-137`), and the env-only keys sit **above** the YAML
+  `MINI_MODEL_RETRY_STOP_AFTER_ATTEMPT` was a separate fallback consulted *after* the
+  config value (`model/sushi.go:129-137`) — that channel and the four like it in
+  `NewSushi` are deleted as of `5ca5fe5`, and the environment reaches a client only
+  through the tier below, and the env-only keys sit **above** the YAML
   layer entirely: `MINI_CONFIG_PATH` chooses which file loads **when no `-c` was given** (`main.go:1209`, `:1136-1138`),
   `MINI_CONFIG_DIR` chooses where it is found (`config/config.go:63`), and
   `MINI_CONFIGURED` short-circuits first-run setup against the merged config (`main.go:1411`)
@@ -818,7 +820,7 @@ all of them with one widget set.
   `nCalls++` as `callLimit < nCalls+1` (`model/stats.go:43`), so a limit of 1 rejects the
   first call; and both limits are read once into `GLOBAL_STATS` behind a `limitsRead` flag
   (`:31-36`), so they cannot be changed during a run even if they were enforced.
-- **Two ranks for one variable.** `MINI_MODEL_RETRY_STOP_AFTER_ATTEMPT` is read *per call*
+- **Two ranks for one variable.** *Resolved in `5ca5fe5` — the per-call read is gone and the key is the only path.* `MINI_MODEL_RETRY_STOP_AFTER_ATTEMPT` was read *per call*
   (`retryMax()`, `sushi.go:129-137`, called at `:185` and `:248`) while the config sibling
   is captured *per client* at `:107`. So today the variable can change mid-run and the key
   cannot; a migration to one stored value has to pick which behaviour is meant, or the
@@ -842,8 +844,9 @@ replacement is that the stored read happens at the same granularity `NewSushi` d
 
 Second, it explains the otherwise-odd shape of `FirstEnv(keys ...string)` (`dir.go:71`): a
 variadic multi-key fallback chain, upstream's idiom for alias support, called at four sites
-that each pass exactly one key. Nothing uses the variadic part. Under a DB-backed provider
-it never will.
+that each pass exactly one key. Nothing ever used the variadic part; the function is
+**deleted in `5ca5fe5`**, which is the outcome this paragraph predicted and the reason the
+comment on `envSettingLayer` now carries the trimming rule instead.
 
 ### 9.5 `.env` is an unrestricted environment injector, and that is the security story
 
@@ -1285,7 +1288,8 @@ whether that was a decision or an oversight.
 | done `acb4fc5` | **Rule 3.** The budget variables, their `Stats` fields, the latch, the parse helpers and `Add`'s unread error are gone (§10.4, §6.3), taking the off-by-one with them by deletion rather than repair. |
 | done `bbfe4df` | **The project tier**, as amended in §10.1 — `project_settings`, and `configLayers.ForSession(project)` merging it between the global settings and the declared overrides. Applied at every site that opens a session; reload takes the project from the row, not from the directory. |
 | done `d08ef8f` | `model.max_concurrent_requests` shipped its default; `applyConcurrency` stopped being a parallel precedence order and reads the merged map; the last "debt" entry in the defaults allow-list is gone. It keeps the two jobs a merge cannot do — refusing to close the gate on a nonsense bound, and naming which tier answered, since provenance is exactly what a collapsed map loses. |
-| open | Removing the now-redundant `config.FirstEnv` fallbacks in `model/sushi.go`. Deliberate: they are what makes a literal-map caller behave, and `ui/setup.go`'s probe depends on handing over a map that ignores the ambient environment (§6.11). |
+| done `5ca5fe5` | **The hidden env channel is gone.** `NewSushi` reads its map and nothing else, `config.FirstEnv` is deleted with no callers, and the per-call retry fallback went with it — taking the asymmetry where the variable changed mid-run and the key could not. What was deferred earlier ("they are what makes a literal-map caller behave") turned out to be backwards: the probe in `ui/setup.go` *wants* to ignore the ambient environment, and a fallback it could not switch off was the one thing preventing that. |
+| done `5ca5fe5` | **The test suite is hermetic.** `internal/testenv` scrubs every declared variable per binary and redirects `HOME`/`MINI_STATE_DIR`/`MINI_GLOBAL_CONFIG_DIR` in `cmd/mini`. Verified green with the variables removed *and* with them poisoned (`MINI_MODEL_NAME=POISON/model`, `MINI_CONFIGURED=true`, `MINI_STATE_DIR=/tmp/poison-state`), and nothing was created at the poisoned path. |
 | done `1fcad32`, corrected `0ec56af` | **§11.1's deletion of *discovery*.** `config.Resolve` and its three-candidate search, `forceYAMLSuffix`, `defaultConfigSpec`, `MINI_CONFIG_PATH`, `MINI_CONFIG_DIR`, and §6.21's cwd shadow. A `-c` spec is classified from its text — `key=value`, an explicit path read literally or not at all, or a bare name meaning only the built-in config — and a bare name never touches the filesystem. The first cut also deleted `-c <path>`; that was overreach, restored, since naming a file is the explicit act the rule permits. |
 | open | The settings pane itself (§8.3), which is the point of all of this, and the `agent.mode` control that is nearly free now that `Interactive.Cfg` is a pointer and the tiers can carry a scoped row. |
 
@@ -1361,3 +1365,49 @@ already the store's (`AllSettings`, `ProjectSettings`, the two batch writers,
 `DeleteSetting`, `DeleteProjectSetting`, `IsSecretSetting`). `mini config` deliberately
 gained no `--project` flag — see §11.4.
 
+### 11.6 Standard operation sets no environment variables — and the tests must believe that
+
+Not a testing detail: a design constraint that the configuration work kept colliding
+with, written down so it stops being rediscovered.
+
+The ladder gives the environment a real rank, which is easy to say and was hard to
+honour, because for most of this project's life the environment was read in **two**
+places: the tier, and a set of `def` arguments inside `model.NewSushi` that consulted it
+from *below* the stored settings. The second channel is why four `host` tests could be
+green for weeks without ever naming a model — `testConfig` returns the shipped
+`mini.yaml`, which deliberately names none, and the assembly succeeded because one
+developer's shell happened to export `MINI_MODEL_NAME`. On a clean machine those tests
+fail. Nothing was wrong with the tests' logic; the code they exercised was reading
+somewhere the design does not mention.
+
+Three consequences, all of which landed in `5ca5fe5`:
+
+- **A model client takes a map.** `NewSushi` reads the map it is handed. Environment
+  enters at resolution, once, in the order §10.1 fixes. `config.FirstEnv` has no callers
+  and is deleted.
+- **A test's fixture states what it needs.** `host.testConfig` names a model, because a
+  fixture that inherits one is measuring the operator's checkout. It also points
+  `base_url` at a discard port rather than at `localhost:1234`, where a real sushi may be
+  listening — an assembly that quietly queries a live server changes shape depending on
+  whether somebody's model is running, which is the same class of bug one level up.
+- **Hermeticity is enforced at the process, not per test.** `internal/testenv` scrubs the
+  declared variables in a `TestMain` for every package that could read them, and
+  `cmd/mini` redirects the state directories wholesale. Per-test `t.Setenv` is still how
+  a test *wants* a variable, which keeps the dependency visible in the test that has it.
+  The alternative — remembering to scrub in each of ~90 tests — fails the first time
+  someone adds a variable and a test.
+
+The guard on `windowRun` changed shape along the way, and the reason is instructive. It
+was "refuse to run unless `MINI_STATE_DIR` is set", written after a test seeded
+`model.api_key` and an endpoint into the real `~/.mini/sessions.db` and migrated the real
+`.env` — that file is now `.env.migrated` on this machine, and the mistake was mine,
+introduced when a rewrite dropped the test's `miniEnv(t)`. With `TestMain` sandboxing the
+state directories, the variable is *always* set, so that guard could never fire again
+while still reading like protection. It now asserts the thing that matters: the store
+file being opened is under a temporary directory.
+
+**Verification that means something**: the suite is green as-is, green with the
+variables unset, and green with them poisoned to values that would change behaviour if
+anything read them. The last run is the only one that proves the point. A suite that
+passes only in a clean environment has been *arranged*, not fixed; one that passes in a
+hostile environment is not reading it.
