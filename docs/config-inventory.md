@@ -98,6 +98,18 @@ obligation with it.
 > since §11.3 makes the file the *only* default source, the corollary inverts outright: the
 > keys deliberately absent for this reason (`max_concurrent_requests`, `gc.*`) must now
 > **gain** shipped values, or their defaults have no home at all.
+>
+> **Closed in `d08ef8f` for `max_concurrent_requests`**, which shipped its 4 and left the
+> allow-list. `gc.*` stays store-side for now: those knobs are read by the collector
+> through `GCConfigFor`, not through the config map, so they have no path into the file
+> until retention is expressed as settings — a real gap, and the only one left here.
+>
+> One trap the closing move exposed, and it generalises. The stored row was named
+> `max_concurrent_requests`, and the dotted-key contract means an undotted name is *not*
+> configuration — so the row the settings tier exists to serve would have been skipped by
+> it, silently, with a green suite. A settings key that must reach the merged map is
+> spelled as its config path, and the test proving it now resolves through `buildConfig`
+> rather than handing a resolver a literal map.
 
 **The two rules to carry forward, then, are not "YAML out, database in".** They are:
 the database is where a *remembered* value lives, and YAML/`-c`/flags remain where a
@@ -171,7 +183,7 @@ Scope means what a change would affect if the user changed it in a running GUI:
 | `model.max_tokens` | YAML absent / `--max-tokens` (no env counterpart) | per-response cap | per `NewSushi`, i.e. per tab | **DB system default** |
 | `model.retry_stop_after_attempt` | YAML absent / `MINI_MODEL_RETRY_STOP_AFTER_ATTEMPT` / default 10 | retry budget | **per client, not per call**: the config key is captured at `sushi.go:107`; only the *env* fallback re-reads per call (`retryMax()`, `:129-137`, called `:185,248`), so a DB value cannot take effect per call without touching `NewSushi` | **DB system** |
 | `model.temperature`, `model.parallel_tool_calls`, `model.pricing.*` | YAML absent | sampling, tool behaviour, cost display | session | **DB system default + per-session snapshot.** Pricing in particular is a property of *the endpoint*, so it should be stored keyed by endpoint, not globally |
-| `model.max_concurrent_requests` | **already DB** (`settings`), read `main.go:1238` | gate limit | process, applied at startup | **already correct; the *DB key* needs a writer** (§6.4 — the knob itself is turnable today with `-c`, so what is missing is the remembered half) and a re-apply path so a change takes effect without a restart |
+| `model.max_concurrent_requests` | **DB row + shipped default**, resolved by the tiers (`d08ef8f`); read at startup by `applyConcurrency` | gate limit | process, applied at startup | **storage and resolution correct as of `d08ef8f`** — shipped default, stored setting and `-c` all rank as rule 1 says, verified live with attribution. Still owed a pane row (`mini config set` is the only writer today) and a re-apply path, because `model.DefaultGate` is a process-global singleton: for this key “runtime” honestly means *next start*, and a pane that promises otherwise is lying |
 | `gc.keep_per_project`, `gc.idle_days` | **already DB** (`session/gc.go:45-46`) | collection policy | system | **already correct.** The precedent to copy, including `-save` |
 | `thinking_shown`, `window_width`, `window_height` | **already DB** (`ui/prefs.go:52-54`) | GUI state | system | **already correct.** Absence ≠ false is the rule to keep (`ui/prefs.go:21-28`) |
 | which tabs were open | **already DB** (`sessions.shown_order`) | window restore | global, and **not per-window** | **wrong today, and it is a GUI-first bug**: each window writes `1..n` into one shared column (`ui/shell.go:263`) and `Shown()` filters on nothing at all — no window, process, or project (`session/store.go:851-857`) — so two windows restore each other's tabs and duplicate positions. Needs a window identity, which is a cheap additive `ALTER` (unlike §8.2's key problem) |
@@ -349,7 +361,7 @@ the test is `s.callLimit < s.nCalls+1` (`:43`), so a limit of 1 rejects the *fir
 The comment two lines up claims the shape matches Python's `0 < limit < total`, and with
 `total == nCalls` that shape would be `callLimit < nCalls` — the `+1` is what makes it
 fire a call early. Fix the comparison at the same moment you decide whether to enforce.
-4. **`max_concurrent_requests` has no *stored* writer.** Read at `main.go:1238`, written
+4. **`max_concurrent_requests` has no *stored* writer.** *Reader and precedence fixed by `d08ef8f`; the only writer today is `mini config set`, and the pane row is still owed.* Read at `main.go:1238`, written
    by no production path — only `ui/prefs.go` and `session/gc.go` call `SetSetting`, and
    the live `settings` table proves it: it contains exactly `thinking_shown`,
    `window_width`, `window_height`. An earlier draft said the knob "cannot be turned except
@@ -1246,7 +1258,7 @@ whether that was a decision or an oversight.
 | done `1e5dd81` | **Rule 4.** No `MINI_` name reaches a tool call: one predicate, one call site (`env.Local.commandEnv`, the single junction every spawn path already shared), the session bundle filtered alongside the inherited environment, five tests that fail when it is reverted. One exception remains and is named in §9.5: `env/uname.go:63`, a fixed probe with no model-supplied argument. |
 | done `acb4fc5` | **Rule 3.** The budget variables, their `Stats` fields, the latch, the parse helpers and `Add`'s unread error are gone (§10.4, §6.3), taking the off-by-one with them by deletion rather than repair. |
 | open | **The per-session tier.** `session_settings` as a parallel table (§8.2.2 — not a rebuild of `settings`, whose key is a single-column primary key), merged one position above the global rows. This is what makes "this conversation runs in yolo" a scoped row instead of a column, and it is the last tier in §10.1 without an implementation. |
-| open | `model.max_concurrent_requests` still has no shipped default, and the reason is now much smaller than it was. The merge order means adding `4` to the file would work — a stored row overlays it, a `-c` overlays that — but `applyConcurrency` still resolves the key by hand after the merge and logs which of three sources answered, so shipping the value asks it to derive that source from a map that has since collapsed them. The clean end is to let it read the merged map and log what it finds, which would also delete the last "debt" entry from the allow-list in `defaults_test.go`. |
+| done `d08ef8f` | `model.max_concurrent_requests` shipped its default; `applyConcurrency` stopped being a parallel precedence order and reads the merged map; the last "debt" entry in the defaults allow-list is gone. It keeps the two jobs a merge cannot do — refusing to close the gate on a nonsense bound, and naming which tier answered, since provenance is exactly what a collapsed map loses. |
 | open | Removing the now-redundant `config.FirstEnv` fallbacks in `model/sushi.go`. Deliberate: they are what makes a literal-map caller behave, and `ui/setup.go`'s probe depends on handing over a map that ignores the ambient environment (§6.11). |
 | open | §11.1's remaining deletions: the `-c` path and name spec forms, `config.Resolve`, `MINI_CONFIG_PATH`, `MINI_CONFIG_DIR`, and with them §6.21's cwd shadow — which is now reachable only through a flag a user names, not through the default tier, since the base layer is loaded from the embedded file first whatever else is passed. |
 | open | The settings pane itself (§8.3), which is the point of all of this, and the `agent.mode` control that is nearly free now that `Interactive.Cfg` is a pointer and the tiers can carry a scoped row. |
