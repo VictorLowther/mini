@@ -1867,6 +1867,43 @@ not spawn", since a negation is still a mention), `session.Create` refuses a
 grandchild, and `Spawn` refuses from a non-top-level session. Three layers that
 agree cannot drift, which is the lesson §3.3 took from qwen.
 
+**The parent's half of the prompt contract is a waiting rule, and it is the
+half that was under-specified.** Nothing in the mechanism stops a parent from
+returning to work beside its own children: the spawn returns a job id, the report
+is owed at a step boundary, and §5.5 is explicit that a waiting child "never
+costs the parent its turn". That is a statement about capacity, not an instruction
+to spend it, and the observed use was spending it on the same task. §5's settled
+decision 9 puts a subagent in its parent's directory against its parent's files,
+and a subagent is by construction the same model the parent is - so a parent that
+investigates, re-runs probes for, or "prepares" work it has already handed over
+pays twice for one answer, in the context window that has to hold the answer, and
+buys a reconciliation as well whenever the two passes disagree.
+
+So the guidance is rewritten around waiting rather than around spawning.
+`AGENT_TOOL`'s description now leads with what to do after the call: launch, then
+stop; do not duplicate or poll; wait for the whole fan-out before acting on any of
+it; and answer a report that misleads, contradicts another, or falls short by
+steering its author with `job_send`. The send tool was briefly rewritten as the
+subagent-repair tool by that change and has been set back to job-general, because
+that is what §9.11 rules it to be: the id comes from `jobs`, a subagent is only
+the first kind that can answer one, and §9.11's own follow-up note is that giving
+a bash job real input is an interpreter change rather than a branch in the send
+path. So `JOB_SEND_TOOL` describes sending to a *job*, states the
+subagents-only limit as a limit rather than as an identity, and phrases
+redirect-over-redo about a *result* - guidance this section can lean on without
+acquiring the right to rename the tool. `SubagentTools`' omission of it is
+annotated the same way, since it follows from there being no target today and not
+from §5.6, and interactive input would leave a subagent holding its own jobs to
+send to. `config/configs/mini.yaml` carries the matching
+`## Waiting on subagents` section, gated on `has_agent` so a child never reads
+advice about a tool it was not given - the same §5.6 rule, applied to parent-only
+prose rather than only to the listing - and the two bullets that told a session to
+keep calling tools "while work that YOU can still do remains" now except delegated
+work and point at that section. It stays guidance rather than a gate for the reason
+§9.7 gives for the drained-jobs rule: the harness cannot tell a parent's genuinely
+independent next step from a duplicate of its child's, so the prompt does the work
+and the machinery leaves the turn free.
+
 **One deferral, since retired.** Confirmation bubbling - `ui.Question`'s origin
 field, and a child's prompts reaching the parent's human - landed in the next
 commit, and it deleted the guard described here rather than weakening it. What
