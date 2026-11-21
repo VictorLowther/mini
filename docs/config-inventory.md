@@ -894,13 +894,22 @@ the model sees one environment.
 
 ### 9.6 What a config spec is, and the shadow it casts
 
-> **Historical as of `1fcad32`.** Everything below describes the layer that was then
-> deleted: the search order, the cwd shadow, `MINI_CONFIG_PATH`'s role as a default spec,
-> and the `with_suffix` rewrite. It is kept because it is the reproduction record for
-> §6.21 and the reasoning behind §11.1, and because "the defaults could be replaced by a
-> directory" is the kind of claim a reader will otherwise assume was theoretical. The
-> regression test in `config/config_test.go` writes the same hostile `configs/mini.yaml`
-> and asserts nothing reads it.
+> **Mostly historical as of `1fcad32`, corrected by `0ec56af`.** What is gone is the
+> *search*: the three-candidate list, the cwd shadow, `MINI_CONFIG_PATH` as a default
+> spec, and the `forceYAMLSuffix` rewrite. What survives is naming a file — `-c
+> ./mine.yaml` is honoured and layers over the built-in defaults, because that is the
+> user's own act rather than mini inventing where to look. Kept as the reproduction
+> record for §6.21, and because "the defaults could be replaced by a directory" is the
+> kind of claim a reader will otherwise assume was theoretical. Two tests hold the line
+> in `config/config_test.go`: with a hostile `configs/mini.yaml` in the cwd, the
+> defaults, a bare `-c mini` and `MINI_CONFIG_DIR` all refuse to see it, and naming the
+> same path applies it.
+>
+> The correction is worth stating because the first fix overreached. Deleting the search
+> was right; deleting `-c <path>` with it removed the one filesystem mechanism the rule
+> permits, and turned the documented `-c mini -c key=value` recipe into an error. A bare
+> name now means only the built-in configuration and cannot touch the filesystem at all,
+> which is what keeps `mini` from being winnable by a file called `mini` in the cwd.
 
 Both `MINI_CONFIG_PATH` and `-c` name a **spec**, and `config.Resolve`
 (`config/config.go:56-80`) turns one into bytes by trying three candidates in order: the
@@ -980,7 +989,7 @@ remaining design work.
 
 | tier | what it is | today's mechanism |
 |---|---|---|
-| **flags** | said on this command line, for this run | `parseFlags` plus every `-c` spec — which is itself a flag, so `-c model.max_tokens=2048` and `-c my.yaml` both land here, above the env, and retain their existing argv-order merge rule (§1) |
+| **flags** | said on this command line, for this run | `parseFlags` plus every `-c` spec — which is itself a flag, so `-c model.max_tokens=2048` and `-c my.yaml` both land here, above the env, and keep their existing argv-order merge rule (§1). The file form is honoured only when the path is typed: nothing is discovered (§9.6) |
 | **env vars** | declared outside the program: exported, or parked in `.env` | `loadGlobalEnv` + `os.Getenv`. Ranks **above** both database tiers, so an exported `MINI_MODEL_NAME` deliberately freezes out the remembered value — the same reason `applyConcurrency` already lets `-c` do it |
 | **per-session** | true of one conversation | new `session_settings` table (§8.2.2), plus what the session row already carries |
 | **global settings** | remembered preference for this install | the `settings` table |
@@ -1113,7 +1122,7 @@ become incoherent rather than merely optional.
 
 | goes away | what it takes | evidence |
 |---|---|---|
-| **on-disk config resolution** | `config.Resolve` and its three-candidate search, `forceYAMLSuffix`, `defaultConfigSpec`, `MINI_CONFIG_PATH`, `MINI_CONFIG_DIR`, and the `-c <path>` / `-c <name>` spec forms — leaving `-c key=value`, i.e. `config.KeyOverride` and `config.Merge` alone | `config/config.go:56-88`, `main.go:1206-1213`, `:169`, `:1135-1150` |
+| **config discovery** | `config.Resolve` and its three-candidate search, `forceYAMLSuffix`, `defaultConfigSpec`, `MINI_CONFIG_PATH`, `MINI_CONFIG_DIR` — leaving `-c key=value` and `-c ./explicit/path.yaml`, both of which are declarations rather than lookups | `config/config.go:56-88`, `main.go:1206-1213`, `:169`, `:1135-1150` |
 | **the cwd shadow** | §6.21 entirely. No candidate list means nothing to resolve against the launch directory, so a checkout can no longer set `agent.mode: yolo` for its users | deleted with the row above |
 | **the shipped-default provenance problem** | §10.3's prerequisite, withdrawn above: with one YAML source a value that came from no flag, env var or row *is* the default, so no per-key provenance and no `buildConfig` restructuring | — |
 | **the config name, optionally** | `ConfigName` is display-only — the banner and the transcript's session header line — so with one embedded config it is a constant. Nine call sites, all cosmetic | `ui/blocks.go:349-351`, `ui/fyneui.go:24,177,316,545`, `main.go:322,364,381,414,468` |
@@ -1197,10 +1206,9 @@ including the assertion that untouched defaults still read as shipped, which is 
 test covered either way.
 
 Two things this does **not** do, so they are not mistaken for done. The `-c <path|name>`
-spec forms are still accepted, retiring with §11.1 and not here, so §1's qualification
-survives unchanged: `-c agent.context_window=7 -c mini` still yields 262144, because the
-named file is the later spec. Only the *base* layer is guaranteed now, not the ordering above
-it — which is why "no config name to write" was the wrong claim and this is the right one.
+spec forms are still accepted (`-c mini`, `-c ./mine.yaml`), so §1's qualification survives
+unchanged: `-c agent.context_window=7 -c mini` still yields 262144, because the named file is
+the later spec. Only the *base* layer is guaranteed now, not the ordering above it — which is why "no config name to write" was the wrong claim and this is the right one.
 And the old recipe still runs, pinned by its own test: naming `mini` twice layers the same
 map over itself, and removing the need for a workaround is not the same as breaking it.
 
@@ -1268,7 +1276,7 @@ whether that was a decision or an oversight.
 | open, **and blocked on a design decision** | **The per-session tier** — see §11.5. It is the last tier in §10.1 without an implementation, and it cannot be dropped into the obvious place. |
 | done `d08ef8f` | `model.max_concurrent_requests` shipped its default; `applyConcurrency` stopped being a parallel precedence order and reads the merged map; the last "debt" entry in the defaults allow-list is gone. It keeps the two jobs a merge cannot do — refusing to close the gate on a nonsense bound, and naming which tier answered, since provenance is exactly what a collapsed map loses. |
 | open | Removing the now-redundant `config.FirstEnv` fallbacks in `model/sushi.go`. Deliberate: they are what makes a literal-map caller behave, and `ui/setup.go`'s probe depends on handing over a map that ignores the ambient environment (§6.11). |
-| done `1fcad32` | **§11.1's deletions.** `config.Resolve` and `forceYAMLSuffix`, the `-c` path and name forms, `MINI_CONFIG_PATH`, `MINI_CONFIG_DIR`, `defaultConfigSpec`, and §6.21's cwd shadow with them. `config.Embedded(name)` is the only entry point for configuration text, and `-c` takes `key=value` alone. |
+| done `1fcad32`, corrected `0ec56af` | **§11.1's deletion of *discovery*.** `config.Resolve` and its three-candidate search, `forceYAMLSuffix`, `defaultConfigSpec`, `MINI_CONFIG_PATH`, `MINI_CONFIG_DIR`, and §6.21's cwd shadow. A `-c` spec is classified from its text — `key=value`, an explicit path read literally or not at all, or a bare name meaning only the built-in config — and a bare name never touches the filesystem. The first cut also deleted `-c <path>`; that was overreach, restored, since naming a file is the explicit act the rule permits. |
 | open | The settings pane itself (§8.3), which is the point of all of this, and the `agent.mode` control that is nearly free now that `Interactive.Cfg` is a pointer and the tiers can carry a scoped row. |
 
 The ordering lesson is kept in §11.4's place in the plan rather than in a footnote: the
