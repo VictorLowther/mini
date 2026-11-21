@@ -282,3 +282,99 @@ func TestShippedPromptsRenderStrictly(t *testing.T) {
 		t.Fatalf("system_template does not render for a subagent: %v", err)
 	}
 }
+
+// TestPromptTellsAParentToWait pins the top-level half of the delegation
+// contract, which the prompt owns and the harness cannot.
+//
+// The behaviour this exists to stop is a session that spawns subagents and then
+// keeps working: the parent's turn stays legal while children run, so nothing in
+// the job registry can decline it without becoming the polling §9.7 removed. The
+// instruction is therefore the mitigation, and this test is the mitigation's
+// regression protection - asserted against the *rendered* prompts, in both
+// directions, because each half of the drift is a real failure. A waiting rule
+// that renders into a subagent's prompt tells a session about children it is not
+// allowed to have, which is the §5.6 violation the generated listing exists to
+// catch; a waiting rule that goes missing from a parent's prompt is the original
+// bug, quietly back.
+func TestPromptTellsAParentToWait(t *testing.T) {
+	render := func(set model.ToolSet) string {
+		t.Helper()
+		m, err := config.Embedded("mini")
+		if err != nil {
+			t.Fatal(err)
+		}
+		l := newLoop(t, &model.Deterministic{}, &env.Local{})
+		l.Cfg = ConfigFromMap(config.Sub(m, "agent"))
+		l.Tools = set
+		sys, err := l.render("system_template", l.Cfg.SystemTemplate)
+		if err != nil {
+			t.Fatalf("render: %v", err)
+		}
+		// Folded, so a sentence that matches here keeps matching when somebody
+		// re-wraps the prose across lines - the prompt's own line breaks are
+		// presentation, and an assertion should not be held hostage to them.
+		return strings.Join(strings.Fields(sys), " ")
+	}
+
+	top, sub := render(model.TopLevelTools()), render(model.SubagentTools())
+
+	// The section, and the rules inside it that the observed behaviour breaks:
+	// work beside the child, and check up on it.
+	for _, want := range []string{
+		"## Waiting on subagents",
+		"that task stops being yours to work on",
+		"End your turn once every delegation you mean to make is running",
+		"Do not work on what you delegated",
+		"Do not check up on them",
+		"Wait for the whole set before acting on any of it",
+		"send it back to the agent that wrote it with `job_send`",
+		"Never launch a second agent onto a task one already holds",
+	} {
+		if !strings.Contains(top, want) {
+			t.Errorf("the top-level prompt is missing %q", want)
+		}
+	}
+	// The two unconditional licences to keep calling tools, now that they except
+	// delegated work. Asserted separately from the section because they are the
+	// sentences that contradict it if they ever revert: "while work that YOU can
+	// still do remains" is what a model reads when it is deciding whether to take
+	// another turn, and it has to say so in the same breath as the section does.
+	for _, want := range []string{
+		"work you have handed to a subagent does not count as remaining while that agent runs",
+		"A subagent's task is delegated work",
+		"A subagent you launched is exactly such a job",
+	} {
+		if !strings.Contains(top, want) {
+			t.Errorf("the top-level prompt lost the exception %q", want)
+		}
+	}
+	// None of it may reach a child: it has no agents to wait for, and §5.6 makes
+	// the point that an absent capability stays absent even as a negation.
+	for _, want := range []string{
+		"## Waiting on subagents",
+		"does not count as remaining",
+		"A subagent's task is delegated work",
+		"is exactly such a job",
+	} {
+		if strings.Contains(sub, want) {
+			t.Errorf("the subagent prompt says %q to a session that cannot have children", want)
+		}
+	}
+
+	// And the gate is live rather than decorative: a set with the spawn tool
+	// removed must lose the parent's prose with it, the same way the jobs blocks
+	// are checked above.
+	bashOnly := model.ToolSet{}
+	for _, tool := range model.TopLevelTools() {
+		if tool.Name == model.ToolBash {
+			bashOnly = append(bashOnly, tool)
+		}
+	}
+	trimmed := render(bashOnly)
+	if strings.Contains(trimmed, "Waiting on subagents") {
+		t.Error("a session with no spawn tool was still told how to wait for subagents")
+	}
+	if !strings.Contains(trimmed, "`bash`") {
+		t.Error("the trimmed listing lost bash, which it still has")
+	}
+}

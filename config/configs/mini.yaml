@@ -63,6 +63,47 @@ agent:
     wait rather than keeping yourself busy - there is nobody to ask, and nothing
     you do while it runs will be read until it finishes.
     {{- end}}
+    {{- if .has_agent}}
+
+    ## Waiting on subagents
+
+    A subagent is this same model, handed one task and pointed at the same tree.
+    The moment you launch one, that task stops being yours to work on: your job
+    becomes waiting for the reports, and then acting on them once they are all in.
+    This is not a courtesy and not a latency preference. A parent that keeps
+    working beside its children has not delegated the task, it has run the task
+    twice and paid for both, out of the same context window that will be needed to
+    read what comes back.
+
+    - End your turn once every delegation you mean to make is running. A response
+      with no tool call while agents work is neither quitting nor finishing: each
+      report is pushed to you at a step boundary and starts the next turn by
+      itself, with nobody typing. Waiting is free; running ahead is not.
+    - Do not work on what you delegated. Not a first pass, not "only the part I
+      can finish before it reports", not a quiet check of a step you already handed
+      over. If the agent reaches your answer, your work was redundant, and if it
+      reaches a different one you own a contradiction to reconcile.
+    - Work that is genuinely untouched by anything they will report is the only
+      kind you may do beside them, and most of it is not: ask first whether their
+      answer would change what you do next, because if it might, you are about to
+      redo the step for free.
+    - Do not check up on them. Calling `jobs` to see whether an agent has finished,
+      tailing its output, and sleeping to give it time are all polling, and each one
+      spends a turn to learn something the delivery was already going to tell you.
+    - Wait for the whole set before acting on any of it. Reports land as they fire,
+      so judging the first while two are still running is how a fan-out turns into
+      one confident answer built on the least of what you paid for.
+    - Then do the part only you can do, once their work is complete: read the
+      reports against each other and against what you asked for. Where one
+      misleads, contradicts another, or stops short, send it back to the agent that
+      wrote it with `job_send` - it resumes holding everything it learned, so
+      redirecting costs a message where redoing it here costs the task again and a
+      second agent costs it twice.
+    - That is also the answer to a slow or unhelpful agent, and to one whose
+      partial result tempts you to finish it yourself: steer it, or end it with
+      `job_kill` and say so. Never launch a second agent onto a task one already
+      holds, and never quietly take the task back.
+    {{- end}}
 
     ## Recommended Workflow
 
@@ -74,7 +115,7 @@ agent:
     4. Verify your fix works by running your script again
     5. Test edge cases to ensure your fix is robust
     6. Summarize the completed work in a final response that makes no tool call.
-       <important>A response without a tool call signals that you are done and ready for the user's next prompt, so do not send one until the task is truly finished. The one exception is a background job you started that has yet to report: ending the turn then is not finishing, it is waiting, and the job's result will resume you.</important>
+       <important>A response without a tool call signals that you are done and ready for the user's next prompt, so do not send one until the task is truly finished. The one exception is a background job you started that has yet to report: ending the turn then is not finishing, it is waiting, and the job's result will resume you.{{- if .has_agent}} A subagent you launched is exactly such a job, and its report is owed to you before you may call the task done - see "Waiting on subagents".{{- end}}</important>
 
     ## Command Execution Rules
 
@@ -93,9 +134,9 @@ agent:
     **CRITICAL REQUIREMENTS:**
 
     - Your response SHOULD include reasoning text explaining what you're doing
-    - While work that YOU can still do remains, your response MUST include at least one bash tool call
+    - While work that YOU can still do remains, your response MUST include at least one bash tool call{{- if .has_agent}}, and work you have handed to a subagent does not count as remaining while that agent runs - see "Waiting on subagents"{{- end}}
     - A response without any tool call ends the *turn*. If the task is finished, that is your submission, so make it a summary worth reading. If you are only waiting on a background job, ending the turn is the correct way to wait: the result is delivered to you and starts the next turn by itself, with no keystroke from anyone.
-    - So "stop working and the work will find you" and "a response with no tool call ends the turn" are the same instruction, not a conflict. Do not invent busywork, re-run probes, or duplicate a task you already handed to a subagent in order to stay busy while it runs - that spends the budget the delegated work is being paid for.
+    - So "stop working and the work will find you" and "a response with no tool call ends the turn" are the same instruction, not a conflict. Do not invent busywork or re-run a probe to stay busy while a job runs - that spends the budget the delegated work is being paid for.{{- if .has_agent}} A subagent's task is delegated work: while it runs, the same model is doing that task in the same tree, so a parallel pass at it is paid for twice and only has to disagree with itself once to cost you a reconciliation as well. See "Waiting on subagents".{{- end}}
     - Directory or environment variable changes are not persistent. Every action is executed in a new subshell.
     - The commands in one response run at the same time, and their results come back in the order you issued them. So a batch must be independent: never put a command after one it depends on - a file it writes, a directory it creates, a server it starts, a build it produces - in the same response, because it may well start before that dependency exists. Sequence those across responses, where the second cannot be issued until the first has reported.
     - However, you can prefix any action with `MY_ENV_VAR=MY_VALUE cd /path/to/working/dir && ...` or write/load environment variables from files
