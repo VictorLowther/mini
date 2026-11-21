@@ -457,10 +457,26 @@ func TestSettingsPaneLayoutGivesTheControlsTheSpace(t *testing.T) {
 				t.Errorf("%s: entry starts %.0fpx in, so the label column is eating the form", r.field.Key, pos.X)
 			}
 		}
-		// A label that wraps is a label whose column is too narrow. The column is
-		// sized from the widest label precisely so this cannot happen.
-		if h := r.name.Size().Height; h > r.name.MinSize().Height+1 {
-			t.Errorf("%s: label wrapped (%.0fpx tall, one line is %.0f)", r.field.Key, h, r.name.MinSize().Height)
+		// A label that wraps is a label whose column is too narrow -- and a label
+		// with no height is a label that renders nothing, which an upper-bound-only
+		// check would happily accept. Both ends are asserted, because the pane can
+		// fail either way and only one of them shows up as a test failure.
+		want := r.name.MinSize().Height
+		if h := r.name.Size().Height; h > want+1 {
+			t.Errorf("%s: label wrapped (%.0fpx tall, one line is %.0f)", r.field.Key, h, want)
+		} else if h < want-1 {
+			t.Errorf("%s: label is %.0fpx tall against the %.0fpx it asked for -- it will draw clipped or not at all",
+				r.field.Key, h, want)
+		}
+		// The hint, when there is one, also has to reach the canvas: it moved out of
+		// the label column onto a full-width line of its own, and a zero-height
+		// sibling is a hint nobody reads.
+		if r.hint != nil {
+			if h := r.hint.Size().Height; h <= 0 {
+				t.Errorf("%s: hint was not laid out at all", r.field.Key)
+			} else if w := r.hint.Size().Width; w < paneWidth*0.4 {
+				t.Errorf("%s: hint is %.0fpx wide, so it is not on a full-width line", r.field.Key, w)
+			}
 		}
 	}
 	if entries < 3 {
