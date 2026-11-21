@@ -179,24 +179,36 @@ func TestBuildConfigSingleOverrideKeepsThePrompts(t *testing.T) {
 }
 
 func TestBuildConfigOldDocumentedRecipeStillRuns(t *testing.T) {
-	// README:34 tells people to name the default before overriding it. That
-	// recipe is now redundant, but it must still work: naming mini twice
-	// layers the same map over itself, which is the same answer. Removing the
-	// need for a recipe is not the same as breaking it.
+	// README used to teach `-c mini.yaml -c model.max_tokens=2048` because a lone
+	// -c replaced the whole file. The overlay made the recipe unnecessary, and
+	// deleting the file layer made it an error -- which is the correct outcome but
+	// NOT a compatible one, so the message has to say what to write instead rather
+	// than leave someone parsing a search path that no longer exists.
 	o, err := parseFlags([]string{"-c", "mini", "-c", "agent.mode=yolo"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	merged, name, err := buildConfig(o, nil)
+	if _, _, err := buildConfig(o, nil); err == nil {
+		t.Fatal("-c mini was accepted; the file and name spec forms are retired")
+	} else if !strings.Contains(err.Error(), "key=value only") {
+		t.Errorf("err = %v, want the message to name the surviving form", err)
+	}
+}
+
+func TestBuildConfigOverridesStillStack(t *testing.T) {
+	// The surviving half of that recipe, and the behaviour that actually matters:
+	// two key overrides stack in argv order over the built-in defaults.
+	o, err := parseFlags([]string{"-c", "agent.context_window=32768", "-c", "agent.mode=yolo"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	merged, _, err := buildConfig(o, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	cfg := agent.ConfigFromMap(sub(merged, "agent"))
-	if cfg.Mode != "yolo" || cfg.SystemTemplate == "" {
+	if cfg.Mode != "yolo" || cfg.ContextWindow != 32768 || cfg.SystemTemplate == "" {
 		t.Errorf("agent config = %+v", cfg)
-	}
-	if name != "mini" {
-		t.Errorf("name = %q", name)
 	}
 }
 
@@ -515,7 +527,10 @@ func TestServerWindowOutranksAConfiguredOverride(t *testing.T) {
 		"toolcall.sse", "submit.sse")
 	defer srv.Close()
 	out := filepath.Join(t.TempDir(), "override.traj.json")
-	cfg := runToEndTraj(t, srv.URL, out, "-c", "mini", "-c", "agent.context_window=32768")
+	// No leading `-c mini`: the built-in defaults are the base layer now, and the
+	// file/name spec forms are retired, so this is the only spelling left -- which is
+	// also the one the test always meant.
+	cfg := runToEndTraj(t, srv.URL, out, "-c", "agent.context_window=32768")
 
 	if got := section(cfg, "agent")["context_window"]; got != float64(1048576) {
 		t.Errorf("agent.context_window = %v, want the server's number to outrank the config", got)
@@ -625,10 +640,23 @@ func TestConfigPathNamesTheStore(t *testing.T) {
 	}
 }
 
-func TestDefaultConfigSpecOverride(t *testing.T) {
+func TestConfigPathNoLongerSelectsAnything(t *testing.T) {
+	// MINI_CONFIG_PATH and MINI_CONFIG_DIR are retired with the file layer
+	// (docs/config-inventory.md 11.1). Setting them must be inert rather than
+	// silently re-pointing the defaults at somebody's checkout -- the same reason
+	// the search order went: a default that changes with the environment is not a
+	// default.
 	t.Setenv("MINI_CONFIG_PATH", "/somewhere/mini.yaml")
-	if got := defaultConfigSpec(); got != "/somewhere/mini" {
-		t.Errorf("defaultConfigSpec = %q", got)
+	t.Setenv("MINI_CONFIG_DIR", "/somewhere/else")
+	merged, name, err := buildConfig(&options{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if name != "mini" {
+		t.Errorf("config name = %q, want the one built-in configuration", name)
+	}
+	if got := str(sub(merged, "agent"), "mode"); got != "confirm" {
+		t.Errorf("agent.mode = %q; an environment variable influenced the defaults", got)
 	}
 }
 

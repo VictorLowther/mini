@@ -23,7 +23,7 @@ import (
 )
 
 func TestShippedPromptsStateTheWindow(t *testing.T) {
-	m, err := config.FromSpec("../config/configs/mini.yaml")
+	m, err := config.Embedded("mini")
 	if err != nil {
 		t.Fatalf("config: %v", err)
 	}
@@ -140,7 +140,7 @@ func TestShippedPromptsStateTheWindow(t *testing.T) {
 func TestPromptListingFollowsTheToolSet(t *testing.T) {
 	render := func(set model.ToolSet) string {
 		t.Helper()
-		m, err := config.FromSpec("../config/configs/mini.yaml")
+		m, err := config.Embedded("mini")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -242,7 +242,7 @@ func TestPromptListingFollowsTheToolSet(t *testing.T) {
 // hole in it, and every trajectory after it would have looked like a model
 // problem.
 func TestShippedPromptsRenderStrictly(t *testing.T) {
-	m, err := config.FromSpec("../config/configs/mini.yaml")
+	m, err := config.Embedded("mini")
 	if err != nil {
 		t.Fatal(err)
 	}

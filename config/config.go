@@ -7,8 +7,6 @@ import (
 	"embed"
 	"encoding/json"
 	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -51,41 +49,12 @@ func Merge(ms ...map[string]any) map[string]any {
 	return result
 }
 
-// Resolve finds the YAML file for a config spec (a path, a bare name, or a
-// name relative to MINI_CONFIG_DIR) and returns its contents plus the
-// resolved name. Candidates are tried in order: the literal path, MINI_CONFIG_DIR,
-// then the configs/ subdirectory of the working directory or of the binary's
-// embedded copy (config/configs).
-func Resolve(spec string) (data []byte, name string, err error) {
-	spec = forceYAMLSuffix(spec)
-	candidates := []string{
-		spec,
-		filepath.Join(os.Getenv("MINI_CONFIG_DIR"), spec),
-		filepath.Join("configs", spec),
-	}
-	for _, c := range candidates {
-		if b, err := os.ReadFile(c); err == nil {
-			return b, c, nil
-		}
-		// Absolute specs make the embedded candidates nonsensical; io/fs
-		// rejects them anyway, so they simply miss.
-		if b, err := embedded.ReadFile(filepath.ToSlash(c)); err == nil {
-			return b, c, nil
-		}
-	}
-	return nil, "", fmt.Errorf("could not find config file for %q (tried: %v)", spec, candidates)
-}
-
-// forceYAMLSuffix replaces the extension of the final path element with
-// .yaml, matching pathlib's with_suffix.
-func forceYAMLSuffix(spec string) string {
-	dir, base := filepath.Split(spec)
-	ext := filepath.Ext(base)
-	if ext == ".yaml" {
-		return spec
-	}
-	return dir + strings.TrimSuffix(base, ext) + ".yaml"
-}
+// Resolve and forceYAMLSuffix are gone with the file layer they served. Their
+// candidate list -- the literal path, $MINI_CONFIG_DIR, then configs/<spec> read
+// FIRST from the working directory and only then from the embedded copy -- is what
+// made a checkout able to set mini's confirmation policy, and their with_suffix
+// behaviour silently rewrote foo.json to foo.yaml on the way past. Both rules were
+// upstream's, and neither survives a precedence order that has a defaults tier.
 
 // KeyOverride interprets a "a.b.c=value" spec as a nested map. The value is
 // JSON-decoded when possible ("42", "true", `["a","b"]`, `{"k":"v"}`), and
@@ -120,16 +89,35 @@ func KeyOverride(spec string) (map[string]any, error) {
 // and YAML files (on disk or embedded), which is what mini-swe-agent calls
 // get_config_from_spec.
 func FromSpec(spec string) (map[string]any, error) {
-	if strings.Contains(spec, "=") {
-		return KeyOverride(spec)
+	// Only key=value survives. The file and name forms went with the discovery
+	// order below: a -c that could name a file meant the configuration depended on
+	// the working directory, and a configs/mini.yaml in whatever directory mini was
+	// launched from REPLACED the system config wholesale -- prompts, agent.mode,
+	// whitelist_actions and all, with nothing merged back from the shipped copy. A
+	// cloned repository could therefore choose the confirmation policy of anyone who
+	// ran mini inside it (docs/config-inventory.md 6.21), and the "system default"
+	// tier varied by cwd, which no tier in a precedence order should.
+	if !strings.Contains(spec, "=") {
+		return nil, fmt.Errorf(
+			"%q is not a config override: mini no longer loads config files, so -c takes key=value only (for example -c model.max_tokens=2048); the built-in defaults are always the base layer",
+			spec)
 	}
-	data, _, err := Resolve(spec)
+	return KeyOverride(spec)
+}
+
+// Embedded returns one of the shipped configurations by name, and it is the ONLY way
+// configuration text enters the program. That restriction is the point: the file
+// layer had three search candidates, one of them the working directory, and there is
+// no version of "the defaults must always be present" that survives a directory
+// being able to replace them.
+func Embedded(name string) (map[string]any, error) {
+	data, err := embedded.ReadFile("configs/" + name + ".yaml")
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("reading the built-in config %q: %w", name, err)
 	}
 	var m map[string]any
 	if err := yaml.Unmarshal(data, &m); err != nil {
-		return nil, fmt.Errorf("parsing config %q: %w", spec, err)
+		return nil, fmt.Errorf("parsing the built-in config %q: %w", name, err)
 	}
 	return m, nil
 }

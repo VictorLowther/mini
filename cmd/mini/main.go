@@ -166,7 +166,7 @@ func parseFlags(args []string) (*options, error) {
 	fs.IntVar(&o.maxTokens, "max-tokens", 0, "output token budget (0 lets the server decide)")
 	fs.BoolVar(&o.yolo, "y", false, "run without confirmation (mode=yolo)")
 	fs.BoolVar(&o.yolo, "yolo", false, "run without confirmation (mode=yolo)")
-	fs.Var(&o.configSpecs, "c", "config file, name, or key=value, layered OVER the built-in defaults (repeatable)")
+	fs.Var(&o.configSpecs, "c", "key=value override, layered over the built-in defaults (repeatable)")
 	fs.StringVar(&o.output, "o", "", "trajectory file")
 	fs.StringVar(&o.output, "output", "", "trajectory file")
 	fs.BoolVar(&o.exitImmediately, "exit-immediately", false, "don't prompt when the agent is ready; end the run at the submission")
@@ -1165,8 +1165,8 @@ func buildConfig(o *options, store settingsStore) (map[string]any, string, error
 	// always be present" settles it the other way (docs/config-inventory.md
 	// §11.3). What -c overrides is now what -c has always looked like it
 	// overrides.
-	name := defaultConfigSpec()
-	base, err := config.FromSpec(name)
+	name := shippedConfigName
+	base, err := config.Embedded(name)
 	if err != nil {
 		return nil, "", err
 	}
@@ -1182,12 +1182,6 @@ func buildConfig(o *options, store settingsStore) (map[string]any, string, error
 			return nil, "", err
 		}
 		maps = append(maps, m)
-		// The name shown in the banner and the transcript header is the first
-		// spec that named a configuration rather than a key: a `key=value` is
-		// not the name of anything, and used to be displayed as one.
-		if spec != name && !strings.Contains(spec, "=") {
-			name = spec
-		}
 	}
 	overrides := map[string]any{
 		"run": map[string]any{"task": orUnset(o.task)},
@@ -1241,14 +1235,12 @@ func boolFn(v bool, on bool) any {
 	return v
 }
 
-// defaultConfigSpec honours MINI_MINI_CONFIG_PATH (the file or name to load)
-// like MSWEA_MINI_CONFIG_PATH.
-func defaultConfigSpec() string {
-	if v := os.Getenv("MINI_CONFIG_PATH"); v != "" {
-		return strings.TrimSuffix(v, ".yaml")
-	}
-	return "mini"
-}
+// shippedConfigName names the one configuration mini knows: the copy embedded in
+// this binary. MINI_CONFIG_PATH and MINI_CONFIG_DIR went with it -- both existed to
+// locate a file that no longer has a path to locate (docs/config-inventory.md 11.1),
+// and their names joined the retired set in 9.1 rather than the migrated one, since
+// a variable whose whole job is finding a deleted file has nothing to migrate into.
+const shippedConfigName = "mini"
 
 // settingMaxConcurrentRequests is the stored bound on in-flight chat
 // completions - machine state rather than run configuration, in exactly the

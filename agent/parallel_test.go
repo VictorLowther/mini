@@ -86,7 +86,7 @@ func openParallelStore(t *testing.T) (*session.Store, string) {
 // limits are mutable run state.
 func parallelConfig(t *testing.T) map[string]any {
 	t.Helper()
-	merged, err := config.FromSpec("mini")
+	merged, err := config.Embedded("mini")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,7 +131,7 @@ func TestParallelSessionsShareOneStore(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer st.Close()
-	merged, err := config.FromSpec("mini")
+	merged, err := config.Embedded("mini")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -213,7 +213,7 @@ func TestParallelSessionsWakeOwnJobs(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer st.Close()
-	merged, err := config.FromSpec("mini")
+	merged, err := config.Embedded("mini")
 	if err != nil {
 		t.Fatal(err)
 	}

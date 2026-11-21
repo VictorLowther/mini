@@ -118,7 +118,7 @@ func TestShippedTemplatesRender(t *testing.T) {
 		"has_jobs":  true, "has_agent": false, "subagent": false,
 	}
 	for _, spec := range []string{"mini"} {
-		m, err := config.FromSpec(spec)
+		m, err := config.Embedded(spec)
 		if err != nil {
 			t.Fatalf("%s: %v", spec, err)
 		}

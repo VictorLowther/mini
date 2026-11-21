@@ -198,7 +198,7 @@ func settingKey(name string) (string, error) {
 // are strings by nature, and refusing what cannot be checked would be refusing to
 // remember anything new before it has had a chance to be.
 func validateSettingValue(key, value string) error {
-	base, err := config.FromSpec(defaultConfigSpec())
+	base, err := config.Embedded(shippedConfigName)
 	if err != nil {
 		return nil // cannot check; do not block the write on our own reading
 	}

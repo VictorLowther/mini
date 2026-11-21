@@ -44,7 +44,7 @@ func newProcess(t *testing.T) (*Process, string) {
 
 func testConfig(t *testing.T) map[string]any {
 	t.Helper()
-	merged, err := config.FromSpec("mini")
+	merged, err := config.Embedded("mini")
 	if err != nil {
 		t.Fatal(err)
 	}

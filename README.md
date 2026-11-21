@@ -20,7 +20,7 @@ prompts driving agents like the one reading this file.
 | `env` | Command execution. `Local` interprets bash in-process via `mvdan.cc/sh` (so `[[ ]]`, arrays, heredocs behave identically everywhere); `exec_*.go` handle process plumbing per-OS. |
 | `model` | HTTP/SSE client for the sushi server: streaming (`stream.go`), tool-call → action parsing (`actions.go`), cost stats (`stats.go`), the transcript→context projection and token estimation (`compaction.go`), the startup model-info lookup that decides the context window (`info.go`: what `GET /v1/models` reports for this model, else `agent.context_window`, else `model.DefaultContextWindow`), and a scriptable `testmodel`. |
 | `tpl` | Prompt rendering: a `text/template` engine for the prompt templates in `mini.yaml`, plus the custom filters they use (`toJSON`, `head`/`tail`/`charlen`, arithmetic). |
-| `config` | mini-swe-agent's config layering: recursive merge with an UNSET sentinel, config-spec resolution (file / embedded name / `key=value`), global `.env` handling. Embedded configs live in `config/configs/`; `mini.yaml` is the only supported system config, and the single source of defaults — a layer being rewritten out of existence per `docs/config-inventory.md` §11. |
+| `config` | The config layer: recursive merge with an UNSET sentinel, `key=value` overrides, and the built-in defaults in `config/configs/mini.yaml` — the only configuration text the program reads, and the single source of defaults. `Resolve`'s file search is gone (a `configs/` directory in the working directory used to replace the system config wholesale); what mini remembers lives in the session database instead. See `docs/config-inventory.md` §10–§11. |
 | `session` | The SQLite session store: sessions, turns, and per-call tool records in `$HOME/.mini`; `mini -r` resumes from it, and `mini sessions export` rebuilds a trajectory document from it, and `mini sessions gc` (also run at every startup) collects session trees idle past the retention policy — running a session writes no trajectory file of its own. Its `settings` table is the global half — one row per key of interface state (thinking visibility, window size) that must outlive every session. |
 | `ui` | The human end. The interactive UI is the Fyne desktop GUI (`fyneui.go`/`fyneview.go`); `print.go` is the headless `--print` front end. `blocks.go` is the transcript model both render from — the `block` type and the one `messageBlock` mapping every message-to-card conversion passes through, so live and resumed turns cannot drift — and `slash.go`/`interactive.go` carry the slash-commands, modes, and `Interactive`, which adapts a UI to `agent.Hooks` (confirm/yolo modes, whitelists); `prefs.go` is the sticky interface state both front ends share (thinking, window size), read and written through a two-method seam so the UI never imports `session`. The GUI mutes the process logger (`logtarget.go`) while a run is in flight, because nobody reads a terminal the window has superseded. |
 | `testdata` | Offline fixtures: hand-written SSE scripts and `fakesushi`, an HTTP replay server for GPU-free testing. See `testdata/README.md`. |
@@ -49,14 +49,25 @@ is no longer required. (It used to be — `-c` replaced the whole file, which me
 `key=value` discarded the prompt templates along with everything else.) Point
 `-m`/`--url` at a sushi server (default `http://127.0.0.1:1234`), and give it a
 credential with `model.api_key` / `MINI_API_KEY` if the server asks for one — it is
-sent as `Authorization: Bearer …` and is kept out of trajectories, prompt templates,
-and the log, though not yet out of the environment of the commands the model runs,
-which is what `docs/config-inventory.md` §5 is about.
+sent as `Authorization: Bearer …`, kept out of trajectories, prompt templates and the
+log, and stripped from the environment of every command the model runs — a `MINI_`
+variable never reaches a tool call, whatever its value.
 
-Provider configuration lives in the global `.env` (`mini config path`), which is what
-the first-run wizard writes. Run `mini config setup` in a terminal, or let the desktop
-window ask you: endpoint first, then the models that endpoint lists, then a one-word
-test prompt against the model you chose. Nothing is saved until the model answers.
+What mini remembers lives in the settings table of the session database, which
+`mini config path` prints. `mini config list|get|set|unset` read and write it, and a
+setting is named by the same dotted path it has in the defaults — `model.base_url`,
+`agent.mode`, `agent.compact_keep_tokens`. Run `mini config setup` in a terminal, or let
+the desktop window ask you: endpoint first, then the models that endpoint lists, then a
+one-word test prompt against the model you chose. Nothing is saved until the model
+answers.
+
+Precedence runs command-line flags, then environment variables, then per-session
+settings, then the stored settings, then the defaults compiled into the binary — so an
+exported `MINI_MODEL_NAME` or a `-c model.max_tokens=2048` overrides what is remembered
+for that run without rewriting it, and `-c` layers over the defaults rather than
+replacing them. The global `.env` this used to live in is retired: its settings migrate
+into the database on the first start and the file is left beside it as
+`.env.migrated`, with anything mini never owned (an `EDITOR`, say) still in it.
 
 The GUI is compiled into every build, so the toolchain always needs CGO and
 the platform's OpenGL/Metal headers (on linux: `libgl1-mesa-dev xorg-dev`).

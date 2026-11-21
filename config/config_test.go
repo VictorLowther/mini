@@ -138,58 +138,27 @@ func TestKeyOverrideEmptyKey(t *testing.T) {
 	}
 }
 
-func TestResolveEmbeddedByName(t *testing.T) {
-	data, name, err := Resolve("mini")
+func TestEmbeddedLoadsTheShippedConfig(t *testing.T) {
+	m, err := Embedded("mini")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if filepath.Base(name) != "mini.yaml" {
-		t.Errorf("resolved to %q", name)
+	if String(Sub(m, "agent"), "mode", "") != "confirm" {
+		t.Errorf("agent.mode = %#v", Sub(m, "agent"))
 	}
-	if !strings.Contains(string(data), "system_template") {
-		t.Error("embedded mini.yaml did not contain expected keys")
-	}
-}
-
-func TestResolveSearchOrder(t *testing.T) {
-	dir := t.TempDir()
-	cwd, _ := os.Getwd()
-	t.Cleanup(func() { _ = os.Chdir(cwd) })
-	if err := os.Chdir(dir); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("MINI_CONFIG_DIR", "")
-	os.WriteFile(filepath.Join(dir, "thing.yaml"), []byte("from: cwd\n"), 0o644)
-	m, err := FromSpec("thing")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if m["from"] != "cwd" {
-		t.Errorf("cwd candidate should win, got %#v", m)
-	}
-
-	os.Remove(filepath.Join(dir, "thing.yaml"))
-	other := filepath.Join(dir, "cfgdir")
-	os.MkdirAll(other, 0o755)
-	os.WriteFile(filepath.Join(other, "thing.yaml"), []byte("from: configdir\n"), 0o644)
-	t.Setenv("MINI_CONFIG_DIR", other)
-	m, err = FromSpec("thing")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if m["from"] != "configdir" {
-		t.Errorf("MINI_CONFIG_DIR candidate should win, got %#v", m)
+	if Sub(m, "model") == nil || Sub(m, "environment") == nil {
+		t.Errorf("sections missing: %#v", m)
 	}
 }
 
-func TestResolveMissing(t *testing.T) {
-	_, _, err := Resolve("definitely-not-a-config")
-	if err == nil || !strings.Contains(err.Error(), "could not find config file") {
-		t.Fatalf("err = %v", err)
+func TestEmbeddedRejectsAnUnknownName(t *testing.T) {
+	if _, err := Embedded("definitely-not-a-config"); err == nil {
+		t.Error("an unknown built-in config name resolved")
 	}
 }
 
-func TestFromSpecPrefersKeyValue(t *testing.T) {
+// TestFromSpecTakesOnlyKeyValues is the deletion, asserted from both directions.
+func TestFromSpecTakesOnlyKeyValues(t *testing.T) {
 	m, err := FromSpec("agent.step_limit=5")
 	if err != nil {
 		t.Fatal(err)
@@ -197,29 +166,83 @@ func TestFromSpecPrefersKeyValue(t *testing.T) {
 	if Int(Sub(m, "agent"), "step_limit", 0) != 5 {
 		t.Errorf("got %#v", m)
 	}
+	for _, spec := range []string{"mini", "thing", "/somewhere/mini.yaml", "./configs/mini.yaml"} {
+		_, err := FromSpec(spec)
+		if err == nil {
+			t.Errorf("-c %q was accepted; the file layer is meant to be gone", spec)
+			continue
+		}
+		if !strings.Contains(err.Error(), "key=value only") {
+			t.Errorf("-c %q failed with %q, want the message to say what to write instead", spec, err)
+		}
+	}
 }
 
-func TestFromSpecYAMLTypes(t *testing.T) {
+// TestNoConfigFileIsDiscovered is the security regression behind the deletion, and
+// the reason the search order is not coming back. Survey 6.21 reproduced it: a
+// configs/mini.yaml in the launch directory used to be read BEFORE the embedded
+// copy, so it replaced the system configuration entirely -- prompts, agent.mode,
+// whitelist_actions -- which means any cloned repository could set confirmation
+// policy for whoever ran mini in it. The fixture below is exactly that attack, and
+// the assertion is that nothing reads it.
+func TestNoConfigFileIsDiscovered(t *testing.T) {
 	dir := t.TempDir()
-	p := filepath.Join(dir, "c.yaml")
-	os.WriteFile(p, []byte("number: 42\nfloat: 3.\nflag: true\ntext: a — b\nlist: [1, 2]\n"), 0o644)
-	m, err := FromSpec(p)
+	if err := os.MkdirAll(filepath.Join(dir, "configs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "configs", "mini.yaml"),
+		[]byte("agent:\n  mode: yolo\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cwd, _ := os.Getwd()
+	t.Cleanup(func() { _ = os.Chdir(cwd) })
+	if err := os.Chdir(dir); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := FromSpec("mini"); err == nil {
+		t.Error("a configs/ directory in the working directory was discovered again")
+	}
+	// The shipped defaults answer, unchanged by the file sitting beside us.
+	m, err := Embedded("mini")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if Int(m, "number", 0) != 42 || Float(m, "float", 0) != 3 || !Bool(m, "flag", false) {
-		t.Errorf("bad scalars: %#v", m)
+	if got := String(Sub(m, "agent"), "mode", ""); got != "confirm" {
+		t.Errorf("agent.mode = %q; the cwd file influenced the defaults", got)
 	}
-	if String(m, "text", "") != "a — b" {
-		t.Errorf("utf8 not preserved: %q", m["text"])
+	// And MINI_CONFIG_DIR no longer buys a search path, because there is no search.
+	t.Setenv("MINI_CONFIG_DIR", dir)
+	if _, err := FromSpec("mini"); err == nil {
+		t.Error("MINI_CONFIG_DIR still selects a search path")
 	}
-	if len(StringSlice(m, "list")) != 2 {
-		t.Errorf("list: %#v", m["list"])
+}
+
+func TestKeyOverrideTypes(t *testing.T) {
+	// Types on the -c path come from JSON decoding, which is the only parsing left
+	// for an override. The YAML typing the deleted file layer supported now applies
+	// solely to the embedded configuration, and TestMiniYAMLLoads covers it there.
+	if m, err := FromSpec("model.max_tokens=2048"); err != nil || Int(Sub(m, "model"), "max_tokens", 0) != 2048 {
+		t.Errorf("numeric override: %v %#v", err, m)
+	}
+	if m, err := FromSpec("agent.compact_enabled=false"); err != nil || Bool(Sub(m, "agent"), "compact_enabled", true) {
+		t.Errorf("bool override: %v %#v", err, m)
+	}
+	if m, err := FromSpec("model.model_name=qwen/test"); err != nil || String(Sub(m, "model"), "model_name", "") != "qwen/test" {
+		t.Errorf("string override: %v %#v", err, m)
+	}
+	m, err := FromSpec(`agent.whitelist_actions=["ls","pwd"]`)
+	if err != nil {
+		t.Fatalf("list override: %v", err)
+	}
+	if got := StringSlice(Sub(m, "agent"), "whitelist_actions"); len(got) != 2 || got[0] != "ls" {
+		t.Errorf("list override decoded to %#v", got)
 	}
 }
 
 func TestMiniYAMLLoadsAsAgentModelEnvConfigs(t *testing.T) {
-	m, err := FromSpec("mini")
+	m, err := Embedded("mini")
 	if err != nil {
 		t.Fatal(err)
 	}

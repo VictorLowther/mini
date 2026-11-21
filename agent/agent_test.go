@@ -18,7 +18,7 @@ import (
 
 func agentConfig(t *testing.T) *Config {
 	t.Helper()
-	m, err := config.FromSpec("mini")
+	m, err := config.Embedded("mini")
 	if err != nil {
 		t.Fatal(err)
 	}

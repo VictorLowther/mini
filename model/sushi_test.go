@@ -42,7 +42,7 @@ func resultFile(t *testing.T, output string, mutators ...func(*env.Result)) env.
 
 func templates(t *testing.T) (obs, errTmpl string) {
 	t.Helper()
-	m, err := config.FromSpec("mini")
+	m, err := config.Embedded("mini")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -428,7 +428,7 @@ func TestConfigThresholds(t *testing.T) {
 	// The embedded config ships a real window, which is the fallback the CLI
 	// uses when the server declines to report one (model.DiscoverContextWindow
 	// asks /v1/models first); 0 here would leave only the built-in default.
-	m, err := config.FromSpec("mini")
+	m, err := config.Embedded("mini")
 	if err != nil {
 		t.Fatal(err)
 	}
