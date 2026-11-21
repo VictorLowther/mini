@@ -9,9 +9,10 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"os"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/VictorLowther/mini/config"
@@ -67,6 +68,13 @@ type Sushi struct {
 	// indistinguishable from a crash, which is the same reason OnRetry exists and
 	// reaches the transcript (cmd/mini/main.go:346-348).
 	OnGateWait func(GateWait)
+	// OnPrefill, when set, is told about the wait for a streamed reply's first
+	// chunk: the server's live prefill counts while it has them, elapsed time
+	// when it does not, and a nil the moment the wait ends. It exists for the
+	// same reason OnRetry does -- a resumed conversation re-sends its whole
+	// stored context, and minutes of silence above an empty input line is
+	// indistinguishable from a crash. It arrives on a watcher goroutine.
+	OnPrefill func(*Prefill)
 	// Tools is this session's advertised set. Zero means TopLevelTools, so a
 	// client that never thought about kinds behaves as it always has; host sets
 	// it from the session's kind, which makes one value drive the request array,
@@ -90,20 +98,37 @@ type Sushi struct {
 	// backoff converts a zero-based attempt index into a wait. Exponential
 	// with min 4s and cap 60s by default; replaceable so tests stay fast.
 	backoff func(attempt int) time.Duration
+
+	// metricsOff is set once /metrics.json proves it will not answer (no such
+	// route, or a 503 that enabling did not lift), so an endpoint without the
+	// feed is asked once rather than every second of every turn. metricsTry
+	// bounds the enable POST to one per client for the same reason.
+	metricsOff atomic.Bool
+	metricsTry sync.Once
 }
 
 // NewSushi builds a model client from a `model:` config section.
+// NewSushi builds a model client from a `model:` config section, and from that
+// section alone.
+//
+// It used to consult the environment as well -- each field's fallback was a
+// config.FirstEnv call -- which made the client read whatever the process happened to
+// inherit. That is the same channel the env tier now owns (cmd/mini/envlayer.go),
+// reached from below the precedence order instead of above it: a shell exporting
+// MINI_MODEL_NAME overrode a stored setting from *underneath* it, an unset value could
+// mean "the operator's model" rather than "nobody chose", and a test that asked for
+// nothing inherited the developer's checkout. Standard operation now sets no
+// environment variables at all, so this function takes a map and answers from it --
+// which is also what makes ui/setup.go's probe correct by construction rather than by
+// accident: it builds its own map precisely because it must not see the configured
+// provider.
 func NewSushi(cfg map[string]any) *Sushi {
-	base := config.FirstEnv("MINI_BASE_URL")
-	if base == "" {
-		base = DefaultBaseURL
-	}
 	s := &Sushi{
-		Model:           config.String(cfg, "model_name", config.FirstEnv("MINI_MODEL_NAME")),
-		APIKey:          config.String(cfg, "api_key", config.FirstEnv("MINI_API_KEY")),
-		BaseURL:         config.String(cfg, "base_url", base),
+		Model:           config.String(cfg, "model_name", ""),
+		APIKey:          config.String(cfg, "api_key", ""),
+		BaseURL:         config.String(cfg, "base_url", DefaultBaseURL),
 		MaxTokens:       config.Int(cfg, "max_tokens", 0),
-		ReasoningEffort: config.String(cfg, "reasoning_effort", config.FirstEnv("MINI_THINKING")),
+		ReasoningEffort: config.String(cfg, "reasoning_effort", ""),
 		RetryMax:        config.Int(cfg, "retry_stop_after_attempt", 0),
 		ObsTemplate:     config.String(cfg, "observation_template", ""),
 		ErrTemplate:     config.String(cfg, "format_error_template", "{{.error}}"),
@@ -130,11 +155,19 @@ func (s *Sushi) retryMax() int {
 	if s.RetryMax > 0 {
 		return s.RetryMax
 	}
-	if v, err := strconv.Atoi(os.Getenv("MINI_MODEL_RETRY_STOP_AFTER_ATTEMPT")); err == nil && v > 0 {
-		return v
-	}
-	return 10
+	// No second read of the environment, which is what used to make this key behave
+	// differently depending on whether it arrived as a setting or as a variable: the
+	// variable was consulted per call and could change mid-run, while the config
+	// value was captured once per client. Per-call mutation of a retry budget is not
+	// a feature anyone asked for, and a mid-run change is a way to make a run
+	// irreproducible (docs/config-inventory.md §4). One answer, read at Open.
+	return DefaultRetryAttempts
 }
+
+// DefaultRetryAttempts is the retry budget for a client that was never given one, and
+// it is a last resort, not the shipped default -- mini.yaml carries
+// model.retry_stop_after_attempt, which is where a default belongs.
+const DefaultRetryAttempts = 10
 
 func (s *Sushi) wait(attempt int) time.Duration {
 	if s.backoff != nil {
@@ -418,6 +451,12 @@ func (s *Sushi) attempt(ctx context.Context, payload []byte, h *Handler) (*strea
 	// is the behaviour it has always had. A key set for a remote server goes out
 	// as a bearer token.
 	s.authorize(req)
+	// The wait for the first byte IS the prefill, so the watch starts with the
+	// request rather than with the body: a server that is still forwarding the
+	// prompt has sent no headers to read. stop fires on every way out of here,
+	// and again the instant a chunk arrives (see Handler.chunkArrived).
+	stop := s.prefillWatch(ctx)
+	defer stop()
 	res, err := s.client().Do(req)
 	if err != nil {
 		return nil, &APIError{Message: fmt.Sprintf("could not reach %s: %v", s.BaseURL, err), Retryable: ctx.Err() == nil}
@@ -426,7 +465,7 @@ func (s *Sushi) attempt(ctx context.Context, payload []byte, h *Handler) (*strea
 	if res.StatusCode != http.StatusOK {
 		return nil, readError(res)
 	}
-	return readStream(res.Body, h, s.maxResponseBytes())
+	return readStream(res.Body, h.withFirstChunk(stop), s.maxResponseBytes())
 }
 
 // maxResponseBytes is the ceiling on one streamed completion. Zero from a caller

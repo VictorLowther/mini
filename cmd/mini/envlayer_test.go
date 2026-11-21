@@ -11,13 +11,13 @@ import (
 // The env tier is what makes "flags > env > ... > shipped defaults" true rather
 // than aspirational. Each test here is one pair of neighbours in that ladder.
 
-func providerOf(t *testing.T, o *options) model.Sushi {
+func providerOf(t *testing.T, o *options) *model.Sushi {
 	t.Helper()
 	merged, _, err := buildConfig(o, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return *model.NewSushi(configSub(merged, "model"))
+	return model.NewSushi(configSub(merged, "model"))
 }
 
 func configSub(m map[string]any, key string) map[string]any {

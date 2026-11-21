@@ -76,8 +76,9 @@ type guiView struct {
 	panelScroll *container.Scroll
 	panel       *fyne.Container // question panel content, swapped per prompt
 	card        *widget.Card    // the bordered box holding the panel
-	row         *fyne.Container // the fixed bottom row (status + input), for the probe
+	row         *fyne.Container // the fixed bottom row (status, prefill, input), for the probe
 	status      *widget.Label
+	prefill     *widget.Label // the "the model is still working" line, shown only while a call waits
 	editor      *chatInput
 
 	wasRunning bool
@@ -191,6 +192,11 @@ func newGUIView(g *GUI, w fyne.Window) *guiView {
 	v.card.Hide()
 	v.status = widget.NewLabel("")
 	v.status.Importance = widget.LowImportance
+	v.prefill = widget.NewLabel("")
+	// The one line in the bottom row that is not there most of the time: it only
+	// speaks while a request is waiting for its first chunk, and a permanent blank
+	// row above the input would cost the transcript a line to say nothing.
+	v.prefill.Hide()
 	v.pinned = true // new output follows the tail until the user scrolls up
 	v.paintGap = 80 * time.Millisecond
 	return v
@@ -198,7 +204,7 @@ func newGUIView(g *GUI, w fyne.Window) *guiView {
 
 func (v *guiView) root() fyne.CanvasObject {
 	v.center = container.New(centerLayout{v}, v.scroll, v.card)
-	fixed := container.NewVBox(v.status, v.editor)
+	fixed := container.NewVBox(v.status, v.prefill, v.editor)
 	v.row = fixed
 	v.rootC = container.NewBorder(nil, fixed, nil, nil, v.center)
 	// Every scroll movement may cross a window boundary; the window is the
@@ -1994,6 +2000,42 @@ func (v *guiView) refreshStatus() {
 		if item := g.sh.cancelItem; item != nil && g.sh.isCurrent(g) {
 			item.Disabled = !running
 		}
+	}
+}
+
+// setPrefill paints the line between the footer and the input box, and clears it
+// with nil. It is the answer to "is this window dead?": a resumed conversation
+// re-sends its whole stored context, and once the system prompt has changed under
+// it none of that context is in the server's prefix cache, so the first token can
+// be minutes away. Until this line existed the window said nothing at all for
+// those minutes, which reads exactly like a hang.
+//
+// The counts are the server's, not an estimate: sushi forwards
+// prefill_tokens_live/expected live, and the pair is the same one its own index
+// panel draws. A server that reports neither still gets the line, because elapsed
+// time on its own already separates "working" from "stuck".
+func (v *guiView) setPrefill(p *model.Prefill) {
+	text := ""
+	if p != nil {
+		secs := int(p.Elapsed / time.Second)
+		if p.Expected > 0 {
+			text = fmt.Sprintf("prefilling %dk/%dk tok (%d%%) · %ds",
+				p.Live/1000, p.Expected/1000, min(int(p.Live*100/p.Expected), 100), secs)
+		} else {
+			text = fmt.Sprintf("waiting for the model · %ds", secs)
+		}
+	}
+	if text == "" {
+		if v.prefill.Visible() {
+			v.prefill.Hide()
+		}
+		return
+	}
+	if text != v.prefill.Text {
+		v.prefill.SetText(text)
+	}
+	if !v.prefill.Visible() {
+		v.prefill.Show()
 	}
 }
 

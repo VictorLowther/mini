@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"os"
 	"testing"
+
+	"github.com/VictorLowther/mini/internal/testenv"
 )
 
 // TestMain parks the global config directory in a temp dir for the whole package
@@ -19,7 +21,13 @@ import (
 //
 // A test that needs to observe an unset config dir can still t.Setenv it;
 // t.Setenv's value wins and is restored afterwards.
+//
+// It also scrubs the declared environment for the package: NewSushi no longer reads
+// the process environment at all, but four of these tests assembled for weeks only
+// because the developer's shell exported MINI_MODEL_NAME, and a suite that is green
+// on one machine and red on another is not measuring the code.
 func TestMain(m *testing.M) {
+	defer testenv.Scrub()()
 	dir, err := os.MkdirTemp("", "mini-host-test-config")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "host tests: could not create a temp config dir:", err)

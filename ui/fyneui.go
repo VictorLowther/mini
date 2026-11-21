@@ -346,6 +346,7 @@ func newSession(sh *shell, o GUIOptions) *GUI {
 	// empty - had a client whose retries nobody was told about.
 	if o.Model != nil {
 		o.Model.OnRetry = g.RetryNotice
+		o.Model.OnPrefill = g.PrefillNotice
 	}
 	return g
 }
@@ -738,6 +739,22 @@ func (g *GUI) MessageQueued(m model.Message) {
 // RetryNotice tells the transcript that a model call is being retried.
 func (g *GUI) RetryNotice(attempt, max int, err error, wait time.Duration) {
 	g.note(retryNotice(attempt, max, err, wait))
+}
+
+// PrefillNotice is Sushi.OnPrefill: the wait for a reply's first chunk, once a
+// second, and nil when that wait ends. It is the same argument the in-flight tool
+// card makes, applied to the model call itself -- see guiView.setPrefill.
+//
+// It arrives on the watcher's goroutine, so it records nothing and touches nothing
+// but the post: the line belongs to whichever session's client reported it, which
+// is why the sink is installed per session (newSession) and not on the one client
+// the CLI happened to build first.
+func (g *GUI) PrefillNotice(p *model.Prefill) {
+	g.post(func() {
+		if g.v != nil {
+			g.v.setPrefill(p)
+		}
+	})
 }
 
 // Write lets ui.slash() print into the transcript.

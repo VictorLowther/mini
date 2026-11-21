@@ -832,9 +832,24 @@ func TestNeedsFirstTimeSetup(t *testing.T) {
 		t.Error("nothing names a model and setup was skipped")
 	}
 
+	// The environment naming a model has to be tested the way a run resolves it.
+	// needsFirstTimeSetup receives a RESOLVED map, and resolution is where the env
+	// tier lives (cmd/mini/envlayer.go); handing it a literal map that omits the
+	// model and expecting the shell to fill the gap was asserting the old second
+	// channel inside NewSushi, not the behaviour anyone depends on.
 	t.Setenv("MINI_MODEL_NAME", "sushi/mimo")
-	if needsFirstTimeSetup(unnamed) {
+	envNamed, _, err := buildConfig(&options{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if needsFirstTimeSetup(envNamed) {
 		t.Error("the environment names the model and setup still ran")
+	}
+	// The earlier assertion on `unnamed` is the converse, and it still holds with the
+	// variable set: a literal map that names nothing asks, because the environment
+	// enters through resolution and not through the client.
+	if !needsFirstTimeSetup(unnamed) {
+		t.Error("a literal map picked up the environment from below the ladder")
 	}
 
 	// The wizard lets every field be left blank on purpose, so completing it is

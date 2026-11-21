@@ -224,6 +224,30 @@ func (i *Interrupt) Error() string { return i.Kind }
 type Handler struct {
 	Reasoning func(string)
 	Content   func(string)
+	// firstChunk is not a caller's field: attempt installs its prefill watcher
+	// in it, so a handler built by the loop (or by Summarize, which builds none)
+	// reaches it without knowing it exists.
+	firstChunk func()
+}
+
+// withFirstChunk returns a copy of h that reports the arrival of the stream's
+// first chunk. The receiver is untouched, so the loop's handler stays the loop's
+// and a nil handler still gets a way to say "the wait is over".
+func (h *Handler) withFirstChunk(first func()) *Handler {
+	if h == nil {
+		return &Handler{firstChunk: first}
+	}
+	w := *h
+	w.firstChunk = first
+	return &w
+}
+
+// chunkArrived is readStream's one call per reply, made on the first chunk that
+// parsed. Prefill is by definition over once anything has come back.
+func (h *Handler) chunkArrived() {
+	if h != nil && h.firstChunk != nil {
+		h.firstChunk()
+	}
 }
 
 func (h *Handler) reasoning(s string) {

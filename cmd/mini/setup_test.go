@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/VictorLowther/mini/config"
 	"github.com/VictorLowther/mini/model"
 	"github.com/VictorLowther/mini/ui"
 )
@@ -18,6 +19,17 @@ import (
 // provider can end up with one.
 func windowRun(t *testing.T) *miniRun {
 	t.Helper()
+	// A window opens the settings database, and that database is one file shared by
+	// the whole machine -- so the first thing this does is refuse to open any other
+	// one. TestMain redirects MINI_STATE_DIR for the binary, which means the check
+	// cannot be "is the variable set" (it always is); the invariant that matters is
+	// that the file being opened is under a temporary directory. That is the real
+	// claim, it survives whatever else the process environment says, and one test
+	// once put `http://elsewhere:9999` and a seeded api_key into the developer's
+	// remembered provider by getting exactly this wrong.
+	if store := config.SessionDB(); !insideTempDir(store) {
+		t.Fatalf("windowRun would write the live settings store: %s", store)
+	}
 	o, err := parseFlags(nil)
 	if err != nil {
 		t.Fatalf("parseFlags: %v", err)
@@ -137,6 +149,12 @@ func TestSaveSetupLeavesTheDefaultEndpointUnwritten(t *testing.T) {
 // branch, and the only test of the deletion path that saveSetup took over from the
 // file's DeleteEnvValue.
 func TestSaveSetupBlankKeyClearsAnOldOne(t *testing.T) {
+	// miniEnv is not decoration here: this test seeds rows and then saves a
+	// provider, so without it both land in the developer's real
+	// ~/.mini/sessions.db -- which is exactly where `http://elsewhere:9999` and
+	// `qwen3:32b` came from. The settings tier is a global store, and a test that
+	// writes to a global has to move the global first.
+	miniEnv(t)
 	r := windowRun(t)
 
 	// Seed the way a previous save would have, plus an unrelated row: clearing one

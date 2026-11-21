@@ -133,17 +133,31 @@ const (
 // TestNewSushiReadsAPIKey is the config key and its environment fallback, on
 // the same precedence as every other field: what the config says wins, and the
 // variable is the default for a config that never mentioned it.
-func TestNewSushiReadsAPIKey(t *testing.T) {
-	t.Setenv("MINI_API_KEY", "sk-from-env ")
-	if got := NewSushi(map[string]any{}).APIKey; got != "sk-from-env" {
-		t.Errorf("env fallback = %q, want the trimmed variable", got)
+// TestNewSushiReadsOnlyItsMap is the contract that replaced the env fallbacks: a
+// client is built from the map it is handed, and the process environment is not an
+// input to it. That used to be tested the other way round -- MINI_API_KEY in the
+// environment was expected to surface here -- which made every caller's answer depend
+// on the operator's shell: a probe built to ignore the configured provider could not,
+// a host test could name no model and still assemble, and a credential exported for one
+// run leaked into a client constructed for a different server.
+//
+// The environment is still honoured -- one level up, by cmd/mini/envlayer.go, folded
+// into the map at the rank the precedence order gives it. What is gone is the second,
+// undocumented channel underneath that order.
+func TestNewSushiReadsOnlyItsMap(t *testing.T) {
+	t.Setenv("MINI_API_KEY", "sk-from-env")
+	t.Setenv("MINI_MODEL_NAME", "from-env/model")
+	t.Setenv("MINI_BASE_URL", "http://from-env:1")
+	t.Setenv("MINI_THINKING", "high")
+
+	s := NewSushi(map[string]any{"api_key": "sk-from-config"})
+	if s.APIKey != "sk-from-config" {
+		t.Errorf("APIKey = %q, want the map's value", s.APIKey)
 	}
-	if got := NewSushi(map[string]any{"api_key": "sk-from-config"}).APIKey; got != "sk-from-config" {
-		t.Errorf("config key = %q, want it to beat the variable", got)
+	if s.Model != "" || s.BaseURL != DefaultBaseURL || s.ReasoningEffort != "" {
+		t.Errorf("the environment reached a client built from a partial map: %+v", s)
 	}
-	// No config, no variable: the loopback case, and it must stay exactly as it
-	// was before the field existed.
-	t.Setenv("MINI_API_KEY", "")
+	// Nothing at all: the loopback case, unchanged from before the field existed.
 	if got := NewSushi(map[string]any{}).APIKey; got != "" {
 		t.Errorf("unset key = %q, want empty", got)
 	}

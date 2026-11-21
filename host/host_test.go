@@ -42,13 +42,29 @@ func newProcess(t *testing.T) (*Process, string) {
 	return p, base
 }
 
+// testConfig is what a host test opens a session with: the shipped defaults, plus the
+// two things a real run gets from elsewhere and a fixture has to say for itself.
+//
+// model_name, because mini.yaml deliberately names none -- its absence IS the first-run
+// signal (docs/config-inventory.md §11.3) -- and four tests here used to assemble
+// successfully only because the developer's shell happened to export MINI_MODEL_NAME
+// and NewSushi read it as a fallback. A fixture inheriting the operator's checkout is
+// not a passing test, so the model is named. base_url, because the shipped default
+// points at localhost:1234 where a real sushi may be listening, and an assembly that
+// quietly asks a live server for a context window is a test suite that changes shape
+// depending on whether somebody's model is running. Port 9 is the discard port: no
+// server, instant refusal, and discovery falls back to the configured window, which is
+// the path these tests are actually exercising.
 func testConfig(t *testing.T) map[string]any {
 	t.Helper()
 	merged, err := config.Embedded("mini")
 	if err != nil {
 		t.Fatal(err)
 	}
-	return merged
+	return config.Merge(merged, map[string]any{"model": map[string]any{
+		"model_name": "test-model",
+		"base_url":   "http://127.0.0.1:9/v1",
+	}})
 }
 
 // scripted returns the model-injection config and the outputs one session will
@@ -1584,13 +1600,21 @@ func TestReopenRefusesWhatIsAlreadyDriving(t *testing.T) {
 // provider configured is exactly a run that refuses to name a model, and it now refuses
 // repeatedly, once per attempt.
 func TestAFailedAssemblyLeavesNoOrphanRow(t *testing.T) {
-	t.Setenv("MINI_MODEL_NAME", "") // NewSushi's fallback must not rescue the config
+	// Belt and braces: NewSushi no longer reads the environment at all, so nothing a
+	// shell exports can rescue a config that names no model -- but this test exists to
+	// prove an assembly failure leaves no row, and it should say so even if a fallback
+	// is ever reintroduced.
+	t.Setenv("MINI_MODEL_NAME", "")
 	p, base := newProcess(t)
-	merged := testConfig(t)
-	// The shipped mini.yaml names no model at all, which is the state a fresh
-	// install is in before the wizard has run.
+	// Deliberately NOT testConfig: that helper names a model, and this test is about
+	// the fresh-install state where nothing does -- the shipped file alone, which is
+	// exactly what a user sees before the setup pane has run.
+	merged, err := config.Embedded("mini")
+	if err != nil {
+		t.Fatal(err)
+	}
 	if config.String(config.Sub(merged, "model"), "model_name", "") != "" {
-		t.Fatal("this config names a model, so the refusal path cannot be reached")
+		t.Fatal("the shipped file names a model, so the refusal path cannot be reached")
 	}
 
 	before, err := p.Store.List("", true, 100)

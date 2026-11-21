@@ -116,6 +116,9 @@ func readStream(body io.Reader, h *Handler, maxBytes int) (*stream, error) {
 		}
 		sawChunk = true
 		chunksParsed++
+		// Anything back means the prompt stopped being the long part of this
+		// request, which retires the prefill cue without waiting for the stream.
+		h.chunkArrived()
 		if errObj, ok := chunk["error"]; ok && errObj != nil {
 			return nil, errorFromChunk(errObj)
 		}

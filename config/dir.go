@@ -4,7 +4,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"strings"
 )
 
 // ConfigDir returns the directory holding the global .env and the default
@@ -65,14 +64,4 @@ func ToolCallResultsDir() string { return filepath.Join(StateDir(), "tcr") }
 func EnsureStateDir() (string, error) {
 	dir := StateDir()
 	return dir, os.MkdirAll(dir, 0o700)
-}
-
-// FirstEnv returns the first non-empty value among the given environment keys.
-func FirstEnv(keys ...string) string {
-	for _, k := range keys {
-		if v := os.Getenv(k); v != "" {
-			return strings.TrimSpace(v)
-		}
-	}
-	return ""
 }
