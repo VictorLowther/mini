@@ -3609,6 +3609,67 @@ counts stay zero, and the stub's counter proves `/metrics.json` was never hit),
 watcher can actually produce - exercising the dormant counts branch would prove nothing
 but that a string formats.
 
+### 8.24 Settings live in a tab, and the tab edits one scope at a time
+
+**The rule.** Session > Settings opens the remembered configuration as a tab beside
+the conversations. A scope picker defaults to Global, lists every project the store has
+seen, and accepts a typed path for one that has not. Each row shows the shipped default
+it falls back to; Revert forgets the key at that scope and only that scope; Save writes
+what changed and forgets what was cleared, in one transaction.
+
+**A tab, not a dialog.** A modal would either stop the conversation the human is
+watching or hide the pane behind it, and the strip already carries non-conversation
+tabs -- the wizard, the reopen list, the collection list. This one shares that slot for
+the same reason: one pane at a time, closable, with its buttons pinned to the bottom.
+
+**The pane edits a scope, and says which one in every control that could be
+ambiguous.** A Save that quietly wrote globally when the human meant this checkout is a
+wrong answer that looks like it worked, so the status line names the scope and the row
+count remembered there on every load.
+
+**ui still does not import session.** Three methods -- load a scope, save a scope,
+list projects -- with `project ""` meaning the install. That is what lets the pane be
+tested against a map and a window be built with no database at all, in which case the
+menu entry says there is nothing to edit rather than opening a form that cannot save.
+
+**The form is passed in, not declared in ui**, and cmd/mini builds it from the shipped
+defaults, taking each field's widget from the default's Go type. A key that becomes a
+bool in `mini.yaml` becomes a checkbox here with nobody editing a UI file -- the
+consequence of "the embedded file is the source of defaults" that pays for itself a
+fourth time, and the reason there is no third list of settings free to drift.
+
+**What is deliberately not on the form.** `model.temperature` and
+`model.parallel_tool_calls` are presence-gated: a blank field and an unset one are
+different requests, so a control whose "off" and "default" disagree would be a control
+that changes what goes over the wire. `model.pricing.*` is a property of an endpoint,
+not of this machine. Window geometry is changed by dragging. `model.model_name` IS
+editable, and blanking it returns the install to the unconfigured state that opens the
+setup pane -- which is the correct meaning of blank, and the opposite of its meaning for
+a credential.
+
+**Three bugs the tests caught, all of them the kind that ship.** `addRow` never
+registered its row, so the form would have drawn every value and saved none of them. A
+toggle or dropdown showing its default was reported as a change, so an untouched Save
+would have written a value for every default on the machine -- how a default becomes a
+preference nobody expressed and stops tracking the file. And the one that would have
+done damage: a credential's box is always empty because it is never prefilled, so the
+"blank means not set" rule read it as an instruction to delete -- opening the editor and
+pressing Save would have wiped every credential on the machine. Blank now means nothing
+for a secret; its Revert button is the only way to forget one, and the adapter redacts
+the value before it reaches ui, so no path through the package can print, log or
+screenshot it.
+
+**Ordering, the same rule as every other pane here.** Reads and writes happen off the
+canvas and arrive through `sh.post`, and a token makes a late reply to an abandoned
+scope paint nothing: the failure it prevents is one scope's values in a form labelled
+another, and a Save that is then exact, intentional and wrong.
+
+Tests: `ui/settings_test.go` -- painting a scope, saving only what changed, saving an
+untouched form as an explicit no-op, rejecting a non-numeric value and handing the Save
+button back, the secret's three cases, the superseded-read guard, and that a write goes
+to the scope on display rather than to whichever table felt convenient.
+
+
 ## 9. Open questions
 
 Organised by whether implementation can start without the answer, because that

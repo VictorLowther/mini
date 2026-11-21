@@ -116,8 +116,21 @@ is not listed as idle). Check as many as you like and Restore takes back each on
 the helper tabs that were open beside it. Session ▸ **Delete sessions…** is the same list
 with the other verb: what goes is the session, its subagents, their transcripts and their
 result files, and the first press only arms it. Session ▸ **Set up the model server…**
-reopens the wizard. Every pane lives in one slot in the strip, scrolls, and keeps its
-buttons pinned to the bottom of the pane the way a session keeps its input box.
+reopens the wizard. Session ▸ **Settings…** opens the remembered configuration as
+a tab beside the conversations — a tab rather than a dialog, because a setting worth
+changing is usually worth changing while something is running. The scope picker
+defaults to **Global** and lists every project the store has seen; a checkout that has
+never been opened can be typed in. Each row shows the shipped default it would fall
+back to, and **Revert** forgets the key at that scope and only that scope. Save writes
+what changed and forgets what was cleared, in one transaction, and an untouched form
+saves nothing at all — a checkbox and a dropdown have no blank state, so a pane that
+compared their display against "nothing stored" would rewrite every default on the
+machine and quietly freeze them there. A credential is never shown, only reported as
+set and how long it is; clearing its box means nothing, and its Revert button is the
+only way to forget it.
+
+Every pane lives in one slot in the strip, scrolls, and keeps its buttons pinned to the
+bottom of the pane the way a session keeps its input box.
 
 Two pieces of interface state are sticky, kept in the session database's global
 `settings` table rather than in the config file, which is run configuration that
@@ -130,8 +143,11 @@ writes nothing, so a preference is stored only once a human expresses it. Placem
 its one write-side call (`desktop.Window.RequestPosition`) may be ignored and
 has no coordinate contract across monitors, so a stored position could be
 applied but never observed — and a stale one can park the window past an
-unplugged display. To forget what is stored: `sqlite3 ~/.mini/sessions.db
-'delete from settings'`.
+unplugged display. To see what is remembered, `mini config list` (credentials come
+back redacted); to forget one, `mini config unset KEY`, or **Revert** in the settings
+pane, which also does it for one project's scope. `mini config get/set/unset` and the
+pane read and write the same rows — the command is the scriptable mirror of the
+window, not a second configuration.
 
 ## Testing
 
