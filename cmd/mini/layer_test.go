@@ -2,6 +2,8 @@ package main
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/VictorLowther/mini/agent"
@@ -155,5 +157,51 @@ func TestAStoreThatWillNotAnswerIsNotFatal(t *testing.T) {
 	s := provider(t, &options{}, brokenStore{})
 	if s.BaseURL != model.DefaultBaseURL {
 		t.Errorf("base_url = %q, want the shipped default when the store is silent", s.BaseURL)
+	}
+}
+
+// TestNamedConfigFileIsAttributedSeparately guards the honesty of the
+// "source" log line. A bound that only exists because the user passed `-c
+// ./mine.yaml` is a declared choice for that run, and reporting it as the shipped
+// default would send whoever is debugging a concurrency limit to read the wrong
+// file -- which is the only reason applyConcurrency still names its source at all.
+func TestNamedConfigFileIsAttributedSeparately(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "mine.yaml")
+	if err := os.WriteFile(path, []byte("model:\n  max_concurrent_requests: 7\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	o, err := parseFlags([]string{"-c", path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	merged, _, err := buildConfig(o, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	modelCfg := sub(merged, "model")
+	if got := config.Int(modelCfg, "max_concurrent_requests", 0); got != 7 {
+		t.Fatalf("the named file did not layer over the defaults: %d", got)
+	}
+	// The prompts survive, which is what "layers" means: a three-line personal
+	// config cannot delete the system configuration.
+	if agent.ConfigFromMap(sub(merged, "agent")).SystemTemplate == "" {
+		t.Error("naming a config file replaced the built-in defaults")
+	}
+	t.Cleanup(func() { model.DefaultGate.SetLimit(model.DefaultMaxConcurrentRequests) })
+	applyConcurrency(o, nil, modelCfg)
+	if got := model.DefaultGate.Limit(); got != 7 {
+		t.Errorf("gate limit = %d, want 7 from the named file", got)
+	}
+	if got := concurrencySource(o, nil, 7); got != "named config file" {
+		t.Errorf("source = %q, want the named file to claim its own value", got)
+	}
+	// And a file that does not carry the key is not credited with it.
+	other := filepath.Join(t.TempDir(), "other.yaml")
+	if err := os.WriteFile(other, []byte("agent:\n  mode: yolo\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	o2, _ := parseFlags([]string{"-c", other})
+	if got := concurrencySource(o2, nil, model.DefaultMaxConcurrentRequests); got != "shipped default" {
+		t.Errorf("source = %q, want the default when the named file is silent on this key", got)
 	}
 }

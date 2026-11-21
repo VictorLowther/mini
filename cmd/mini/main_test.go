@@ -178,20 +178,50 @@ func TestBuildConfigSingleOverrideKeepsThePrompts(t *testing.T) {
 	}
 }
 
-func TestBuildConfigOldDocumentedRecipeStillRuns(t *testing.T) {
-	// README used to teach `-c mini.yaml -c model.max_tokens=2048` because a lone
-	// -c replaced the whole file. The overlay made the recipe unnecessary, and
-	// deleting the file layer made it an error -- which is the correct outcome but
-	// NOT a compatible one, so the message has to say what to write instead rather
-	// than leave someone parsing a search path that no longer exists.
+func TestBuildConfigNamedSpecLayersOverTheDefaults(t *testing.T) {
+	// Naming the built-in explicitly used to be NECESSARY, because any -c replaced
+	// mini.yaml wholesale. It is now redundant -- the defaults are always the base
+	// layer -- and it still works, which is the point: the recipe README taught is
+	// harmless rather than an error, and the file form survives as long as the path
+	// is one the user typed (config.FromSpec).
 	o, err := parseFlags([]string{"-c", "mini", "-c", "agent.mode=yolo"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := buildConfig(o, nil); err == nil {
-		t.Fatal("-c mini was accepted; the file and name spec forms are retired")
-	} else if !strings.Contains(err.Error(), "key=value only") {
-		t.Errorf("err = %v, want the message to name the surviving form", err)
+	merged, name, err := buildConfig(o, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := agent.ConfigFromMap(sub(merged, "agent"))
+	if cfg.Mode != "yolo" || cfg.SystemTemplate == "" {
+		t.Errorf("agent config = %+v", cfg)
+	}
+	if name != "mini" {
+		t.Errorf("name = %q", name)
+	}
+}
+
+func TestBuildConfigFromAnExplicitFile(t *testing.T) {
+	// The other half of the same rule: a file on disk is configuration only when it
+	// is named, and when named it layers over the defaults rather than replacing
+	// them -- so a three-line personal config cannot delete the prompt templates.
+	path := filepath.Join(t.TempDir(), "mine.yaml")
+	if err := os.WriteFile(path, []byte("model:\n  max_tokens: 2048\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	o, err := parseFlags([]string{"-c", path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	merged, _, err := buildConfig(o, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := config.Int(sub(merged, "model"), "max_tokens", 0); got != 2048 {
+		t.Errorf("model.max_tokens = %d, want the named file's value", got)
+	}
+	if agent.ConfigFromMap(sub(merged, "agent")).SystemTemplate == "" {
+		t.Error("naming a file discarded the built-in defaults; specs layer, they do not replace")
 	}
 }
 

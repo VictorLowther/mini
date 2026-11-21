@@ -1,12 +1,22 @@
-// Package config ports mini-swe-agent's configuration layering: recursive
-// merge with an UNSET sentinel, config-spec resolution (file, embedded name,
-// or key=value override) and the global .env file.
+// Package config is mini's configuration layering: recursive merge with an UNSET
+// sentinel, and the three kinds of -c spec (a key=value override, an explicitly named
+// config file, a built-in name).
+//
+// Two things it no longer does, both of them the point of a change rather than an
+// accident. It does not search for configuration: there is no candidate list, no
+// $MINI_CONFIG_DIR, and nothing read from the working directory unless the user named
+// that exact path (docs/config-inventory.md 6.21, 11.1). And it no longer owns the
+// global .env -- the file is retired and its settings migrate into the session
+// database; what remains of the dotenv reader lives in dotenv.go for as long as that
+// move has to work on an existing install.
 package config
 
 import (
 	"embed"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -89,20 +99,60 @@ func KeyOverride(spec string) (map[string]any, error) {
 // and YAML files (on disk or embedded), which is what mini-swe-agent calls
 // get_config_from_spec.
 func FromSpec(spec string) (map[string]any, error) {
-	// Only key=value survives. The file and name forms went with the discovery
-	// order below: a -c that could name a file meant the configuration depended on
-	// the working directory, and a configs/mini.yaml in whatever directory mini was
-	// launched from REPLACED the system config wholesale -- prompts, agent.mode,
-	// whitelist_actions and all, with nothing merged back from the shipped copy. A
-	// cloned repository could therefore choose the confirmation policy of anyone who
-	// ran mini inside it (docs/config-inventory.md 6.21), and the "system default"
-	// tier varied by cwd, which no tier in a precedence order should.
-	if !strings.Contains(spec, "=") {
-		return nil, fmt.Errorf(
-			"%q is not a config override: mini no longer loads config files, so -c takes key=value only (for example -c model.max_tokens=2048); the built-in defaults are always the base layer",
-			spec)
+	// What a spec IS gets decided from its text, and never by looking around. There
+	// are three kinds, in the order they are recognised:
+	//
+	//	key=value   an override on one path
+	//	a path      an explicit file the user named, read from exactly that path
+	//	a bare name one of the configurations built into this binary
+	//
+	// The middle one is allowed because naming a file on the command line IS the
+	// explicit act; what is dead is discovering one. The old code searched three
+	// places -- the literal path, $MINI_CONFIG_DIR, then configs/<spec> read FIRST
+	// from the working directory -- so a configs/mini.yaml sitting wherever mini
+	// happened to be launched replaced the whole system configuration, prompts and
+	// agent.mode and whitelist_actions included, with nothing merged back from the
+	// shipped copy (docs/config-inventory.md 6.21). A precedence ladder whose
+	// bottom tier varies with the cwd is not a ladder, and neither the working
+	// directory nor any environment variable appears in the order mini follows.
+	//
+	// A path is therefore read literally or not at all: no search, no candidates,
+	// no extension rewriting -- `foo.json` stays `foo.json` and fails with the name
+	// the user typed rather than being quietly re-extensioned into a different file.
+	if strings.Contains(spec, "=") {
+		return KeyOverride(spec)
 	}
-	return KeyOverride(spec)
+	if isExplicitPath(spec) {
+		data, err := os.ReadFile(spec)
+		if err != nil {
+			return nil, fmt.Errorf("reading the config file %q: %w", spec, err)
+		}
+		return parseConfigYAML(spec, data)
+	}
+	return Embedded(spec)
+}
+
+// isExplicitPath distinguishes "a file I am naming" from "a built-in name". A
+// separator or a YAML extension means the first; anything else means the second,
+// which is what keeps a bare `-c mini` from becoming a filesystem probe that a file
+// called `mini` in the current directory could win.
+func isExplicitPath(spec string) bool {
+	if strings.ContainsAny(spec, "/\\") {
+		return true
+	}
+	switch strings.ToLower(filepath.Ext(spec)) {
+	case ".yaml", ".yml":
+		return true
+	}
+	return false
+}
+
+func parseConfigYAML(name string, data []byte) (map[string]any, error) {
+	var m map[string]any
+	if err := yaml.Unmarshal(data, &m); err != nil {
+		return nil, fmt.Errorf("parsing config %q: %w", name, err)
+	}
+	return m, nil
 }
 
 // Embedded returns one of the shipped configurations by name, and it is the ONLY way
@@ -115,9 +165,5 @@ func Embedded(name string) (map[string]any, error) {
 	if err != nil {
 		return nil, fmt.Errorf("reading the built-in config %q: %w", name, err)
 	}
-	var m map[string]any
-	if err := yaml.Unmarshal(data, &m); err != nil {
-		return nil, fmt.Errorf("parsing the built-in config %q: %w", name, err)
-	}
-	return m, nil
+	return parseConfigYAML("built-in:"+name, data)
 }

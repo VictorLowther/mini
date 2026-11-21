@@ -166,7 +166,7 @@ func parseFlags(args []string) (*options, error) {
 	fs.IntVar(&o.maxTokens, "max-tokens", 0, "output token budget (0 lets the server decide)")
 	fs.BoolVar(&o.yolo, "y", false, "run without confirmation (mode=yolo)")
 	fs.BoolVar(&o.yolo, "yolo", false, "run without confirmation (mode=yolo)")
-	fs.Var(&o.configSpecs, "c", "key=value override, layered over the built-in defaults (repeatable)")
+	fs.Var(&o.configSpecs, "c", "key=value override, or the path of a config file to layer over the built-in defaults (repeatable)")
 	fs.StringVar(&o.output, "o", "", "trajectory file")
 	fs.StringVar(&o.output, "output", "", "trajectory file")
 	fs.BoolVar(&o.exitImmediately, "exit-immediately", false, "don't prompt when the agent is ready; end the run at the submission")
@@ -1288,15 +1288,19 @@ func applyConcurrency(o *options, store *session.Store, modelCfg map[string]any)
 	slog.Info("model concurrency", "limit", limit, "source", source+corrected)
 }
 
-// concurrencySource names the highest tier that has an opinion matching the limit
-// that won. It is attribution for a log line, not resolution -- the answer is
-// already in the map -- so it is allowed to be approximate where the merge is not:
-// a `-c mini.yaml` that carries the key reads as "shipped default", and that is a
-// fair description of a value that arrived as text rather than as a choice for this
-// run.
+// concurrencySource names the highest tier holding an opinion that matches the limit
+// that won. It is attribution for a log line, not resolution -- the answer is already
+// in the map -- and it re-reads the named specs to do that, which costs a couple of
+// small YAML parses at startup and buys a log line that does not lie. A value that
+// only appears when the user passes a file must not be reported as the shipped
+// default: that would send whoever is debugging a bound to look in the wrong place,
+// which is the entire reason this function survived the merge.
 func concurrencySource(o *options, store *session.Store, limit int) string {
 	if specSetsKey(o, settingMaxConcurrentRequests) {
 		return "command-line spec"
+	}
+	if specFileSetsKey(o, settingMaxConcurrentRequests) {
+		return "named config file"
 	}
 	if store != nil {
 		if raw, ok, err := store.Setting(settingMaxConcurrentRequests); err == nil && ok {
@@ -1306,6 +1310,29 @@ func concurrencySource(o *options, store *session.Store, limit int) string {
 		}
 	}
 	return "shipped default"
+}
+
+// specFileSetsKey asks the same question of the file forms: `-c ./mine.yaml` is a
+// declared act, and the value it carries is not a default however quietly it arrived.
+// A spec that cannot be read is skipped rather than fatal -- buildConfig already had
+// its chance to refuse it, and this function is only ever explaining a number.
+func specFileSetsKey(o *options, path string) bool {
+	if o == nil {
+		return false
+	}
+	for _, spec := range o.configSpecs {
+		if strings.Contains(spec, "=") {
+			continue
+		}
+		m, err := config.FromSpec(spec)
+		if err != nil {
+			continue
+		}
+		if _, ok := lookupConfigPath(m, path); ok {
+			return true
+		}
+	}
+	return false
 }
 
 // specSetsKey reports whether a -c override named this config path, which is the

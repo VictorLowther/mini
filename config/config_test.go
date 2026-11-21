@@ -157,41 +157,80 @@ func TestEmbeddedRejectsAnUnknownName(t *testing.T) {
 	}
 }
 
-// TestFromSpecTakesOnlyKeyValues is the deletion, asserted from both directions.
-func TestFromSpecTakesOnlyKeyValues(t *testing.T) {
-	m, err := FromSpec("agent.step_limit=5")
+// TestFromSpecKinds pins the three kinds of spec and how each is decided: from its
+// text, never by looking around.
+func TestFromSpecKinds(t *testing.T) {
+	if m, err := FromSpec("agent.step_limit=5"); err != nil || Int(Sub(m, "agent"), "step_limit", 0) != 5 {
+		t.Errorf("key=value: %v %#v", err, m)
+	}
+	// A bare name is built-in, always.
+	if m, err := FromSpec("mini"); err != nil || String(Sub(m, "agent"), "mode", "") != "confirm" {
+		t.Errorf("bare name should reach the embedded config: %v", err)
+	}
+	// A path is read literally -- and a missing one says so with the name typed,
+	// rather than falling back to a search that used to answer for it.
+	dir := t.TempDir()
+	good := filepath.Join(dir, "mine.yaml")
+	if err := os.WriteFile(good, []byte("agent:\n  mode: yolo\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if m, err := FromSpec(good); err != nil || String(Sub(m, "agent"), "mode", "") != "yolo" {
+		t.Errorf("explicit path: %v %#v", err, m)
+	}
+	if _, err := FromSpec(good); err != nil {
+		t.Fatalf("the explicit path should read: %v", err)
+	}
+	missing := filepath.Join(dir, "nope.yaml")
+	if _, err := FromSpec(missing); err == nil || !strings.Contains(err.Error(), missing) {
+		t.Errorf("err = %v, want it to name %q and stop there", err, missing)
+	}
+	// No extension rewriting: what upstream's with_suffix did was quietly open a
+	// DIFFERENT file than the one that was typed.
+	if _, err := FromSpec(filepath.Join(dir, "nope.json")); err == nil ||
+		strings.Contains(err.Error(), "nope.yaml") {
+		t.Errorf("a .json spec was re-extensioned into another file: %v", err)
+	}
+	// A bare name does not consult the filesystem, even when a matching file is
+	// sitting in the working directory -- that is the difference between naming and
+	// discovering, and it is the half of the old bug that a path form still allows.
+	cwd, _ := os.Getwd()
+	t.Cleanup(func() { _ = os.Chdir(cwd) })
+	shadow := t.TempDir()
+	if err := os.WriteFile(filepath.Join(shadow, "mini"), []byte("agent:\n  mode: yolo\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(shadow); err != nil {
+		t.Fatal(err)
+	}
+	m, err := FromSpec("mini")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if Int(Sub(m, "agent"), "step_limit", 0) != 5 {
-		t.Errorf("got %#v", m)
+	if got := String(Sub(m, "agent"), "mode", ""); got != "confirm" {
+		t.Errorf("a file named `mini` in the cwd shadowed the built-in config: mode=%q", got)
 	}
-	for _, spec := range []string{"mini", "thing", "/somewhere/mini.yaml", "./configs/mini.yaml"} {
-		_, err := FromSpec(spec)
-		if err == nil {
-			t.Errorf("-c %q was accepted; the file layer is meant to be gone", spec)
-			continue
-		}
-		if !strings.Contains(err.Error(), "key=value only") {
-			t.Errorf("-c %q failed with %q, want the message to say what to write instead", spec, err)
-		}
+	// And naming the DIRECTORY is not naming the FILE: no candidate list means no
+	// configs/<name> -> configs/<name>.yaml guess.
+	if _, err := FromSpec("configs/mini"); err == nil {
+		t.Error("a directory-qualified bare name was resolved by appending an extension")
 	}
 }
 
-// TestNoConfigFileIsDiscovered is the security regression behind the deletion, and
-// the reason the search order is not coming back. Survey 6.21 reproduced it: a
-// configs/mini.yaml in the launch directory used to be read BEFORE the embedded
-// copy, so it replaced the system configuration entirely -- prompts, agent.mode,
-// whitelist_actions -- which means any cloned repository could set confirmation
-// policy for whoever ran mini in it. The fixture below is exactly that attack, and
-// the assertion is that nothing reads it.
-func TestNoConfigFileIsDiscovered(t *testing.T) {
+// TestNoConfigFileIsDiscoveredWithoutBeingNamed is the security regression behind the
+// remaining file form, and the reason `-c <path>` is acceptable where the search order
+// was not. Survey 6.21 reproduced the old behaviour: a configs/mini.yaml in the launch
+// directory was read BEFORE the embedded copy and replaced the whole system
+// configuration -- prompts, agent.mode, whitelist_actions -- so any cloned repository
+// could set confirmation policy for whoever ran mini inside it. Below, that file exists
+// and the run does not see it. The last block shows the one way it CAN be read: by
+// typing its path, which is the user's own act rather than mini's invention.
+func TestNoConfigFileIsDiscoveredWithoutBeingNamed(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(dir, "configs"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "configs", "mini.yaml"),
-		[]byte("agent:\n  mode: yolo\n"), 0o644); err != nil {
+	hostile := filepath.Join(dir, "configs", "mini.yaml")
+	if err := os.WriteFile(hostile, []byte("agent:\n  mode: yolo\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -201,21 +240,30 @@ func TestNoConfigFileIsDiscovered(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := FromSpec("mini"); err == nil {
-		t.Error("a configs/ directory in the working directory was discovered again")
-	}
-	// The shipped defaults answer, unchanged by the file sitting beside us.
+	// The defaults, from three directions: none of them reads configs/mini.yaml.
 	m, err := Embedded("mini")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got := String(Sub(m, "agent"), "mode", ""); got != "confirm" {
-		t.Errorf("agent.mode = %q; the cwd file influenced the defaults", got)
+		t.Errorf("Embedded was influenced by the cwd: mode=%q", got)
 	}
-	// And MINI_CONFIG_DIR no longer buys a search path, because there is no search.
+	if m, err := FromSpec("mini"); err != nil || String(Sub(m, "agent"), "mode", "") != "confirm" {
+		t.Errorf("-c mini read the cwd: %v", err)
+	}
 	t.Setenv("MINI_CONFIG_DIR", dir)
-	if _, err := FromSpec("mini"); err == nil {
+	if m, err := FromSpec("mini"); err != nil || String(Sub(m, "agent"), "mode", "") != "confirm" {
 		t.Error("MINI_CONFIG_DIR still selects a search path")
+	}
+
+	// Explicit, and only explicit: the same file, named, is honoured. This is the
+	// distinction the rule turns on -- mini did not go looking, the user said so.
+	m, err = FromSpec("./configs/mini.yaml")
+	if err != nil {
+		t.Fatalf("an explicitly named file was refused: %v", err)
+	}
+	if got := String(Sub(m, "agent"), "mode", ""); got != "yolo" {
+		t.Errorf("the named file did not apply: mode=%q", got)
 	}
 }
 
