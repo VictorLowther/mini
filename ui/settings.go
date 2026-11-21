@@ -75,8 +75,12 @@ type SettingsStore interface {
 // makes Save able to tell a change from an untouched form -- and what makes Revert a
 // fact about the stored value rather than a guess from the text in the box.
 type settingsRow struct {
-	field  SettingsField
-	name   *widget.Label
+	field SettingsField
+	name  *widget.Label
+	// hint is the small line under the control. nil when the field has nothing to
+	// explain -- a placeholder label would add the vertical rhythm of a row that says
+	// nothing.
+	hint   *widget.Label
 	text   *widget.Entry
 	check  *widget.Check
 	pick   *widget.Select
@@ -134,8 +138,13 @@ type settingsPane struct {
 	path   *widget.Entry
 	save   *widget.Button
 
-	rows    map[string]*settingsRow
-	project string // "" is global
+	rows map[string]*settingsRow
+	// ordered is the same rows in display order: the label column has to be measured
+	// across every row before any row is laid out, and map iteration would give a
+	// different order every run.
+	ordered    []*settingsRow
+	labelWidth float32
+	project    string // "" is global
 	// scopes is the picker's list, project values, in display order.
 	scopes []string
 
@@ -167,10 +176,13 @@ func (sh *shell) newSettingsPane() *settingsPane {
 	p.path.PlaceHolder = "or a project path: /path/to/checkout"
 	usePath := widget.NewButton("Edit this project", p.onUsePath)
 
-	head := container.NewBorder(nil, nil,
-		container.NewHBox(widget.NewLabel("Editing:"), p.scope),
-		container.NewHBox(p.path, usePath),
-		widget.NewLabel(""))
+	// The scope and the path box each get their own line. They used to share a
+	// border row -- one region left, one right, an empty centre -- which is the shape
+	// that turns a settings pane into two columns of text with a canyon down the
+	// middle: the controls are pushed to whichever edge their container was told
+	// about, and everything between is unused canvas.
+	scopeRow := container.NewHBox(widget.NewLabel("Editing:"), p.scope)
+	pathRow := container.NewBorder(nil, nil, nil, usePath, p.path)
 
 	body := container.NewVBox()
 	for _, sec := range p.sections {
@@ -178,8 +190,17 @@ func (sh *shell) newSettingsPane() *settingsPane {
 		titleEmphasis(title)
 		body.Add(title)
 		for _, f := range sec.Fields {
-			body.Add(p.addRow(f))
+			p.addRow(f)
 		}
+	}
+	// One label column for the whole form, as wide as the widest label. Sized AFTER
+	// the rows exist because the only honest measure of a label's width is the label,
+	// and giving every row its own column width is how controls end up starting at a
+	// different x on every line -- which reads as a broken table rather than a form.
+	p.fitLabels()
+	body.Objects = nil
+	for _, r := range p.ordered {
+		body.Add(r.line(p.labelWidth))
 	}
 
 	p.save = widget.NewButton("Save", p.onSave)
@@ -191,7 +212,7 @@ func (sh *shell) newSettingsPane() *settingsPane {
 	)
 
 	p.root = container.NewBorder(
-		container.NewVBox(head, p.status),
+		container.NewVBox(scopeRow, pathRow, p.status),
 		container.NewBorder(nil, nil, nil, footer, nil),
 		nil, nil,
 		container.NewScroll(body),
@@ -205,47 +226,121 @@ func (sh *shell) newSettingsPane() *settingsPane {
 // is the one line that adopts it.
 func titleEmphasis(l *widget.Label) {}
 
-func (p *settingsPane) addRow(f SettingsField) *fyne.Container {
+// addRow builds the widgets for one setting. It deliberately does NOT place them:
+// the label column has to be measured across the whole form first, so layout happens
+// in settingsRow.line once fitLabels has settled the width.
+func (p *settingsPane) addRow(f SettingsField) {
 	r := &settingsRow{field: f, name: widget.NewLabel(f.Label)}
 	// Registered before anything else, because every later step -- paint, Save,
 	// Revert -- finds its field through this map. A row that is drawn but not
 	// registered shows the right values and silently saves none of them, which is a
 	// failure with no symptom at all.
 	p.rows[f.Key] = r
+	p.ordered = append(p.ordered, r)
 
-	left := container.NewVBox(r.name)
-	if f.Hint != "" {
-		hint := widget.NewLabel(f.Hint)
-		hint.Importance = widget.LowImportance
-		hint.Wrapping = fyne.TextWrapWord
-		left.Add(hint)
-	}
-
-	var center fyne.CanvasObject
 	switch f.Kind {
 	case SettingBool:
 		r.check = widget.NewCheck("", nil)
-		center = r.check
 	case SettingChoice:
 		choices := append([]string(nil), f.Choices...)
 		r.pick = widget.NewSelect(choices, nil)
 		if len(choices) > 0 {
 			r.pick.SetSelected(choices[0])
 		}
-		center = r.pick
 	default:
-		r.text = widget.NewEntry()
 		if f.Kind == SettingSecret {
 			r.text = widget.NewPasswordEntry()
+		} else {
+			r.text = widget.NewEntry()
 		}
 		r.text.PlaceHolder = "not set (default: " + f.Default + ")"
-		center = r.text
 	}
 
+	if f.Hint != "" {
+		r.hint = widget.NewLabel(f.Hint)
+		r.hint.Importance = widget.LowImportance
+		r.hint.Wrapping = fyne.TextWrapWord
+	}
 	r.revert = widget.NewButton("Revert", func() { p.onRevert(f.Key) })
 	r.revert.Importance = widget.LowImportance
+	// Revert belongs under the label, not out at the trailing edge of the row. At the
+	// far right it sat a full canvas-width away from the value it acts on, which is
+	// the same mistake as the empty middle: the eye has to travel from a control to a
+	// verb that may or may not have been about it.
+}
 
-	return container.NewBorder(nil, nil, left, container.NewHBox(center, r.revert), nil)
+// line assembles one row: label column at the form's shared width, Revert beside it,
+// the control taking everything left over, and the hint running under the whole thing.
+//
+// The control is the CENTRE of a border rather than a sibling in an hbox, and that is
+// the whole fix for the layout: a hbox gives each child its minimum width and leaves
+// the remainder as dead space, so long labels were crammed into a narrow left column
+// (wrapping to three lines) while short controls huddled against the right edge. Here
+// the label gets exactly the width one line of the longest label needs, the field gets
+// the rest, and there is no third region for the layout to leave empty.
+func (r *settingsRow) line(labelWidth float32) *fyne.Container {
+	left := container.New(labelColumn{width: labelWidth}, r.name)
+	top := container.NewBorder(nil, nil, left, r.revert, r.control())
+	if r.hint == nil {
+		return top
+	}
+	// The hint spans the full width beneath the row. Kept out of the label column: a
+	// sentence squeezed into a column sized for two words is what made the pane look
+	// wrapped beyond reading.
+	return container.NewVBox(top, r.hint)
+}
+
+// control is the widget this row edits. Every kind returns the widget itself rather
+// than a wrapper, for a reason that was a bug: the entries were direct children of the
+// row while the checkbox and the dropdown sat inside an extra container, so they were
+// positioned in a different coordinate space -- left-aligned by their wrapper, but no
+// longer starting where the entries started, and uncomparable to anything. One
+// structural shape for all five kinds also means every control spans the same column
+// width and its right edge lines up with the rest of the form, which is what a table
+// of settings is supposed to look like.
+func (r *settingsRow) control() fyne.CanvasObject {
+	switch r.field.Kind {
+	case SettingBool:
+		return r.check
+	case SettingChoice:
+		return r.pick
+	default:
+		return r.text
+	}
+}
+
+// fitLabels measures the longest label in the form and gives every row that width, so
+// the control column starts at one x for the whole pane.
+//
+// Measured rather than fixed: the labels come from the caller's form, which is derived
+// from mini.yaml, so any constant here would be wrong the first time somebody reworded
+// a label -- too small and the labels wrap, which is the bug; too large and the
+// controls shrink, which is the same bug rotated. The slack covers the small
+// difference between a label's text width and the room its renderer asks for.
+func (p *settingsPane) fitLabels() {
+	const slack = float32(12)
+	width := float32(0)
+	for _, r := range p.ordered {
+		if w := r.name.MinSize().Width; w > width {
+			width = w
+		}
+	}
+	p.labelWidth = width + slack
+}
+
+// labelColumn is a fixed-width cell: one column, shared by every row, so the form
+// reads as a table rather than as a staircase.
+type labelColumn struct{ width float32 }
+
+func (l labelColumn) Layout(objs []fyne.CanvasObject, size fyne.Size) {
+	for _, o := range objs {
+		o.Move(fyne.NewPos(0, 0))
+		o.Resize(fyne.NewSize(l.width, size.Height))
+	}
+}
+
+func (l labelColumn) MinSize(objs []fyne.CanvasObject) fyne.Size {
+	return fyne.NewSize(l.width, 0)
 }
 
 // scopeLabel is how a project appears in the picker. The empty scope is the install

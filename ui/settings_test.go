@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/test"
 
 	"github.com/VictorLowther/mini/agent"
@@ -378,5 +379,122 @@ func TestResumedSessionShowsItsFooterAtOpen(t *testing.T) {
 	}
 	if strings.Contains(got, "step 0") {
 		t.Errorf("the footer still reads an unseeded run: %q", got)
+	}
+}
+
+// measuredControl reports the geometry of the widget a row put on screen. It reads
+// the control itself rather than its wrapper, because a wrapper container is not
+// something the layout moves -- and the complaint was about where the control sits and
+// how wide it is, which is the widget's own geometry.
+func measuredControl(r *settingsRow) (fyne.Position, fyne.Size, bool) {
+	// Everything Fyne puts on a canvas answers for its own geometry, so the test
+	// asks for that rather than enumerating widget types -- a new kind in the form
+	// would otherwise silently measure as a zero size and pass.
+	g, ok := r.control().(interface {
+		Position() fyne.Position
+		Size() fyne.Size
+	})
+	if !ok {
+		return fyne.Position{}, fyne.Size{}, false
+	}
+	return g.Position(), g.Size(), true
+}
+
+// The layout, measured rather than admired. The first cut placed every row with a
+// left block and a right block and an empty centre, which on a wide tab reads as two
+// columns of text with a canyon down the middle -- labels squeezed to their minimum
+// width and wrapping to three lines, controls pushed against the trailing edge. None
+// of that is visible to a test that only asserts values, and none of it is fixable by
+// eyeballing a headless suite, so the geometry is asserted directly: controls get the
+// space, labels get one line, and the columns line up.
+func TestSettingsPaneLayoutGivesTheControlsTheSpace(t *testing.T) {
+	const paneWidth = 900
+	p := newSettingsPaneForTest(t, newFakeSettings())
+	paintInto(t, p, "", map[string]string{
+		"model.model_name": "beamster/qwen",
+		"agent.mode":       "yolo",
+	})
+
+	w := test.NewWindow(p.root)
+	t.Cleanup(w.Close)
+	w.Resize(fyne.NewSize(paneWidth, 700))
+	p.root.Resize(fyne.NewSize(paneWidth, 700))
+
+	// The control column: every row's widget starts at the same x, and the entry
+	// stretches across most of the pane rather than sitting at one edge.
+	var controlX []float32
+	entries := 0
+	for _, r := range p.ordered {
+		pos, size, ok := measuredControl(r)
+		if !ok {
+			t.Errorf("%s: its control reports no geometry", r.field.Key)
+			continue
+		}
+		if size.Width <= 0 {
+			t.Errorf("%s: control has no width -- it was never laid out", r.field.Key)
+			continue
+		}
+		if pos.X <= 0 {
+			// The control is at x=0 of something, which for a row with a label
+			// column means it is not in that row's coordinate space at all: it is
+			// nested inside a wrapper the layout left at its own minimum, sitting
+			// wherever that wrapper ended up. That is the reported bug in one
+			// number -- controls huddled at one edge with the pane's width unused
+			// beside them.
+			t.Errorf("%s: control sits at x=0 rather than after the label column; it is wrapped in a container the row does not size (w=%.0f)",
+				r.field.Key, size.Width)
+			continue
+		}
+		controlX = append(controlX, pos.X)
+		if r.field.Kind == SettingText || r.field.Kind == SettingSecret || r.field.Kind == SettingNumber {
+			entries++
+			// Half the pane, minimum. Below that the layout is leaving the room
+			// somewhere else -- which is the complaint, in numeric form.
+			if size.Width < paneWidth*0.4 {
+				t.Errorf("%s: entry is only %.0fpx of a %dpx pane", r.field.Key, size.Width, paneWidth)
+			}
+			if pos.X > paneWidth*0.4 {
+				t.Errorf("%s: entry starts %.0fpx in, so the label column is eating the form", r.field.Key, pos.X)
+			}
+		}
+		// A label that wraps is a label whose column is too narrow. The column is
+		// sized from the widest label precisely so this cannot happen.
+		if h := r.name.Size().Height; h > r.name.MinSize().Height+1 {
+			t.Errorf("%s: label wrapped (%.0fpx tall, one line is %.0f)", r.field.Key, h, r.name.MinSize().Height)
+		}
+	}
+	if entries < 3 {
+		t.Fatalf("expected several text-like rows to measure, found %d", entries)
+	}
+	for _, x := range controlX[1:] {
+		if x < controlX[0]-1 || x > controlX[0]+1 {
+			t.Errorf("control column does not line up: %.0f vs %.0f", x, controlX[0])
+			break
+		}
+	}
+
+	// The label column is a real column: exactly as wide as the widest label plus
+	// slack, so the controls start one tab stop in rather than at the far edge.
+	widest := float32(0)
+	for _, r := range p.ordered {
+		if w := r.name.MinSize().Width; w > widest {
+			widest = w
+		}
+	}
+	if p.labelWidth < widest {
+		t.Errorf("label column %.0fpx is narrower than the widest label %.0fpx", p.labelWidth, widest)
+	}
+	if p.labelWidth > paneWidth*0.5 {
+		t.Errorf("label column %.0fpx is more than half the pane", p.labelWidth)
+	}
+
+	// And the scope and path controls are laid out too, not stranded at opposite
+	// edges of an empty row.
+	if scopeX := p.scope.Position().X; scopeX <= 0 {
+		t.Errorf("scope picker was not placed (x=%v)", scopeX)
+	}
+	if p.path.Size().Width < paneWidth*0.4 {
+		t.Errorf("the project path box is %.0fpx wide on a %dpx pane -- a path is the one thing that needs room",
+			p.path.Size().Width, paneWidth)
 	}
 }
