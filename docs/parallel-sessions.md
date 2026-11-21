@@ -3664,10 +3664,37 @@ canvas and arrive through `sh.post`, and a token makes a late reply to an abando
 scope paint nothing: the failure it prevents is one scope's values in a form labelled
 another, and a Save that is then exact, intentional and wrong.
 
+**Layout is a correctness problem, and it was skipped.** The first cut rendered as
+though the row were a table with two ends and no middle: label and hint as the left
+block, control and Revert as the right block, nothing in the centre. Fyne obliges by
+giving each side its minimum and abandoning the rest, so the label column collapsed to
+its narrowest and wrapped to three lines, every control shrank to its minimum width --
+37px for an entry -- and huddled at one edge, and most of the tab was unused canvas. A
+settings pane whose values are unreadable is not a draft of a usable one; it is the bug.
+
+Each row is now a label column, a control that fills what is left, Revert beside the
+label, and the hint on its own full-width line beneath. The label column is one width
+for the whole form, measured from the widest label *after* the rows exist: a constant
+would be wrong the first time a label is reworded -- too narrow and the labels wrap
+again, too wide and the controls shrink, which is the same mistake rotated -- and
+per-row widths are what made the controls start at a different x on every line. Revert
+moved under the label rather than out at the trailing edge, because a button a canvas
+width away from the value it acts on is the empty-middle problem wearing a different
+costume.
+
+**A headless suite cannot see a void, so it measures one.** The layout test asserts
+that every control is positioned after the label column, that text-like controls fill
+at least 40% of the pane, that all controls in the form start at the same x, and that no
+label is taller than one line. It is verified to bite: on the original layout it fails on
+all six fields with the entries at their minimum width, and on an intermediate attempt
+that shared only the label column it fails the alignment check at 79px against 61px. A
+layout test written against the layout it was written for would have proved nothing.
+
 Tests: `ui/settings_test.go` -- painting a scope, saving only what changed, saving an
 untouched form as an explicit no-op, rejecting a non-numeric value and handing the Save
-button back, the secret's three cases, the superseded-read guard, and that a write goes
-to the scope on display rather than to whichever table felt convenient.
+button back, the secret's three cases, the superseded-read guard, that a write goes to
+the scope on display rather than to whichever table felt convenient, and the geometry
+described above.
 
 
 ### 8.25 A resumed tab opens already knowing
