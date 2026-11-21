@@ -421,7 +421,7 @@ fire a call early. Fix the comparison at the same moment you decide whether to e
     "configured, stop asking" (`main.go:1411`).
 13. **Flags cannot express "unset"**: `intOrUnset(0)`/`orUnset("")` (`:1171-1190`) map
     zero to `config.Unset`, so `--max-tokens 0` cannot clear a YAML value.
-14. Comment typo at `main.go:1206`: documents `MINI_MINI_CONFIG_PATH`.
+14. Comment typo at `main.go:1206`: documents `MINI_MINI_CONFIG_PATH`. *Closed by deletion in `1fcad32` — the function it described went with the file layer.*
 15. **The settings table cannot be enumerated.** *Closed by `0da1185`/`b5c5f25` — `AllSettings` plus `mini config list`, with credentials redacted by shape rather than printed.* `Setting`/`SetSetting`/`DeleteSetting`
     are the whole API — there is no `keys()`/list-all reader — so `sqlite3` is the
     documented way to look (`settings.go:18-20`), and a `mini config list` cannot exist
@@ -459,7 +459,7 @@ fire a call early. Fix the comparison at the same moment you decide whether to e
     with no filter (`session/store.go:851-857`). It is listed here because it belongs to the
     bug inventory rather than to a disposition table — and because it is the one item on
     this list that GUI-first operation *creates* instead of merely revealing.
-21. **A `configs/` directory in the launch cwd replaces the system config wholesale.**
+21. **A `configs/` directory in the launch cwd replaces the system config wholesale.** *Closed by deletion in `1fcad32`: there is no file search left to discover a directory. The regression test writes the attack — a `configs/mini.yaml` setting `mode: yolo` — into the cwd and asserts nothing reads it.*
     `config.Resolve`'s third candidate is `configs/<spec>` read from the **working
     directory** before the embedded copy (`config/config.go:66-79`), so any local file
     there becomes the entire configuration — `agent.mode`, `agent.whitelist_actions`,
@@ -760,8 +760,8 @@ is a second, dead copy of the loader and is excluded as dead code (§6.8).
 |---|---|---|---|---|
 | `MINI_GLOBAL_CONFIG_DIR` | which `.env` is read at all | `config/dir.go:13` | no | **stays env while `.env` exists; delete with it (§11).** `ConfigDir()` has exactly two users, `GlobalConfigFile` (`dir.go:37`) and `EnsureConfigDir` (`:40`), and all three `EnsureConfigDir` callers write `.env` — so this variable, `XDG_CONFIG_HOME` and `APPDATA` are all load-bearing for one file and nothing else |
 | `MINI_STATE_DIR` | where the database *is* | `config/dir.go:48` | no | **stays env, and `.env` keeps supplying it** — the run path already honours it from there (proved in §9.6). Fix the two paths that do not load it (§6.2, §6.18) |
-| `MINI_CONFIG_PATH` | the **default config spec** — a path or bare name, `.yaml` forced | `main.go:1209`, via `defaultConfigSpec` | no | **stays env.** Not an override at all: `buildConfig` consults it only when no `-c` was passed (`:1136-1138`), so any `-c` makes it inert (§9.6). It names a file; it stores no settings |
-| `MINI_CONFIG_DIR` | where a YAML spec is searched | `config/config.go:63` | no | **delete with the on-disk config (§11).** It only exists to find a file that will no longer exist |
+| ~~`MINI_CONFIG_PATH`~~ | the default config spec — a path or bare name, `.yaml` forced | `main.go:1209`, via `defaultConfigSpec` | no | **retired in `1fcad32`.** It named a file; there are no files to name, and `config.Embedded` is the only way configuration text enters the program |
+| ~~`MINI_CONFIG_DIR`~~ | where a YAML spec was searched | `config/config.go:63` | no | **retired in `1fcad32` with the search order it parameterised** |
 | `MINI_MODEL_NAME` | which model | `model/sushi.go:102`, wizard prefill `main.go:1477` | yes: both wizards, `mini config set` | **→ DB** `provider.model`. Keep the var as a deprecated fallback for one release; `-m` stays an override |
 | `MINI_BASE_URL` | which server | `model/sushi.go:97` | yes: both wizards, `mini config set` | **→ DB** `provider.base_url`. Read once, but in two steps: `:97-100` resolves env-or-`DefaultBaseURL` into `base`, and `:104` uses that as the `def` argument — so a `base_url` in the config map outranks it, unlike the model name which has no such local default |
 | `MINI_API_KEY` | `Authorization: Bearer` | `model/sushi.go:103` | yes: both wizards (`os.Setenv` too), `mini config set` | **→ DB with the `secret` marker, and out of the environment entirely** (§5, §8.1). The urgent one |
@@ -893,6 +893,14 @@ environment contain" has to speak about both, because `local.go:167` concatenate
 the model sees one environment.
 
 ### 9.6 What a config spec is, and the shadow it casts
+
+> **Historical as of `1fcad32`.** Everything below describes the layer that was then
+> deleted: the search order, the cwd shadow, `MINI_CONFIG_PATH`'s role as a default spec,
+> and the `with_suffix` rewrite. It is kept because it is the reproduction record for
+> §6.21 and the reasoning behind §11.1, and because "the defaults could be replaced by a
+> directory" is the kind of claim a reader will otherwise assume was theoretical. The
+> regression test in `config/config_test.go` writes the same hostile `configs/mini.yaml`
+> and asserts nothing reads it.
 
 Both `MINI_CONFIG_PATH` and `-c` name a **spec**, and `config.Resolve`
 (`config/config.go:56-80`) turns one into bytes by trying three candidates in order: the
@@ -1257,10 +1265,10 @@ whether that was a decision or an oversight.
 | done `5baaf7f` | One `openStore()` for every entry point (§6.2, §6.18). |
 | done `1e5dd81` | **Rule 4.** No `MINI_` name reaches a tool call: one predicate, one call site (`env.Local.commandEnv`, the single junction every spawn path already shared), the session bundle filtered alongside the inherited environment, five tests that fail when it is reverted. One exception remains and is named in §9.5: `env/uname.go:63`, a fixed probe with no model-supplied argument. |
 | done `acb4fc5` | **Rule 3.** The budget variables, their `Stats` fields, the latch, the parse helpers and `Add`'s unread error are gone (§10.4, §6.3), taking the off-by-one with them by deletion rather than repair. |
-| open | **The per-session tier.** `session_settings` as a parallel table (§8.2.2 — not a rebuild of `settings`, whose key is a single-column primary key), merged one position above the global rows. This is what makes "this conversation runs in yolo" a scoped row instead of a column, and it is the last tier in §10.1 without an implementation. |
+| open, **and blocked on a design decision** | **The per-session tier** — see §11.5. It is the last tier in §10.1 without an implementation, and it cannot be dropped into the obvious place. |
 | done `d08ef8f` | `model.max_concurrent_requests` shipped its default; `applyConcurrency` stopped being a parallel precedence order and reads the merged map; the last "debt" entry in the defaults allow-list is gone. It keeps the two jobs a merge cannot do — refusing to close the gate on a nonsense bound, and naming which tier answered, since provenance is exactly what a collapsed map loses. |
 | open | Removing the now-redundant `config.FirstEnv` fallbacks in `model/sushi.go`. Deliberate: they are what makes a literal-map caller behave, and `ui/setup.go`'s probe depends on handing over a map that ignores the ambient environment (§6.11). |
-| open | §11.1's remaining deletions: the `-c` path and name spec forms, `config.Resolve`, `MINI_CONFIG_PATH`, `MINI_CONFIG_DIR`, and with them §6.21's cwd shadow — which is now reachable only through a flag a user names, not through the default tier, since the base layer is loaded from the embedded file first whatever else is passed. |
+| done `1fcad32` | **§11.1's deletions.** `config.Resolve` and `forceYAMLSuffix`, the `-c` path and name forms, `MINI_CONFIG_PATH`, `MINI_CONFIG_DIR`, `defaultConfigSpec`, and §6.21's cwd shadow with them. `config.Embedded(name)` is the only entry point for configuration text, and `-c` takes `key=value` alone. |
 | open | The settings pane itself (§8.3), which is the point of all of this, and the `agent.mode` control that is nearly free now that `Interactive.Cfg` is a pointer and the tiers can carry a scoped row. |
 
 The ordering lesson is kept in §11.4's place in the plan rather than in a footnote: the
@@ -1269,3 +1277,59 @@ thing that happened was an exported `MINI_BASE_URL` losing to a shipped default 
 fallback cannot beat a value that is present. That red test is why the environment became
 a tier in the same change rather than a later one, and why the retirement of `.env`
 brought the file mode with it instead of leaving it as a step of its own.
+
+### 11.5 The per-session tier is not a merge away — the ordering is circular
+
+Rule 1 puts per-session settings **between** the environment and the global rows. That
+position is the problem, and it only becomes visible when you try to implement it.
+
+The obvious place is the funnel: `host.Open` assembles every session — GUI, headless,
+subagent — and calls `agentConfigOf(spec.Config)` (`host/host.go:326`) and
+`modelClientOf` (`:774`) on a map the CLI already built. Overlaying the session's rows
+there is two lines. **It would put per-session settings above the environment and above
+`-c`,** because the map they arrive in has those tiers folded into it already — a merged
+map is mute about provenance, which is the property the whole design buys (§8.2.1) and
+pays for here.
+
+The other place is inside `buildConfig`, where the tiers are ordered correctly. That needs
+the session id *before* the merge, and the merge is what produces the two inputs the
+resume lookup needs: `buildRun` resolves `-r` with `findResumable(store, project, …)`,
+`project` comes from `projectOf(startDir)`, and `startDir` starts from
+`config.String(envCfg, "cwd", "")` — configuration. So: the id needs the config, the
+config needs the id.
+
+Note that creating the row first is not available either, and deliberately: `host.Open`
+carries a comment explaining that assembly used to create the row and then validate,
+which left "a top-level row that no process owns, no run will ever write, and the
+desktop's collection pane lists as a session the human never started". A fix that
+reintroduces orphan rows to save a merge is not a fix.
+
+Two shapes resolve it, and they are genuinely different products rather than two ways of
+writing one thing:
+
+1. **Split `spec.Config` into what a session may override and what it may not.**
+   `buildConfig` returns `(base, declared)` — defaults + global settings, versus env +
+   specs + flags — and `host.Open` merges `base`, then the session rows, then
+   `declared`. Correct by construction, keeps the ordering in one function, and it makes
+   the two halves a real interface concept that `applyConcurrency`-style resolvers and the
+   eventual settings pane both have to respect. Cost: `host.Spec` changes shape and every
+   construction site follows.
+2. **Re-merge once the id is known.** `buildConfig` takes a session id (empty for a new
+   conversation), `buildRun` moves `projectOf`/`findResumable` ahead of the merge, and
+   `environment.cwd` — the only config value that path needs — is resolved from the base
+   layer alone before the full merge. Cost: a second `buildConfig` call on the resume path
+   and a special case for one key, which is precisely the kind of seam that becomes a rule
+   later.
+
+Recommendation: **(1)**. It is the version that admits what the tiers actually are — a
+partition at the point a session diverges from the process, not merely a precedence list
+— and option 2 buys correctness for one key by teaching `buildConfig` to be called twice
+for different reasons. Whatever is chosen, the per-session tier's first real consumer
+should be `agent.mode` (§8.3), because "this conversation runs in yolo" is the setting a
+human most obviously wants scoped, and it is already mutated in place through
+`Interactive.Cfg`, so nothing else has to move.
+
+Storage is settled either way: `session_settings` as a **parallel table**, not columns on
+`settings`, whose `key` is a single-column primary key (§8.2.2), and it can go into the
+schema const as `CREATE TABLE IF NOT EXISTS` with `ON DELETE CASCADE` — which is additive
+in the cheap regime §4 defines, needing no migration and no `user_version`.
