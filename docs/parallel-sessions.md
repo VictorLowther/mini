@@ -3525,6 +3525,90 @@ answered, refusals reasoned, the subtree and its result files gone with the pare
 `TestSaveSetupBlankKeyClearsAnOldOne` (file *and* process). `host`:
 `TestAFailedAssemblyLeavesNoOrphanRow`.
 
+### 8.23 A long silence gets one honest word: elapsed
+
+**The rule.** While a model call has sent its request and received no chunk, the window
+draws one line above the input - `waiting for the model . 41s` - and takes it back the
+instant a chunk arrives. It reports a duration and nothing else. It is the third
+honesty callback beside `OnRetry` and `OnGateWait`, and it is placed after the gate is
+acquired, so the line means "this request is in flight", never "this request is queued":
+queueing is `OnGateWait`'s business and the two must not be confused.
+
+**Why it exists.** A resumed conversation re-sends its whole stored context, and once
+the system prompt has changed underneath it none of that context is in the server's
+prefix cache - so the first token can be minutes away while the window says nothing at
+all. That reads exactly like a hang. The complaint was never "I cannot see progress";
+it was "I cannot tell alive from dead", and a duration answers that on its own.
+
+**Why there are no counts, and why the code that would draw them is commented rather
+than deleted.** sushi publishes `prefill_tokens_live`/`prefill_tokens_expected`, and the
+first cut polled them once a second and drew a bar. It was turned off because the
+numbers cannot be tied to the request asking for them: the gauges are server-wide,
+naming the one in-flight prefill, so any other tab, any subagent, or any unrelated
+client of the same server owns them - and a typical sushi runs `--max-concurrent 2`,
+which makes a second prefill the configured normal rather than a rare race. A
+percentage that quietly belongs to another conversation's prompt is worse than no
+percentage: it is precise-looking, trusted, and wrong exactly when the user's own
+request is the slow one. Elapsed is the one measurement certainly this request's,
+because the clock starts when this client sends this body.
+
+The three APIs were checked for a way out before removing it, and none offers one
+today. `/metrics.json`'s `sessions[]` rows do carry per-request sizes, but the key that
+identifies a row is `request_id`, minted by the scheduler and never put on the wire -
+sushi's own comment records that the response's `chatcmpl` id "is minted later, at
+response time, and does not map to this", so a client cannot find its own row even
+after the first chunk, which is after prefill by definition. The Responses API is the
+natural home for out-of-band progress and answers "there is no queue/poll machinery
+behind `background`" with a 400; its `response.created`/`in_progress` envelope carries
+no usage. The Anthropic API is the closest - `message_start` arrives before prefill
+completes and includes our own `usage.input_tokens`, and `/v1/messages/count_tokens`
+answers how many tokens a prompt will prefill today - but a denominator is not a row
+handle, and no row carries a live progress counter.
+
+**What would make the counts worth restoring**, recorded with the commented code as
+`TODO(prefill-provenance)`, in order of cost:
+
+1. Gate them on provable attribution - `requests_prefilling == 1` and the single
+   prefilling row is for our model. Correct and unglamorous; it goes quiet often, which
+   is the right behaviour for a cue.
+2. The real fix, and one line in `metrics.zig`: emit the cache key sushi *already*
+   stores per slot (`.cache_key`, hashed from the client-supplied `prompt_cache_key` or
+   `metadata.user_id`) in the `sessions[]` row. mini then sends its session id as
+   `prompt_cache_key` and matches exactly - no heuristics, no extra round trip, no API
+   migration.
+3. A per-request status endpoint keyed by a client-supplied id, which is what background
+   mode would have been.
+
+**Turning the polling off retired two costs nobody had asked to pay.** A request per
+second per in-flight call, and - the only place mini changes a server's state to render
+its own UI - a `POST /metrics/enable`, once per client, which was also the feature's one
+untested path.
+
+**A detail that is a design rule.** The intervals are fields on the client
+(`prefillGrace`, `prefillTick`, zero meaning the package default) rather than package
+vars, following `Sushi.backoff`. They used to be vars a test rewrote in its cleanup
+while a watcher goroutine spawned by the *previous* test was still reading them on its
+tick, which `-race` reported at `model/prefill.go:102`. Shrinking a clock must not touch
+another client's state; with the timings per-client, two tests can want different ones.
+`prefillGrace` also carries the flicker rule: a step whose prompt is cached answers
+inside it, and a line that appears and vanishes every second teaches the reader to
+ignore the one time it matters.
+
+**Ordering, because a cue that outlives its wait is a lie.** Every emission is
+serialised against the clear, so a tick already inside the callback cannot post its line
+after the nil that removes it - the one interleaving that would leave "still working"
+frozen on screen forever. `stop` is idempotent, fires on every way out of an attempt, and
+again the moment a chunk parses; the terminal callback is always a nil, and only a wait
+that drew a line gets the line taken back. With no sink installed - print mode, the
+probes, every test that never asked - nothing is started at all.
+
+Tests. `model`: `TestPrefillWatchReportsElapsedAndReadsNothing` (a duration arrives, the
+counts stay zero, and the stub's counter proves `/metrics.json` was never hit),
+`TestPrefillWatchStaysQuietForACachedReply`, `TestPrefillWatchIsAbsentWithoutASink`.
+`ui`: `TestPrefillLineReportsTheWaitThenClearsIt`, which asserts only the form the
+watcher can actually produce - exercising the dormant counts branch would prove nothing
+but that a string formats.
+
 ## 9. Open questions
 
 Organised by whether implementation can start without the answer, because that
