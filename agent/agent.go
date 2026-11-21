@@ -587,6 +587,15 @@ func (l *Loop) spawnObservation(ctx context.Context, action model.Action, sink i
 	}
 	fmt.Fprintf(sink, "started subagent %q as job %s, output at %s\n", reply.Name, reply.JobID, reply.OutputPath)
 	fmt.Fprintf(sink, "it runs in its own session; its report arrives as a background result when it finishes.\n")
+	// The waiting rule is repeated here on purpose. The `agent` schema and the
+	// system prompt both say it, and both may be many turns and one compaction
+	// away; this line is read at the moment the parent decides what to do next,
+	// which is the only moment the rule has any value. A subagent is the same
+	// model on the same task in the same tree, so the tempting move - starting
+	// on it while the child is out of the way - is precisely the one that buys
+	// one answer twice, and the second copy of the sentence costs a line.
+	fmt.Fprintf(sink, "the task is its work now, not yours: doing it beside it pays for one answer twice.\n")
+	fmt.Fprintf(sink, "start any other agents you need, then end your turn - the report resumes you by itself.\n")
 	fmt.Fprintf(sink, "to steer it or ask it for more, use job_send with this id.\n")
 	// Pending, not returncode 0 - the same lesson the handoff path already
 	// records (see the comment on `detached` above). A freshly spawned subagent
