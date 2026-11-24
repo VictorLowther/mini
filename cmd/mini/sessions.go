@@ -11,41 +11,30 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/VictorLowther/mini/help"
 	"github.com/VictorLowther/mini/host"
 	"github.com/VictorLowther/mini/session"
 )
 
-const sessionsHelp = `Usage:
-  mini sessions [--all] [--limit N]         list sessions for this repo
-  mini sessions rm <uuid-prefix>             delete one session, its transcript and its result files
-  mini sessions export [-o FILE] [<uuid-prefix>]   write one session's trajectory out
-  mini sessions gc [-n] [-keep N] [-idle-days D]  collect idle sessions, or preview it
+// sessionsHelp is the guide's sessions topic, so that `mini sessions -h`,
+// `mini help sessions` and the Help menu print the same text.
+var sessionsHelp = help.Body("sessions")
 
-Lists the stored sessions, newest update first, for the repository (or
-working directory) the command runs in. --all covers every project.
+// helpRequested is the two spellings every subcommand answers the same way.
+func helpRequested(args []string) bool {
+	return len(args) > 0 && (args[0] == "-h" || args[0] == "--help")
+}
 
-export is the only way a trajectory file gets written: running a session
-saves nothing but the store. With no prefix it takes this project's most
-recent session, and with no -o it writes mini-<short id>.traj.json in the
-working directory. A subagent's prefix works too - a child's transcript is in
-the store like anyone else's, and exporting is neither resuming nor deleting.
-
-The document is rebuilt from the store, so it carries what the store kept: the
-session's own facts (id, kind, lineage, project, model, cost, steps, exit
-status) and its full message list. It has no config block, because the
-configuration a session ran under was never recorded.
-
-gc applies the retention policy: the N most recently used session trees per
-project are always exempt, and anything else is collected after D days without
-activity. A tree is a session and its subagents, which are collected with their
-parent and never judged on their own - and a tree whose child was used today
-counts as used today. Collection removes the rows and the result files together.
--n previews the plan and deletes nothing. -keep and -idle-days override the
-numbers for that run only; add -save to persist them as the global settings,
-which live in the database rather than the config file; the same pass also runs by itself whenever mini starts. A tree
-holding a session another live process has open is skipped, so collecting from
-the command line cannot delete what a window is looking at.
-`
+// printHelp writes a help body where the command's other output goes.
+//
+// Letting the flag package answer -h instead would send the usage to stderr, which
+// is right for a parse failure and wrong for the one case the reader asked for:
+// ` + "`mini sessions -h > help.txt`" + ` producing an empty file is a bug people attribute to
+// the documentation rather than to the stream it was written to.
+func printHelp(w io.Writer, body string) error {
+	_, err := fmt.Fprintln(w, body)
+	return err
+}
 
 // runSessionsCommand lists, deletes and exports sessions. STEPS counts model calls
 // (Loop.NCalls), not tool executions.
@@ -59,6 +48,9 @@ func runSessionsCommand(args []string, stdout io.Writer) error {
 	}
 	if len(args) > 0 && args[0] == "gc" {
 		return runSessionsGC(args[1:], stdout)
+	}
+	if helpRequested(args) {
+		return printHelp(stdout, sessionsHelp)
 	}
 
 	fs := flag.NewFlagSet("mini sessions", flag.ContinueOnError)
@@ -150,6 +142,9 @@ func sessionsScope() (*session.Store, string, error) {
 
 // runSessionsExport is `mini sessions export [-o FILE] [uuid-prefix]`.
 func runSessionsExport(args []string, stdout io.Writer) error {
+	if helpRequested(args) {
+		return printHelp(stdout, sessionsHelp)
+	}
 	fs := flag.NewFlagSet("mini sessions export", flag.ContinueOnError)
 	out := fs.String("o", "", "file to write the trajectory to")
 	fs.Usage = func() { fmt.Fprint(fs.Output(), sessionsHelp) }
@@ -220,6 +215,9 @@ func exportSession(store *session.Store, project, prefix, path string) (string, 
 // bring up a job registry and a process context for a command that only reads
 // and prunes rows.
 func runSessionsGC(args []string, stdout io.Writer) error {
+	if helpRequested(args) {
+		return printHelp(stdout, sessionsHelp)
+	}
 	fs := flag.NewFlagSet("mini sessions gc", flag.ContinueOnError)
 	dry := fs.Bool("n", false, "preview the plan; delete nothing")
 	dryLong := fs.Bool("dry-run", false, "preview the plan; delete nothing")

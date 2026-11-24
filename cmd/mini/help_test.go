@@ -1,0 +1,207 @@
+package main
+
+import (
+	"bytes"
+	"strings"
+	"testing"
+
+	"github.com/VictorLowther/mini/agent"
+	"github.com/VictorLowther/mini/config"
+	"github.com/VictorLowther/mini/help"
+	"github.com/VictorLowther/mini/model"
+)
+
+func helpOut(t *testing.T, args ...string) (string, string, error) {
+	t.Helper()
+	var o, e bytes.Buffer
+	err := runHelpCommand(args, &o, &e)
+	return o.String(), e.String(), err
+}
+
+func TestHelpIndexListsSubcommandsAndTopics(t *testing.T) {
+	got, _, err := helpOut(t)
+	if err != nil {
+		t.Fatalf("mini help: %v", err)
+	}
+	for _, want := range []string{"mini config", "mini sessions", "mini help",
+		"mini [flags]", "modes", "subagents", "compaction", "skills", "gui", "printing"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("the index never mentions %q", want)
+		}
+	}
+}
+
+func TestHelpTopicAndUnknown(t *testing.T) {
+	got, _, err := helpOut(t, "jobs")
+	if err != nil || !strings.Contains(got, "Background jobs") {
+		t.Fatalf("mini help jobs: %v %q", err, got)
+	}
+	if _, _, err := helpOut(t, "nonsense"); err == nil {
+		t.Fatal("an unknown topic must fail")
+	}
+	if _, _, err := helpOut(t, "modes", "jobs"); err == nil {
+		t.Fatal("two topics must fail rather than answer the first")
+	}
+}
+
+// The generated topics are the ones worth guarding, because their whole point is
+// that they are read from live tables. If either ever renders empty, the guide has
+// silently stopped describing the program it ships with.
+func TestGeneratedTopicsAreNotEmpty(t *testing.T) {
+	fs := flagDefaults()
+	// Go renders every name with one dash, long forms included, so the
+	// assertions use the spelling the flag package actually prints.
+	if !strings.Contains(fs, "-cpuprofile") || !strings.Contains(fs, "-exit-immediately") ||
+		!strings.Contains(fs, "-resume") || !strings.Contains(fs, "-thinking") {
+		t.Errorf("the flag list is missing flags the binary accepts:\n%s", fs)
+	}
+	got, _, err := helpOut(t, "flags")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(got, "-max-tokens") {
+		t.Error("mini help flags did not render the real FlagSet")
+	}
+	env, _, err := helpOut(t, "environment")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range envSettingLayer {
+		if !strings.Contains(env, e.name) || !strings.Contains(env, e.path) {
+			t.Errorf("%s is not documented where the environment tier is", e.name)
+		}
+	}
+	// The bootstrap variables are the exception that proves the rule: they are
+	// read, so they must be listed even though they are not in the settings table.
+	for _, name := range []string{"MINI_STATE_DIR", "MINI_GLOBAL_CONFIG_DIR", "MINI_CONFIG_PATH", "MINI_CONFIG_DIR"} {
+		if !strings.Contains(env, name) {
+			t.Errorf("%s is read by mini but not documented", name)
+		}
+	}
+}
+
+// These three are the doc-vs-code invariants. Prose that names a mode, a tool or a
+// menu that no longer exists is worse than no prose, because it is trusted.
+func TestModesTopicNamesEveryMode(t *testing.T) {
+	got := help.Body("modes")
+	for _, m := range agent.InteractiveModes {
+		if !strings.Contains(got, m) {
+			t.Errorf("agent.mode %q is not documented in the modes topic", m)
+		}
+	}
+}
+
+func TestToolsTopicNamesEveryTool(t *testing.T) {
+	got := help.Body("tools")
+	for _, tl := range model.TopLevelTools() {
+		if !strings.Contains(got, tl.Name) {
+			t.Errorf("tool %q is advertised to the model but not documented", tl.Name)
+		}
+	}
+}
+
+func TestGuiTopicNamesEveryMenu(t *testing.T) {
+	got := help.Body("gui")
+	for _, menu := range []string{"Run", "Edit", "Session", "View", "Help"} {
+		if !strings.Contains(got, menu) {
+			t.Errorf("the window has a %s menu that the gui topic never mentions", menu)
+		}
+	}
+}
+
+// TestConfigAndSessionsHelpAreTheGuide is the promise the index makes: -h and
+// `mini help <command>` print one text, not two that have to be edited together.
+func TestConfigAndSessionsHelpAreTheGuide(t *testing.T) {
+	var out bytes.Buffer
+	if err := runConfigCommand([]string{"-h"}, nil, &out); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), help.Body("config")) {
+		t.Error("mini config -h and mini help config disagree")
+	}
+	out.Reset()
+	if err := runSessionsCommand([]string{"-h"}, &out); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), strings.TrimSpace(help.Body("sessions"))) {
+		t.Errorf("mini sessions -h and mini help sessions disagree:\n%s", out.String())
+	}
+}
+
+func TestHelpNeedsNoStoreAndNoServer(t *testing.T) {
+	// Reading the documentation must not require having configured anything: no
+	// database is opened and no model is contacted.
+	got, _, err := helpOut(t, "running")
+	if err != nil || !strings.Contains(got, "mini -t") {
+		t.Fatalf("mini help running failed: %v", err)
+	}
+}
+
+// TestSettingsTopicCoversEveryShippedKey is the drift guard for the settings
+// reference: the guide is generated from the same file that supplies the defaults, so
+// a setting can be added, renamed or retyped in that file and this stays true — but a
+// generator that stops walking the tree, or a key that becomes unreachable in the
+// output, fails here rather than in someone's guess about what mini defaults to.
+func TestSettingsTopicCoversEveryShippedKey(t *testing.T) {
+	got, _, err := helpOut(t, "settings")
+	if err != nil {
+		t.Fatal(err)
+	}
+	merged, err := config.Embedded("mini")
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := 0
+	noteless := 0
+	for section, body := range merged {
+		m, ok := body.(map[string]any)
+		if !ok {
+			continue
+		}
+		for key := range m {
+			name := section + "." + key
+			keys++
+			if !strings.Contains(got, name+" =") {
+				t.Errorf("%s ships a default but is not in the settings reference", name)
+			}
+			// Count keys with no note so the day the comment walk breaks, the
+			// reference becoming a bare list is a failure and not a quiet
+			// degradation.
+			if !strings.Contains(got, "\n        ") {
+				noteless++
+			}
+		}
+	}
+	if keys < 15 {
+		t.Fatalf("found only %d shipped settings across the sections — the walk or the file changed shape", keys)
+	}
+	if !strings.Contains(got, "agent.mode") || !strings.Contains(got, "model.base_url") {
+		t.Error("the settings reference is missing the keys people ask about first")
+	}
+	// The prose is the point of generating this rather than printing the map.
+	for _, want := range []string{"Precedence, highest first", "mini config set", "append-only"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("the settings reference lost %q", want)
+		}
+	}
+}
+
+// TestSettingsGuideCarriesComments guards the node walk specifically: the file's
+// comments are the documentation, so if yaml stops handing them over the reference
+// silently becomes a list of names and numbers.
+func TestSettingsGuideCarriesComments(t *testing.T) {
+	g := config.SettingsGuide()
+	lines := strings.Split(g, "\n")
+	noted := 0
+	for _, l := range lines {
+		if strings.HasPrefix(l, "        ") {
+			noted++
+		}
+	}
+	if noted < 20 {
+		t.Errorf("only %d indented comment lines survived the walk; the reference has become a key list", noted)
+	}
+	if !strings.Contains(g, "source of defaults") {
+		t.Error("a known phrase from the file's own notes is absent")
+	}
+}

@@ -9,34 +9,14 @@ import (
 	"strings"
 
 	"github.com/VictorLowther/mini/config"
+	"github.com/VictorLowther/mini/help"
 	"github.com/VictorLowther/mini/session"
 )
 
-const configHelp = `mini config - manage what mini remembers
-
-Usage:
-  mini config <command> [args]
-
-Commands:
-  setup            run the first-run wizard
-  list             every remembered setting, secrets redacted
-  get KEY          print one setting
-  set KEY VALUE    remember a value
-  unset KEY        forget one, which is the only way back to a shipped default
-
-
-Keys are the dotted paths the shipped configuration uses -- model.base_url,
-agent.mode, agent.compact_keep_tokens -- so one string names a setting in the
-defaults file, in the database, here, and in the window. A MINI_-style variable
-name is accepted and translated, because the last decade of installs wrote those.
-
-Values live in the session database, not in a config file: they are machine state
-that must outlive a run, and they can be set while mini is open. The global .env
-is retired; its provider keys migrate on the next start and the file is left where
-it was, renamed to .env.migrated, so nothing is discarded to make a point.
-
-Forgetting is not a nicety. unset is how a setting returns to whatever the binary
-ships, and a remembered value with no route back is a value you cannot correct.`
+// configHelp is the guide's config topic. It lives in package help so that
+// `mini config -h`, `mini help config` and the window's Help menu all print one
+// description rather than three that drift.
+var configHelp = help.Body("config")
 
 // runConfigCommand is the `mini config` subcommand. It used to edit the global .env
 // and could not reach the database at all, which is how `mini config set

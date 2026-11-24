@@ -66,6 +66,10 @@ By default the config comes from the embedded mini.yaml; adding a -c spec
 replaces that default file, so pass "-c mini" first when you only want to
 override one key.
 
+Run "mini help" to list the subcommands and the topics this program
+can go into detail about: modes, jobs, subagents, compaction, skills, the window.
+
+
 `
 
 type stringList []string
@@ -154,9 +158,12 @@ func resumeArgs(args []string) []string {
 	return out
 }
 
-func parseFlags(args []string) (*options, error) {
-	o := &options{}
-	fs := flag.NewFlagSet("mini", flag.ContinueOnError)
+// declareFlags writes every command-line flag into fs, bound to o. It is a function
+// rather than a block inside parseFlags because `mini help flags` prints this list
+// from the same FlagSet that `-h` does: a second copy of the flag documentation is
+// a second thing to forget to update, and the whole point of the help command is
+// that it says what the binary accepts.
+func declareFlags(fs *flag.FlagSet, o *options) {
 	fs.StringVar(&o.task, "t", "", "task text (omit to be asked)")
 	fs.StringVar(&o.task, "task", "", "task text (omit to be asked)")
 	fs.StringVar(&o.modelName, "m", "", "model name (falls back to $MINI_MODEL_NAME)")
@@ -178,6 +185,12 @@ func parseFlags(args []string) (*options, error) {
 	fs.BoolVar(&o.showVersion, "version", false, "print the version and exit")
 	fs.Var(&o.resume, "r", "resume a session for this repo (optionally: -r <uuid prefix>)")
 	fs.Var(&o.resume, "resume", "resume a session for this repo (optionally: -r <uuid prefix>)")
+}
+
+func parseFlags(args []string) (*options, error) {
+	o := &options{}
+	fs := flag.NewFlagSet("mini", flag.ContinueOnError)
+	declareFlags(fs, o)
 	fs.Usage = func() {
 		var b strings.Builder
 		fs.SetOutput(&b)
@@ -195,7 +208,29 @@ func parseFlags(args []string) (*options, error) {
 	return o, nil
 }
 
+// flagDefaults renders the flag list exactly as -h would print it, from a FlagSet
+// nobody parses with.
+func flagDefaults() string {
+	fs := flag.NewFlagSet("mini", flag.ContinueOnError)
+	declareFlags(fs, &options{})
+	fs.SetOutput(io.Discard)
+	var b strings.Builder
+	fs.SetOutput(&b)
+	fs.PrintDefaults()
+	fs.SetOutput(io.Discard)
+	return b.String()
+}
+
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "help" {
+		if err := runHelpCommand(os.Args[2:], os.Stdout, os.Stderr); err != nil {
+			if errors.Is(err, flag.ErrHelp) {
+				return
+			}
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == "config" {
 		if err := runConfigCommand(os.Args[2:], os.Stdin, os.Stdout); err != nil {
 			fmt.Fprintln(os.Stderr, "mini: "+err.Error())
