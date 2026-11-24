@@ -852,6 +852,12 @@ func (l *Loop) skillsNotice() []model.Message {
 	l.mu.Lock()
 	l.skillsLive = fresh
 	l.mu.Unlock()
+	if l.skillAdvertised == nil {
+		// Run seeds this before the first boundary; a Loop driven any other way
+		// would otherwise write into a nil map and panic inside the notice that
+		// is meant to be the gentlest thing in the loop.
+		l.skillAdvertised = map[string]string{}
+	}
 	d := skills.Diff(l.skillAdvertised, fresh)
 	if d.Empty() {
 		return nil
@@ -882,7 +888,13 @@ func (l *Loop) skillsNotice() []model.Message {
 // history was rendered by an earlier process, and seeding the diff base from today's disk
 // would mean a skill added while mini was closed never gets announced. A prompt with no
 // catalog block — a session that had no skills when it started, or one older than this
-// feature — falls back to the current scan, which announces everything once.
+// feature means the model was shown *nothing*, so the base is empty and the next
+// boundary announces everything. Seeding it from the current scan — what this
+// function first did — is the inverse of the truth: it declares every skill already
+// known, which is exactly how a session resumed from before the feature landed sits
+// forever with skills on disk and no catalog in its context. That case is not
+// hypothetical; it is every long conversation on the day this ships, and it is
+// invisible from the outside.
 func (l *Loop) advertisedBaseline() map[string]string {
 	for _, m := range l.messages {
 		if role, _ := m["role"].(string); role != "system" {
@@ -894,7 +906,10 @@ func (l *Loop) advertisedBaseline() map[string]string {
 		}
 		break
 	}
-	return l.Skills.Snapshot()
+	// No catalog in the prompt the model is actually reading: it knows nothing.
+	// An empty base against an empty disk is still an empty diff, so a session
+	// with no skills stays quiet either way.
+	return map[string]string{}
 }
 
 // parseAdvertisedSkills reads the name/description pairs out of an

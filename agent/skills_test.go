@@ -196,11 +196,41 @@ func TestResumeBaselineIsTheStoredPrompt(t *testing.T) {
 		t.Errorf("reworded skill not reported: %+v", d)
 	}
 
-	// And a prompt with no catalog at all (an older session, or a skill-less one)
-	// falls back to the current scan rather than claiming nothing was shown.
+	// A prompt with no catalog at all means the model was shown nothing, so the
+	// base is empty. This is the resumed-from-before-the-feature case, and the
+	// wrong base here is what silences the catalog forever: seeding it from the
+	// current scan declares every skill already known to a model that has never
+	// seen its name.
 	l.messages = []model.Message{{"role": "system", "content": "You are a helpful assistant."}}
-	if got := l.advertisedBaseline(); len(got) != 1 {
-		t.Errorf("fallback baseline = %v", got)
+	if got := l.advertisedBaseline(); len(got) != 0 {
+		t.Errorf("a prompt with no catalog must start from nothing known, got %v", got)
+	}
+}
+
+// TestResumedSessionWithoutCatalogAnnouncesItsSkills is the bug this path existed to
+// catch, end to end: a session started before skills were implemented, resumed after
+// they landed, holding a stored prompt that lists none of them.
+func TestResumedSessionWithoutCatalogAnnouncesItsSkills(t *testing.T) {
+	set, _ := skillTree(t, "reproduce", "Reproduce a reported bug before touching code.")
+	l := promptLoop(t)
+	l.messages = []model.Message{
+		{"role": "system", "content": "You are a helpful assistant that can interact with a computer."},
+		{"role": "user", "content": "old task"},
+	}
+	l.Skills = set
+	l.skillAdvertised = l.advertisedBaseline()
+
+	first := l.skillsNotice()
+	if len(first) != 1 {
+		t.Fatalf("a resumed session with an uncatalogued prompt must be told about its skills, got %d messages", len(first))
+	}
+	content := first[0]["content"].(string)
+	if !strings.Contains(content, "reproduce") || !strings.Contains(content, "Now available") {
+		t.Errorf("the notice did not list the skill:\n%s", content)
+	}
+	// Exactly once: the second boundary sees a base that now matches the disk.
+	if again := l.skillsNotice(); again != nil {
+		t.Error("the same skills were announced twice")
 	}
 }
 
