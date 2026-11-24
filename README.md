@@ -23,7 +23,7 @@ prompts driving agents like the one reading this file.
 | `config` | The config layer: recursive merge with an UNSET sentinel, `key=value` overrides, and the built-in defaults in `config/configs/mini.yaml` — the only configuration text the program reads, and the single source of defaults. `Resolve`'s file search is gone (a `configs/` directory in the working directory used to replace the system config wholesale); what mini remembers lives in the session database instead. See `docs/config-inventory.md` §10–§11. |
 | `internal/testenv` | Test-only: scrubs `MINI_*` from the process environment and redirects the state directories, so a test cannot pass by inheriting the developer's shell or write into their real settings store. Standard operation sets no environment variables; the tests hold that as the baseline. |
 | `session` | The SQLite session store: sessions, turns, and per-call tool records in `$HOME/.mini`; `mini -r` resumes from it, and `mini sessions export` rebuilds a trajectory document from it, and `mini sessions gc` (also run at every startup) collects session trees idle past the retention policy — running a session writes no trajectory file of its own. Its `settings` table is the global half — one row per key of interface state (thinking visibility, window size) that must outlive every session. |
-| `ui` | The human end. The interactive UI is the Fyne desktop GUI (`fyneui.go`/`fyneview.go`); `print.go` is the headless `--print` front end. `blocks.go` is the transcript model both render from — the `block` type and the one `messageBlock` mapping every message-to-card conversion passes through, so live and resumed turns cannot drift — and `slash.go`/`interactive.go` carry the slash-commands, modes, and `Interactive`, which adapts a UI to `agent.Hooks` (confirm/yolo modes, whitelists); `prefs.go` is the sticky interface state both front ends share (thinking, window size), read and written through a two-method seam so the UI never imports `session`. The GUI mutes the process logger (`logtarget.go`) while a run is in flight, because nobody reads a terminal the window has superseded. |
+| `ui` | The human end. The interactive UI is the Fyne desktop GUI (`fyneui.go`/`fyneview.go`); `print.go` is the headless `--print` front end. `blocks.go` is the transcript model both render from — the `block` type and the one `messageBlock` mapping every message-to-card conversion passes through, so live and resumed turns cannot drift — `slash.go` carries the terminal's command words (`/y`, `/compact`, `/quit`), which print mode reads and the window does not — `SlashUser` is the seam that says which, and the window's commands live in `shell.go`'s menus and chords (Run ▸ Mode for the three confirmation modes); `interactive.go` holds the modes and `Interactive`, which adapts a UI to `agent.Hooks` (confirm/yolo/human, whitelists) `prefs.go` is the sticky interface state both front ends share (thinking, window size), read and written through a two-method seam so the UI never imports `session`. The GUI mutes the process logger (`logtarget.go`) while a run is in flight, because nobody reads a terminal the window has superseded. |
 | `testdata` | Offline fixtures: hand-written SSE scripts and `fakesushi`, an HTTP replay server for GPU-free testing. See `testdata/README.md`. |
 
 ## Usage
@@ -35,6 +35,8 @@ go build ./cmd/mini
 ./mini -c model.max_tokens=2048                            # override one value, keep the rest
 ./mini -cpuprofile cpu.pprof -memprofile heap.pprof -r     # profile the whole run
 ./mini sessions export -o traj.json                        # write a stored session out
+./mini help                                                # the guide: commands and topics
+./mini help modes                                          # one topic in detail
 ```
 
 Running a session saves nothing but the store: no trajectory file appears unless
@@ -43,6 +45,15 @@ last complete one) or exported it afterwards with `mini sessions export` / the
 GUI's `/export`. An export carries what the store kept — the session's own facts
 and its full message list — and no `config` block, because the configuration a
 session ran under was never recorded.
+
+`mini help` is the user's documentation: an index of the subcommands and of topics like `modes`, `jobs`, `subagents`, `compaction`, `skills`, `gui` and `printing`. It lives in the `help` package rather than in `cmd/mini` so that the window's Help ▸ *Using mini…* reader shows the same text, and the `flags`, `environment` and `settings` topics are generated from the tables that implement them — the flag set, the environment tier, and mini.yaml's own commented keys — so help cannot describe a setting or a flag the binary does not have.
+Both Help menu items open the same **tab** in the strip rather than a dialog —
+documentation you have to read is the last thing that should be sized to fit over
+the window, and a chord list in a scroll box a few hundred pixels high is how this
+started. The tab is closable like any other, `Help ▸ Menus and keyboard shortcuts…`
+moves the open reader to that topic instead of stacking a second copy, and a help
+tab is not a session: nothing counts it as a live conversation, takes the window
+title from it, or sends typing to it.
 
 The embedded `mini.yaml` is the source of the defaults and is always the base layer:
 `-c` overrides a value over it rather than replacing the file, so naming `mini` first
@@ -102,9 +113,7 @@ area's header uses the body's own font and names its kind plus the message's
 generated token count, generation time, and cost when non-zero (`LLM output ·
 254 tok · 3.1s · $0.02`). The input box stays live whenever the harness is
 waiting — including at the "Agent is ready" prompt, where the next thing typed
-continues the conversation — and the only ways to leave are `/quit`, the native quit hotkey (⌘Q /
-Ctrl+Q, or the menu), or closing the window; Enter sends, Shift+Enter (or
-⌥Enter on macOS) adds a newline — multi-line input is a keystroke, not a mode.
+continues the conversation. The window has **no command line**: the slash words print mode still accepts are menu items and chords here, so a line beginning `/` is a sentence about a path and nothing else. The ways to leave are Session ▸ *End this session* (agree the run is over at the ready prompt), Session ▸ *Close session* (⌘W, or the tab's ×), and the native quit hotkey (⌘Q / Ctrl+Q, or Run ▸ Quit). Enter sends, Shift+Enter (or ⌥Enter on macOS) adds a newline — multi-line input is a keystroke, not a mode.
 Thinking toggles with ⌃⌘T on macOS (plain ⌘T stays free for future tabs) and
 Ctrl+T elsewhere.
 

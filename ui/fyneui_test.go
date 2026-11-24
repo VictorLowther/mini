@@ -430,8 +430,7 @@ func TestGUIConfirmPanelDrivesTheLoop(t *testing.T) {
 	waitFor(t, "the exit prompt after the no-op enter", func() bool {
 		return p.HasQuestion() && p.PendingQuestion().Kind == AskNewTask
 	})
-	p.typeText("/quit")
-	p.enter()
+	p.finishRun()
 
 	select {
 	case <-done:
@@ -527,19 +526,18 @@ func TestGUINextTurnAtTheReadyLineIsTheHuman(t *testing.T) {
 	}
 	waitFor(t, "the follow-up turn to run", func() bool { return l.Snapshot().Calls >= 2 })
 	// The counter reaches 2 when the follow-up call *begins*, not when it ends, so
-	// the turn may still be running here - and /quit typed mid-turn takes the
-	// no-prompt path into the quit guard, which is right for a human and a timeout
-	// for a test that never presses again. Wait for the prompt to be standing.
+	// the turn may still be running here - and ending mid-turn takes the no-prompt
+	// path into the quit guard, which is right for a human and a timeout for a
+	// test that never presses again. Wait for the prompt to be standing.
 	// Same race as the one recorded for TestGUITrajectoryMatchesPrintMode in §7.
 	waitFor(t, "the ready prompt after the follow-up", func() bool {
 		return p.HasQuestion() && p.PendingQuestion().Kind == AskNewTask
 	})
-	p.typeText("/quit")
-	p.enter()
+	p.finishRun()
 	select {
 	case <-done:
 	case <-time.After(15 * time.Second):
-		t.Fatalf("/quit at the ready line did not end the run\ntranscript:\n%s", p.transcript())
+		t.Fatalf("End session did not end the run\ntranscript:\n%s", p.transcript())
 	}
 }
 
@@ -640,12 +638,11 @@ func TestGUIRepeatedFailuresHandToTheUser(t *testing.T) {
 	if !containsContent(l.Messages(), "call bash with a command argument") {
 		t.Errorf("the guidance never reached the history:\n%s", contentsOf(l.Messages()))
 	}
-	p.typeText("/quit")
-	p.enter()
+	p.finishRun()
 	select {
 	case <-done:
 	case <-time.After(15 * time.Second):
-		t.Fatalf("/quit at the ready line did not end the run\ntranscript:\n%s", p.transcript())
+		t.Fatalf("End session did not end the run\ntranscript:\n%s", p.transcript())
 	}
 }
 
@@ -796,55 +793,70 @@ func TestGUIEscAtIdleNeverQuits(t *testing.T) {
 	}
 }
 
-func TestGUISlashCommandsWorkAtThePanel(t *testing.T) {
+// TestGUIPanelTakesNoCommands is the migration's own regression test. The window
+// has a menu bar, so the slash words are not commands here any more: empty enter
+// still confirms, and "/y" is what the human typed, which at a confirm panel means
+// a rejection comment. A word in the box where someone explains themselves must
+// never be read as consent.
+func TestGUIPanelTakesNoCommands(t *testing.T) {
 	c := newConfig("confirm")
 	l := &agent.Loop{Cfg: c, Model: outputs(t, "echo hi"), Env: &env.Local{}}
 	p := newGUIForTest(t, c, l)
 
-	got := askG(t, p, Question{Kind: AskConfirm, Title: confirmationTitle(1, ""), Cfg: c})
-	p.typeText("/y")
-	p.enter()
-	if c.Mode != "yolo" {
-		t.Errorf("mode = %s, want yolo", c.Mode)
-	}
-	if ans := <-got; ans.Reject {
-		t.Errorf("/y must confirm the batch, got %+v", ans)
-	}
-
-	got = askG(t, p, Question{Kind: AskConfirm, Title: confirmationTitle(1, ""), Cfg: c})
-	p.typeText("/h")
-	p.enter()
-	if !p.HasQuestion() {
-		t.Error("/h answered the prompt")
-	}
-	if !strings.Contains(p.transcript(), "switch to yolo mode") {
-		t.Errorf("help text never reached the transcript:\n%s", p.transcript())
-	}
+	got := askG(t, p, Question{Kind: AskConfirm, Title: confirmationTitle(1, "", ""), Cfg: c})
 	p.typeText("")
 	p.enter()
-	<-got
+	if ans := <-got; ans.Reject {
+		t.Errorf("empty enter must confirm, got %+v", ans)
+	}
+
+	got = askG(t, p, Question{Kind: AskConfirm, Title: confirmationTitle(1, "", ""), Cfg: c})
+	p.typeText("/y")
+	p.enter()
+	if ans := <-got; !ans.Reject || ans.Text != "/y" {
+		t.Errorf(`"/y" should now be ordinary text, got %+v`, ans)
+	}
+	if c.Mode == "yolo" {
+		t.Error("typing /y at the panel switched the mode")
+	}
+
+	// /h used to print the help block into the transcript and leave the prompt
+	// standing. Now it answers, because Help is a menu and the input is prose.
+	got = askG(t, p, Question{Kind: AskConfirm, Title: confirmationTitle(1, "", ""), Cfg: c})
+	p.typeText("/h")
+	p.enter()
+	if ans := <-got; ans.Text != "/h" {
+		t.Errorf(`"/h" should answer as text, got %+v`, ans)
+	}
+	if strings.Contains(p.transcript(), "switch to yolo mode") {
+		t.Error("the slash help block still prints in the window")
+	}
 }
 
-func TestGUITaskQuestionUsesTheEditor(t *testing.T) {
-	c := newConfig("confirm")
-	l := &agent.Loop{Cfg: c, Model: outputs(t, "echo hi"), Env: &env.Local{}}
+// TestGUISlashInputIsOrdinaryText covers the live path: text that begins with "/"
+// is steering, delivered to the model verbatim. It used to be a control surface,
+// which made "/tmp/mini.log has the traceback" an unsendable sentence.
+func TestGUISlashInputIsOrdinaryText(t *testing.T) {
+	c := newConfig("yolo")
+	c.ConfirmExit = false
+	l := &agent.Loop{Cfg: c, Env: &env.Local{Timeout: 10 * time.Second}}
+	l.Model = &model.Deterministic{CostPerCall: 1, Outputs: []model.Message{
+		turnWithActions("sleep 0.4"),
+		submit("done"),
+	}}
 	p := newGUIForTest(t, c, l)
-	got := askG(t, p, Question{Kind: AskTask, Title: TaskPrompt, Cfg: c})
-	if panel := p.panel(); !strings.Contains(panel, "What do you want to do?") {
-		t.Errorf("panel = %q", panel)
+	if p.UsesSlashCommands() {
+		t.Fatal("the window must report that it has no command line")
 	}
-	p.enter() // an empty answer is refused
-	if !p.HasQuestion() {
-		t.Error("an empty task was accepted")
-	}
-	if scroll := p.transcript(); !strings.Contains(scroll, "please describe the task") {
-		t.Errorf("refusal note missing:\n%s", scroll)
-	}
-	p.typeText("fix the tests")
+	done := make(chan struct{})
+	go func() { _, _ = l.Run(context.Background(), "T"); close(done) }()
+	waitFor(t, "the run to start", func() bool { return l.Running() })
+	p.typeText("/tmp/mini.log has the error")
 	p.enter()
-	if ans := <-got; ans.Text != "fix the tests" {
-		t.Errorf("answer = %+v", ans)
-	}
+	waitFor(t, "the text to land in the history", func() bool {
+		return containsContent(l.Messages(), "/tmp/mini.log has the error")
+	})
+	<-done
 }
 
 // TestGUIMultilineIsAKeystroke: shift+enter inserts a newline, enter sends -
@@ -869,20 +881,19 @@ func TestGUIMultilineIsAKeystroke(t *testing.T) {
 		t.Errorf("answer = %+v, want the multi-line text sent by enter", ans)
 	}
 
-	// /m no longer switches modes; it points at the keystroke. (At a question
-	// it is an answer; the affordance lives in the idle input path.)
+	// /m is gone with the rest of the command line: multi-line input was never a
+	// mode here, it is shift+enter, so the word is just text the human typed.
+	got = askG(t, p, Question{Kind: AskTask, Title: TaskPrompt, Cfg: c})
 	p.typeText("/m")
 	p.enter()
-	if !strings.Contains(p.transcript(), "shift+enter adds a newline") {
-		t.Errorf("/m hint missing:\n%s", p.transcript())
-	}
-	if p.HasQuestion() {
-		t.Error("/m must not open a question")
+	if ans := <-got; ans.Text != "/m" {
+		t.Errorf(`"/m" should be ordinary text now, got %+v`, ans)
 	}
 }
 
-// TestGUICommandAtPromptDoesNotDeadlock guards the regression that every
-// slash command must leave the loop alive.
+// TestGUICommandAtPromptDoesNotDeadlock guards the regression that text shaped
+// like an old command must leave the loop alive: it is answered, not swallowed,
+// and a prompt nobody resolves is a hung window.
 func TestGUICommandAtPromptDoesNotDeadlock(t *testing.T) {
 	for _, cmd := range []string{"/y", "/c", "/u", "/h", "/t", "/m"} {
 		t.Run(cmd, func(t *testing.T) {
@@ -897,11 +908,8 @@ func TestGUICommandAtPromptDoesNotDeadlock(t *testing.T) {
 			p.enter()
 			for i := 0; i < 6 && !isClosed(done); i++ {
 				if p.HasQuestion() {
-					if p.PendingQuestion().Kind == AskHuman && c.Mode == "human" {
-						// Typed text no longer ends the run; switching out of
-						// human mode lets the scripted no-action turn submit.
-						p.typeText("/c")
-					}
+					// Nothing typed here is a command any more, so every entry
+					// is an answer and the scripted turn ends the run.
 					p.enter()
 				}
 				time.Sleep(30 * time.Millisecond)
@@ -1616,8 +1624,7 @@ func TestGUITrajectoryMatchesPrintMode(t *testing.T) {
 	waitFor(t, "the ready prompt back after the no-op enter", func() bool {
 		return p.HasQuestion() && p.PendingQuestion().Kind == AskNewTask
 	})
-	p.typeText("/quit")
-	p.enter()
+	p.finishRun()
 	waitFor(t, "the run to finish", func() bool { return isClosed(done) })
 
 	printPath := filepath.Join(t.TempDir(), "print.json")
@@ -2317,7 +2324,7 @@ func TestGUIShowErrorPresentsTheFailure(t *testing.T) {
 	if !strings.Contains(scroll, "mini: no model set") {
 		t.Errorf("error missing from the window:\n%s", scroll)
 	}
-	if !strings.Contains(scroll, "close the window or type /quit to leave") {
+	if !strings.Contains(scroll, "close the window or press "+quitKeyName()+" to leave") {
 		t.Errorf("leaving instructions missing:\n%s", scroll)
 	}
 }
@@ -2342,7 +2349,7 @@ func TestGUIShowRunDoneLifecycle(t *testing.T) {
 	if !strings.Contains(scroll, "run ended: context canceled") {
 		t.Errorf("failed run must show the error:\n%s", scroll)
 	}
-	if !strings.Contains(scroll, "type /quit or press "+quitKeyName()+" to leave") {
+	if !strings.Contains(scroll, "press "+quitKeyName()+" to leave") {
 		t.Errorf("leaving instructions missing:\n%s", scroll)
 	}
 }

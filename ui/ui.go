@@ -48,6 +48,12 @@ type Answer struct {
 	// RePrompt means the UI consumed a control command (help, mode switch on
 	// the wrong mode) and the same question should be asked again.
 	RePrompt bool
+	// Finish agrees, at the ready prompt, that the run is over. It exists because
+	// the window has no command line: typing "/quit" used to be the only way to
+	// answer that question with "nothing more", and a front end with a menu bar
+	// should say so with an action rather than with a word the model might also
+	// have to read. A terminal still accepts the word; both mean this.
+	Finish bool
 }
 
 // displayTitle is the one line a prompt is introduced by, in both front ends.
@@ -77,6 +83,19 @@ type UI interface {
 	// Interactive reports whether a human is on the other end (a terminal to
 	// prompt on). Limits are never lifted without one.
 	Interactive() bool
+}
+
+// SlashUser is the optional half of UI for a front end whose input line doubles as
+// a command line. A terminal has no menu, so /y, /compact and /quit are the only
+// way to reach those things and typed text has to be read as commands. A window
+// has a menu bar and chords, and reading its input the same way would let a
+// sentence that happens to start with "/" act as a control the human never meant
+// to give — while the text the model was supposed to receive gets swallowed.
+//
+// Absence means true, so the terminal and every existing fake keep the behaviour
+// they have always had and only the window has to say otherwise.
+type SlashUser interface {
+	UsesSlashCommands() bool
 }
 
 // Issuer is the optional half of UI that a step announces to when its actions

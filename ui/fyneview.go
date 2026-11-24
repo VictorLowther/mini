@@ -2099,7 +2099,7 @@ func (v *guiView) showRunDone() {
 	switch {
 	case err != nil && status == "":
 		v.appendBlock(block{kind: "error", text: "run ended: " + err.Error()})
-		v.appendBlock(block{kind: "note", text: "type /quit or press " + quitKeyName() + " to leave"})
+		v.appendBlock(block{kind: "note", text: "press " + quitKeyName() + " to leave"})
 	default:
 		if status == "" {
 			status = "stopped"
@@ -2116,15 +2116,15 @@ func (v *guiView) showRunDone() {
 }
 
 // esc is the cancel key: it interrupts the command in flight while the agent
-// works; at idle it does nothing, because leaving is deliberate - /quit, the
-// native quit hotkey, or closing the window. It used also to dismiss the limits
+// works; at idle it does nothing, because leaving is deliberate - the native quit
+// hotkey, or closing the window. It used also to dismiss the limits
 // prompt, which went with the limits themselves (§5.14).
 func (v *guiView) esc() {
 	if v.gui.paused() {
 		// Nothing is in flight to interrupt, and saying "cancelling this turn"
 		// while a session is parked at its boundary would be a lie with a note
 		// attached. The way out of a hold is the way into it.
-		v.noteLocal("nothing is running: this session is held at its step boundary. /resume carries on.")
+		v.noteLocal("nothing is running: this session is held at its step boundary. Session ▸ Pause/resume carries on.")
 		return
 	}
 	if v.gui.loopRunning() {
@@ -2142,24 +2142,20 @@ func (v *guiView) handleInput(text string) {
 	g := v.gui
 	q := g.PendingQuestion()
 	if !g.HasQuestion() {
-		// Input is never dropped: slash commands apply at once (they change
-		// the mode the next prompt will use) and prose is queued as steering,
-		// which lands in the history before the model's next call.
-		if text == quitCommand {
-			g.sh.quit()
-			return
-		}
+		// Input is never dropped: what is typed here is queued as steering and
+		// lands in the history before the model's next call. There is no command
+		// branch, because nothing in this window takes commands from the text
+		// field — they are menu items and chords, so a leading "/" is just the
+		// first character of a sentence the human meant to send.
 		if text == "" {
 			if !g.loopRunning() {
 				v.noteLocal("nothing is waiting for input")
 			}
 			return
 		}
-		if v.commandOrSteer(text) {
-			return
-		}
 		if !g.loopRunning() {
-			v.noteLocal("the run has ended: /quit or " + quitKeyName() + " to leave")
+			v.noteLocal("the run has ended: press " + quitKeyName() +
+				" to leave, or + to start another session")
 			return
 		}
 		// Queuing is all this does. The card is drawn by the loop's queue
@@ -2179,110 +2175,21 @@ func (v *guiView) handleInput(text string) {
 		}
 		g.resolve(Answer{Text: text})
 	case AskConfirm:
-		// Empty input confirms; anything else rejects, after slash handling.
-		resolved, reprompt := v.slash(text)
-		if reprompt {
-			return
-		}
-		// Python's match: "" and "/y" both confirm the batch.
-		if resolved == "" || resolved == "/y" {
+		// Empty input confirms the batch; anything else is the human's reason
+		// for not running it, and it goes to the model verbatim. The old "/y"
+		// shortcut is gone with the rest of the command line: a window that has
+		// a mode menu does not also need a magic word in the rejection box, and
+		// typing "yes" there used to read as a comment rather than consent.
+		if text == "" {
 			g.resolve(Answer{})
 			return
 		}
-		g.resolve(Answer{Reject: true, Text: resolved})
+		g.resolve(Answer{Reject: true, Text: text})
 	case AskInterrup:
 		g.resolve(Answer{Text: text})
 	default: // new-task, human, interruption
-		if v.commandOrSteer(text) {
-			return
-		}
-		resolved, reprompt := v.slash(text)
-		if reprompt {
-			return
-		}
-		if resolved == "/m" {
-			v.noteLocal(guiMultilineHint)
-			return
-		}
-		g.resolve(Answer{Text: resolved})
+		g.resolve(Answer{Text: text})
 	}
-}
-
-// guiMultilineHint is the GUI's answer to /m: multi-line input is not a mode
-// here, it is a keystroke.
-const guiMultilineHint = "multi-line input is not a mode here: shift+enter adds a newline, enter sends"
-
-// guiScopeNote is what the window adds to the shared help block: with a tab per
-// session, the question a command raises is no longer only what it does but what it
-// acts on, and print mode's help - same package, one transcript, no tabs - must not
-// start talking about windows it does not have. Keep it to three lines: `/h` prints
-// into the transcript, and the transcript materializes a window, so a long note
-// here is the top of the help block scrolling out of sight.
-const guiScopeNote = `
-with tabs: /y /c /u /compact /pause /resume /export act on this session, /t and quitting
-on the whole window. ⌥→ / ⌥← switch sessions, ⌘. holds this one at its next step boundary,
-⌘W or × closes it - and × and quitting both take a second press while work is running.`
-
-// slash applies the /y /c /u /h commands, printing their feedback into the
-// transcript. /compact is intercepted here too: at a pending prompt the
-// shared slash handling would otherwise feed it to the answer path (a
-// rejection comment at the confirm panel, a new task at the exit panel).
-func (v *guiView) slash(text string) (string, bool) {
-	if text == "/compact" {
-		v.requestCompaction()
-		return "", true
-	}
-	resolved, reprompt := slash(v.gui.cfg, text, viewWriter{v}, func() string {
-		return text
-	})
-	if text == "/h" {
-		// A printed transcript has one session, so the shared help block cannot
-		// say what a command acts on. In a window it matters: /t and /quit reach
-		// every tab, the rest answer for the one being typed in.
-		v.noteLocal(strings.TrimPrefix(guiScopeNote, "\n"))
-	}
-	return resolved, reprompt
-}
-
-type viewWriter struct{ v *guiView }
-
-func (w viewWriter) Write(p []byte) (int, error) {
-	w.v.noteLocal(string(p))
-	return len(p), nil
-}
-
-// commandOrSteer handles the input affordances that work whether or not a
-// prompt is pending: /y /c /u /h /t /compact and /m.
-func (v *guiView) commandOrSteer(text string) bool {
-	// /export takes an optional path, so it is matched by prefix before the
-	// value-switch below rather than turned into another case in it.
-	if text == "/export" || strings.HasPrefix(text, "/export ") {
-		v.gui.export(strings.TrimPrefix(text, "/export"))
-		return true
-	}
-	switch text {
-	case "/pause":
-		v.gui.setPause(true)
-		return true
-	case "/resume":
-		v.gui.setPause(false)
-		return true
-	case "/t":
-		v.toggleThinking()
-		return true
-	case "/m":
-		v.noteLocal(guiMultilineHint)
-		return true
-	case "/compact":
-		v.requestCompaction()
-		return true
-	}
-	if _, isMode := modeCommands[text]; !isMode && text != "/h" {
-		return false
-	}
-	_, reprompt := v.slash(text)
-	_ = reprompt
-	return true
 }
 
 // requestCompaction arms the loop's manual compaction; the event itself runs

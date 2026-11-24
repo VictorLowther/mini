@@ -546,7 +546,9 @@ func (g *GUI) abandonRun() {
 func (g *GUI) ShowError(err error) int {
 	g.v.noteLocal("mini-go " + agent.Version)
 	g.v.appendBlock(block{kind: "error", text: "mini: " + err.Error()})
-	g.v.appendBlock(block{kind: "note", text: "close the window or type /quit to leave"})
+	// No session exists at this point, so the only way out is the window's own:
+	// naming a menu item that cannot act would send the reader looking for it.
+	g.v.appendBlock(block{kind: "note", text: "close the window or press " + quitKeyName() + " to leave"})
 	g.v.start()
 	g.sh.app.Run()
 	return 1
@@ -769,12 +771,6 @@ func (g *GUI) PrefillNotice(p *model.Prefill) {
 			g.v.setPrefill(p)
 		}
 	})
-}
-
-// Write lets ui.slash() print into the transcript.
-func (g *GUI) Write(p []byte) (int, error) {
-	g.note(string(p))
-	return len(p), nil
 }
 
 // ---------------------------------------------------------------- in-flight calls ---
@@ -1059,3 +1055,33 @@ func (g *GUI) snapshot() agent.Snapshot {
 	}
 	return g.loop.Snapshot()
 }
+
+// finishRun answers a standing ready-prompt with "the run is over", which is what
+// Session ▸ End session does and what /quit used to be in both front ends.
+//
+// It reports whether anything was waiting to be answered, because the window must
+// not imply it ended a run that had already stopped: with no prompt pending the
+// honest answer is that the session is idle, and closing it is a different action
+// with a different name.
+func (g *GUI) finishRun() bool {
+	if g == nil || !g.HasQuestion() {
+		return false
+	}
+	if q := g.PendingQuestion(); q.Kind != AskNewTask {
+		return false
+	}
+	g.resolve(Answer{Finish: true})
+	return true
+}
+
+// UsesSlashCommands reports false: this front end has no command line.
+//
+// Every command the slash words used to reach is on the menu bar or behind a
+// chord now — Run ▸ Mode (⌥1/⌥2/⌥3) for /y /c /u, Run ▸ Compact now for /compact,
+// Session ▸ Pause/resume for /pause and /resume, Session ▸ Export for /export,
+// View ▸ Show thinking for /t, Help ▸ Keyboard shortcuts for /h, and the window's
+// own quit for /quit — so there is nothing left for a leading "/" to mean except
+// itself. Typing "/tmp/x" to tell the model where a file lives is an ordinary
+// thing to type into a conversation, and it used to be a keystroke with side
+// effects.
+func (g *GUI) UsesSlashCommands() bool { return false }

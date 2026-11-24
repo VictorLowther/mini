@@ -55,8 +55,12 @@ func slash(cfg *agent.Config, input string, out io.Writer, readMore func() strin
 	return input, false
 }
 
-func confirmationTitle(n int, why string) string {
-	base := fmt.Sprintf("Execute %d action(s)? Enter to confirm, type a comment to reject, or /h to show available commands", n)
+// confirmationTitle is the question the gate asks. The hint is the front end's own:
+// a terminal has /h and no menu, a window has a menu bar and no slash commands,
+// and a prompt pointing at an affordance the reader does not have is worse than
+// one pointing at nothing.
+func confirmationTitle(n int, why, hint string) string {
+	base := fmt.Sprintf("Execute %d action(s)? Enter to confirm, type a comment to reject%s", n, hint)
 	if why == "" {
 		return base
 	}
@@ -73,7 +77,14 @@ const newTaskTitle = "Agent is ready. Type a new task."
 // agent is not ready but stalled: its tool calls kept failing, and the harness
 // stopped asking the model and started asking the human.
 const stuckTitle = "Agent stopped after repeated tool call failures. Type what it should do instead."
-const interruptionTitle = "Interrupted. Type a comment or command (/h for available commands)"
+
+// interruptionTitle is the same front-end-aware wording for the post-cancel line.
+func interruptionTitle(hint string) string {
+	if hint == "" {
+		return "Interrupted. Type what it should do instead."
+	}
+	return "Interrupted. Type a comment or command (/h for available commands)"
+}
 
 // TaskPrompt is the opening question when no -t/--task was given.
 const TaskPrompt = "What do you want to do?"

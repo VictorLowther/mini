@@ -15,6 +15,9 @@ import (
 	"fyne.io/fyne/v2/driver/desktop"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
+
+	"github.com/VictorLowther/mini/config"
+	"github.com/VictorLowther/mini/help"
 )
 
 // shell is the window: one Fyne app, one canvas, one tab strip, and N sessions
@@ -118,6 +121,13 @@ type shell struct {
 	// strip on its own - and it is a pane rather than a bare TabItem because
 	// closing one has to let the *view* go as well as the tab. See pickerPane.
 	picker *pickerPane
+	// helpPane is the guide's tab, in a slot of its own rather than sharing
+	// `picker`, because the two are different kinds of thing to have open. The
+	// picker slot is one-at-a-time on purpose — three verbs competing for one
+	// list — while a reference is something you keep open *beside* the settings
+	// editor you are reading it to use. Reusing that slot would let Help ▸ "Using
+	// mini…" silently re-select whatever pane was already there and show nothing.
+	helpPane *pickerPane
 
 	// lastTitle is the window title last applied. It lives on the shell because
 	// it describes the window: a tab that is not visible may not mark its own
@@ -189,6 +199,12 @@ func newShell(o GUIOptions) *shell {
 	sh.tabs.OnSelected = func(item *container.TabItem) {
 		g := sh.sessionOf(item)
 		if g == nil {
+			// A pane tab — the guide, a picker, settings. Dropping the focus is
+			// the point: leaving it where it was means the keystroke goes to the
+			// session you are no longer looking at, which is the failure this
+			// handler exists to prevent, wearing the opposite face. A pane that
+			// wants the keyboard takes it afterwards, as its own business.
+			sh.window.Canvas().Unfocus()
 			return
 		}
 		// Looking at a tab is how a prompt gets answered, so the marker comes off
@@ -712,6 +728,9 @@ func (sh *shell) closeTab(item *container.TabItem) {
 		if sh.picker != nil && item == sh.picker.item { // an abandoned picker closes like the form it is
 			sh.closePicker()
 		}
+		if sh.helpPane != nil && item == sh.helpPane.item {
+			sh.closeGuide()
+		}
 		return
 	}
 	if g.working() && time.Since(g.closeArmed) > closeArmWindow {
@@ -1041,7 +1060,22 @@ type pickerPane struct {
 	// the same slot because a wizard is a pane the human can walk away from mid-
 	// flight, and the network requests it started have to notice.
 	setup *setupPane
+	// help is the guide, when this pane is one. It belongs in the same slot for
+	// the same reason: it is something the human opens, leaves open while reading
+	// a card, and closes with the tab.
+	help *helpPane
 }
+
+// helpPane is the guide reader, held so an open tab can be moved to another topic
+// instead of a second copy being stacked beside it.
+type helpPane struct {
+	radio *widget.RadioGroup
+}
+
+// keysTopic is the guide's generated shortcut sheet. It exists only in the window,
+// which is the one place with menus and chords to describe; the terminal has
+// `mini -h` and `mini help flags` for the same purpose.
+const keysTopic = "shortcuts"
 
 // deletePicker is the collection pane: the same list, the same columns, the same
 // filter and the same pinned bar, with a verb that cannot be taken back.
@@ -1343,6 +1377,56 @@ func (sh *shell) selectOffset(d int) {
 	sh.selectTab(sh.sessions[(i+d+n)%n])
 }
 
+// modeMenu is the menu face of agent's three modes, in the order they appear and
+// in the order ⌥1/⌥2/⌥3 bind. The labels say what each one does to a keystroke
+// rather than naming the mode, because the mode names are this program's
+// vocabulary and the consequence is the thing being decided.
+var modeMenu = []struct {
+	mode  string
+	label string
+	gloss string
+}{
+	{"confirm", "Ask before running", "commands are shown and need your enter"},
+	{"yolo", "Run without asking", "every command runs as soon as the model issues it"},
+	{"human", "Type the commands yourself", "the model is not asked; your input is the turn"},
+}
+
+// modeKeys binds the digits to modeMenu's order, so the chord and the menu read
+// top to bottom the same way.
+var modeKeys = [3]fyne.KeyName{fyne.Key1, fyne.Key2, fyne.Key3}
+
+// modeGloss explains a mode switch in one line, naming the consequence rather
+// than the setting.
+func modeGloss(mode string) string {
+	for _, m := range modeMenu {
+		if m.mode == mode {
+			return m.gloss
+		}
+	}
+	return ""
+}
+
+// setMode changes the selected session's confirmation mode.
+//
+// The Config it writes is the same struct the loop and the gate read, so this
+// takes effect on the next action rather than at the next run — the property the
+// old /y /c /u commands relied on, kept. Switching while a confirm panel is open
+// does not answer that panel: the pending question is the human's to settle, and
+// silently approving a batch because a mode changed is exactly what the panel is
+// there to make deliberate.
+func (sh *shell) setMode(mode string) {
+	g := sh.selected()
+	if g == nil || g.cfg == nil || g.cfg.Mode == mode {
+		return
+	}
+	g.cfg.Mode = mode
+	g.v.noteLocal("Mode: " + mode + " — " + modeGloss(mode))
+	// The title already carries the mode; the menu carries the checkmark. Both
+	// are per-selection, and menus() reads the selected session as it builds.
+	g.v.refreshStatus()
+	sh.window.SetMainMenu(sh.menus())
+}
+
 // ------------------------------------------------------------------- menus --
 
 func (sh *shell) menus() *fyne.MainMenu {
@@ -1365,8 +1449,33 @@ func (sh *shell) menus() *fyne.MainMenu {
 		g.loop.RequestCompaction()
 		g.v.noteLocal("compaction armed: runs before the model's next turn")
 	}))
-	run.Items = append(run.Items, fyne.NewMenuItemSeparator(),
-		fyne.NewMenuItem("Quit", sh.quit))
+	// Mode is the slash commands' replacement. It is a menu rather than a chord
+	// alone because the mode decides whether a keystroke runs a command, and a
+	// human who cannot see which mode they are in cannot predict either; the
+	// checkmark is the answer to "what is it doing right now", which no amount of
+	// help text gives as fast. The chords are ⌥-scoped because mode belongs to a
+	// session, and this window's convention is ⌘ for the window and ⌥ for the
+	// session in it (Next/Previous session, Pause).
+	modes := fyne.NewMenu("Mode")
+	for i, md := range modeMenu {
+		item := md
+		mi := fyne.NewMenuItem(item.label, func() { sh.setMode(item.mode) })
+		if g := sh.selected(); g != nil {
+			mi.Checked = g.cfg.Mode == item.mode
+		} else {
+			// No session, nothing to set. Disabled rather than silently
+			// no-op: the start form has no mode to speak of.
+			mi.Disabled = true
+		}
+		mi.Shortcut = &desktop.CustomShortcut{
+			KeyName: modeKeys[i], Modifier: fyne.KeyModifierAlt,
+		}
+		modes.Items = append(modes.Items, mi)
+	}
+	modeItem := fyne.NewMenuItem("Mode", nil)
+	modeItem.ChildMenu = modes
+	run.Items = append(run.Items, fyne.NewMenuItemSeparator(), modeItem,
+		fyne.NewMenuItemSeparator(), fyne.NewMenuItem("Quit", sh.quit))
 	quit := run.Items[len(run.Items)-1]
 	// Platform conventions: ⌘ on macOS, Ctrl elsewhere (KeyModifierShortcut
 	// Default is the platform's primary modifier).
@@ -1382,13 +1491,21 @@ func (sh *shell) menus() *fyne.MainMenu {
 	copyItem := fyne.NewMenuItem("Copy", sh.copySelection)
 	copyItem.Shortcut = &fyne.ShortcutCopy{}
 
-	commands := fyne.NewMenuItem("Commands", func() {
-		g := sh.selected()
-		if g == nil {
-			return
-		}
-		g.v.noteLocal("Current mode: " + g.cfg.Mode + "\n" + helpText + guiScopeNote)
+	// The shortcut sheet is generated from the menus rather than written beside
+	// them. A hand-kept list of chords is a document that goes wrong in silence:
+	// the key changes, the sheet keeps promising the old one, and the only person
+	// who notices is the one who trusts it.
+	commands := fyne.NewMenuItem("Menus and keyboard shortcuts\u2026", func() {
+		sh.openGuide(keysTopic)
 	})
+	commands.Shortcut = &desktop.CustomShortcut{
+		KeyName: fyne.KeySlash, Modifier: fyne.KeyModifierShortcutDefault,
+	}
+	// The guide is the same text "mini help" prints, from the same values — the
+	// help package exists because package main cannot be imported from here. Two
+	// documents about one program disagree by the second edit, and the one that is
+	// wrong is the one the reader trusts.
+	guide := fyne.NewMenuItem("Using mini\u2026", func() { sh.openGuide("") })
 	// Session is the strip's own commands. The chords exist because the labels
 	// scroll out of sight on a narrow window, and closing needs a keyboard path
 	// now that × answers to it (decision 13's "this session only, never a
@@ -1408,6 +1525,19 @@ func (sh *shell) menus() *fyne.MainMenu {
 		}
 	})
 	pause.Shortcut = &desktop.CustomShortcut{KeyName: fyne.KeyPeriod, Modifier: fyne.KeyModifierShortcutDefault}
+	// End session is the ready prompt's own way out. It is separate from Close
+	// because the two are different claims: this one says "this conversation is
+	// finished" and lets the run return its result, that one says "stop showing
+	// me this tab".
+	endSession := fyne.NewMenuItem("End this session", func() {
+		g := sh.selected()
+		if g == nil {
+			return
+		}
+		if !g.finishRun() {
+			g.v.noteLocal("nothing is waiting for an answer: the session is idle, and Session ▸ Close session takes the tab away")
+		}
+	})
 	closeItem := fyne.NewMenuItem("Close session", func() {
 		if g := sh.selected(); g != nil {
 			sh.closeTab(g.item)
@@ -1433,8 +1563,257 @@ func (sh *shell) menus() *fyne.MainMenu {
 	return fyne.NewMainMenu(run, fyne.NewMenu("Edit", copyItem),
 		fyne.NewMenu("Session", next, prev, pause, export,
 			fyne.NewMenuItemSeparator(), reopen, remove, setup, settings,
-			fyne.NewMenuItemSeparator(), closeItem),
-		fyne.NewMenu("View", thinking), fyne.NewMenu("Help", commands))
+			fyne.NewMenuItemSeparator(), endSession, closeItem),
+		fyne.NewMenu("View", thinking), fyne.NewMenu("Help", guide, commands))
+}
+
+// guideTopics is what the reader offers: the overview first, then every written
+// section in reading order.
+func (sh *shell) guideTopics() ([]string, map[string]string) {
+	sections := help.Sections()
+	names := make([]string, 0, len(sections)+1)
+	bodies := make(map[string]string, len(sections)+1)
+	names = append(names, help.OverviewName)
+	// Two topics are generated from tables that live in the command line — the
+	// flags and the environment tier — so they are not offered here. Saying so is
+	// cheaper than leaving a reader to wonder whether the window is hiding
+	// something from them. The settings reference is not one of them: it is
+	// generated from the shipped config, which this package can read.
+	bodies[help.OverviewName] = help.Overview() +
+		"\n\nThe command-line flags and the MINI_ variables are documented in the\n" +
+		"terminal: `mini help flags` and `mini help environment`."
+	// Keys second, because someone who just lost a slash command is asking where it
+	// went, and this sheet is that answer.
+	names = append(names, keysTopic)
+	bodies[keysTopic] = shortcutsSheet(sh.menus())
+	for _, t := range sections {
+		names = append(names, t.Name)
+		bodies[t.Name] = t.Body
+	}
+	names = append(names, "settings")
+	bodies["settings"] = config.SettingsGuide()
+	return names, bodies
+}
+
+// shortcutsSheet renders the menu tree as documentation, read off the menus rather
+// than written beside them: a hand-kept chord list goes stale in silence and the
+// reader is the one who pays.
+func shortcutsSheet(m *fyne.MainMenu) string {
+	return "Menus and keyboard shortcuts\n\n" +
+		strings.TrimSpace(chordHelp(m)) + "\n\n" + strings.TrimSpace(menuMap(m))
+}
+
+// menuMap lists what is on each menu, chords or not. It belongs beside the shortcut
+// sheet because this window's commands moved out of the text field: someone looking
+// for the old /compact needs to find it under Run, and a sheet of keystrokes alone
+// would tell them where three of them went and say nothing about the rest.
+func menuMap(m *fyne.MainMenu) string {
+	var b strings.Builder
+	b.WriteString("Menus\n")
+	for _, top := range m.Items {
+		var names []string
+		for _, it := range top.Items {
+			if it.IsSeparator {
+				continue
+			}
+			if it.ChildMenu != nil {
+				var subs []string
+				for _, sub := range it.ChildMenu.Items {
+					if !sub.IsSeparator {
+						subs = append(subs, sub.Label)
+					}
+				}
+				names = append(names, it.Label+" ("+strings.Join(subs, ", ")+")")
+				continue
+			}
+			names = append(names, it.Label)
+		}
+		fmt.Fprintf(&b, "  %s: %s\n", top.Label, strings.Join(names, " \u00b7 "))
+	}
+	return b.String()
+}
+
+// chordHelp walks the menu tree and renders every item that has a chord, grouped by
+// the menu it lives under — the menu is the answer to "where is it", and a shortcut
+// sheet that hides that has taught the keystroke and not the feature.
+func chordHelp(m *fyne.MainMenu) string {
+	var b strings.Builder
+	b.WriteString("Keyboard shortcuts\n")
+	for _, top := range m.Items {
+		wrote := false
+		var body strings.Builder
+		for _, it := range top.Items {
+			if it.IsSeparator {
+				continue
+			}
+			if ch := chordText(it.Shortcut); ch != "" {
+				fmt.Fprintf(&body, "  %-7s  %s\n", ch, it.Label)
+				wrote = true
+			}
+			if it.ChildMenu != nil {
+				// Submenu items print under their parent. The checked one is
+				// marked, because "which mode am I in" is the question a sheet
+				// like this gets asked between the chords.
+				for _, sub := range it.ChildMenu.Items {
+					if sub.IsSeparator {
+						continue
+					}
+					sc := chordText(sub.Shortcut)
+					if sub.Checked {
+						sc += " \u2713"
+					}
+					fmt.Fprintf(&body, "  %-7s  %s \u25b8 %s\n", sc, it.Label, sub.Label)
+					wrote = true
+				}
+			}
+		}
+		if wrote {
+			fmt.Fprintf(&b, "\n%s\n%s", top.Label, body.String())
+		}
+	}
+	b.WriteString("\n\u2318 commands act on the window; \u2325 commands act on the session selected in it.\n" +
+		"Anything not listed is on the menu bar, and the input box holds only what the model is meant to read.")
+	return b.String()
+}
+
+// chordText renders a menu shortcut the way the menu itself would show it.
+func chordText(sc fyne.Shortcut) string {
+	if sc == nil {
+		return ""
+	}
+	if cs, ok := sc.(*desktop.CustomShortcut); ok {
+		return modifierGlyphs(cs.Modifier) + strings.ToUpper(string(cs.KeyName))
+	}
+	if _, ok := sc.(*fyne.ShortcutCopy); ok {
+		return primaryGlyph() + "C"
+	}
+	return ""
+}
+
+func primaryGlyph() string {
+	if isMacOS {
+		return "\u2318"
+	}
+	return "Ctrl+"
+}
+
+func modifierGlyphs(m fyne.KeyModifier) string {
+	// Apple's canonical modifier order is control, option, shift, command, and the
+	// primary modifier comes last here so the sheet reads ⌃⌘T the way every other
+	// macOS application writes it. Control is no longer dropped on macOS: doing so
+	// printed ⌘T for a binding that is ⌃⌘T, which is exactly the wrong-chord bug a
+	// generated sheet is supposed to make impossible.
+	var b strings.Builder
+	if m&fyne.KeyModifierControl != 0 {
+		if isMacOS {
+			b.WriteString("\u2303")
+		} else {
+			b.WriteString("Ctrl+")
+		}
+	}
+	if m&fyne.KeyModifierAlt != 0 {
+		if isMacOS {
+			b.WriteString("\u2325")
+		} else {
+			b.WriteString("Alt+")
+		}
+	}
+	if m&fyne.KeyModifierShift != 0 {
+		b.WriteString("\u21e7")
+	}
+	// KeyModifierShortcutDefault is the platform's primary key — ⌘ on macOS, and
+	// already Ctrl elsewhere, where a Control modifier above has printed it once.
+	if m&fyne.KeyModifierShortcutDefault != 0 && (isMacOS || m&fyne.KeyModifierControl == 0) {
+		b.WriteString(primaryGlyph())
+	}
+	return b.String()
+}
+
+// openGuide shows the user documentation with a topic on the left and its text on
+// the right.
+//
+// It is a reader rather than a dump because the whole guide is longer than a screen,
+// and a wall of text answers nobody's question. The topic list is generated from the
+// sections, so a topic added in package help appears here the day it is written and
+// cannot be forgotten the way a hand-maintained menu of help items always is.
+//
+// It opens as a tab in the strip's one pane slot — the same slot the settings editor
+// and the collection picker use — rather than as a modal sheet, because documentation
+// you have to read is the one thing that should not be sized to fit over the thing you
+// were doing. The tab is closable with the rest, and Help ▸ anything reopens it.
+func (sh *shell) openGuide(topic string) {
+	if pane := sh.helpPane; pane != nil {
+		// Already open: move it to the requested topic and bring it forward,
+		// rather than stacking a second copy of the same document. The two Help
+		// items are two doors to one tab.
+		if topic != "" {
+			pane.help.radio.SetSelected(topic)
+		}
+		sh.tabs.Select(pane.item)
+		return
+	}
+	names, bodies := sh.guideTopics()
+	radio, body := guideReader(names, bodies, topic)
+	// The chooser gets its own scrolling column and the text gets whatever is
+	// left, which is the whole reason for the tab: the guide is longer than a
+	// screen and wider than a dialog. As a popup it had a few hundred pixels over
+	// the transcript it was meant to replace.
+	left := container.NewVScroll(radio)
+	left.SetMinSize(fyne.NewSize(180, 0))
+	pane := newPane("Help", container.NewBorder(nil, nil, left, nil,
+		container.NewScroll(body)))
+	pane.help = &helpPane{radio: radio}
+	sh.helpPane = pane
+	sh.tabs.Append(pane.item)
+	sh.tabs.Select(pane.item)
+}
+
+// closeGuide takes the guide tab away and forgets it, so the next Help click builds
+// a fresh reader instead of selecting a tab that is no longer in the strip.
+func (sh *shell) closeGuide() {
+	pane := sh.helpPane
+	if pane == nil {
+		return
+	}
+	sh.helpPane = nil
+	sh.removeItem(pane.item)
+	sh.restoreFocus()
+}
+
+// guideReader builds the chooser and its pane. It is a function rather than five lines
+// inside openGuide so the pair can be tested as objects: asserting on what landed in a
+// canvas overlay means walking the toolkit's internal tree, and the widget that holds
+// the text is the thing worth checking anyway.
+func guideReader(names []string, bodies map[string]string, topic string) (*widget.RadioGroup, *widget.Label) {
+	if bodies[topic] == "" {
+		topic = names[0]
+	}
+	body := widget.NewLabel("")
+	body.Wrapping = fyne.TextWrapWord
+	// Selectable, because the usual reason to read about a setting or a chord is to
+	// go and type it somewhere.
+	body.Selectable = true
+	// show renders one topic, choosing the face from the content. The generated
+	// sheets are column-aligned text — chords, keys, defaults — and a proportional
+	// font turns that alignment into noise, which is exactly what made this hard to
+	// read when it was a popup. Prose topics keep the ordinary face.
+	show := func(name string) {
+		txt, ok := bodies[name]
+		if !ok {
+			return
+		}
+		mono := name == keysTopic || name == "settings"
+		if mono {
+			body.TextStyle = fyne.TextStyle{Monospace: true}
+		} else {
+			body.TextStyle = fyne.TextStyle{}
+		}
+		body.SetText(strings.TrimSpace(txt))
+	}
+	radio := widget.NewRadioGroup(names, show)
+	show(topic)
+	radio.SetSelected(topic)
+	return radio, body
 }
 
 // copySelection is Edit ▸ Copy, and the only copy path that works everywhere in

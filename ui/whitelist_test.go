@@ -173,11 +173,11 @@ func contains(s, sub string) bool { return strings.Contains(s, sub) }
 
 // The reason must survive into the prompt text, or the walk's care is wasted.
 func TestConfirmationTitleCarriesTheReason(t *testing.T) {
-	plain := confirmationTitle(2, "")
+	plain := confirmationTitle(2, "", "")
 	if !contains(plain, "Execute 2 action(s)?") {
 		t.Errorf("title lost its original text: %q", plain)
 	}
-	withWhy := confirmationTitle(2, `"touch /tmp/x" is not on the whitelist`)
+	withWhy := confirmationTitle(2, `"touch /tmp/x" is not on the whitelist`, "")
 	if !contains(withWhy, "Why it is asking") || !contains(withWhy, "touch /tmp/x") {
 		t.Errorf("title dropped the reason: %q", withWhy)
 	}

@@ -854,17 +854,16 @@ func TestGUIPauseHoldsItsOwnSession(t *testing.T) {
 		t.Errorf("esc said nothing about the hold:\n%s", got)
 	}
 
-	if !a.v.commandOrSteer("/resume") {
-		t.Error("/resume was not handled as a command")
-	}
+	a.togglePause()
 	if a.loop.Paused() {
-		t.Error("/resume did not release the session")
+		t.Error("resuming did not release the session")
 	}
 	if got := a.item.Text; got != "alpha" {
 		t.Errorf("tab = %q after resuming, want the marker gone", got)
 	}
-	if !a.v.commandOrSteer("/pause") || !a.loop.Paused() {
-		t.Error("/pause did not hold the session")
+	a.togglePause()
+	if !a.loop.Paused() {
+		t.Error("pausing did not hold the session")
 	}
 	a.setPause(false)
 	drainPosts()
@@ -1020,9 +1019,7 @@ func TestGUIExportWritesEachSessionsOwnTrajectory(t *testing.T) {
 		return filepath.Join(dir, "mini-"+id[:8]+".traj.json"), nil
 	}
 
-	if !a.v.commandOrSteer("/export") {
-		t.Fatal("/export was not handled as a command")
-	}
+	a.export("")
 	sel := <-requests
 	if sel.id != a.sessionID || sel.path != "" {
 		t.Errorf("export asked for %+v, want this session with no path of its own", sel)
@@ -1035,9 +1032,7 @@ func TestGUIExportWritesEachSessionsOwnTrajectory(t *testing.T) {
 	b := openWithOptions(t, a, GUIOptions{TabLabel: "worker"})
 	b.sessionID = "22222222-2222-7000-8000-000000000000"
 	chosen := filepath.Join(dir, "chosen.json")
-	if !b.v.commandOrSteer("/export " + chosen) {
-		t.Fatal("/export with a path was not handled as a command")
-	}
+	b.export(chosen)
 	sel = <-requests
 	if sel.id != b.sessionID || sel.path != chosen {
 		t.Errorf("worker's export asked for %+v, want its own id and the given path", sel)

@@ -18,6 +18,12 @@ type Interactive struct {
 	Cfg       *agent.Config
 	Loop      *agent.Loop // read for the limits banner and the human-mode prompt
 	whitelist []*regexp.Regexp
+	// slash says this front end's input line is also a command line. It is true
+	// unless the UI says otherwise: the terminal predates the window and has no
+	// menu bar to move the commands into, so its typed text has to be read as
+	// commands. The window opts out, where reading "/y" as consent would turn a
+	// sentence into a keystroke.
+	slash bool
 }
 
 // New compiles the whitelist once, as whole-command matches (see whitelist.go).
@@ -26,7 +32,20 @@ func New(ui UI, cfg *agent.Config, l *agent.Loop) (*Interactive, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Interactive{UI: ui, Cfg: cfg, Loop: l, whitelist: patterns}, nil
+	h := &Interactive{UI: ui, Cfg: cfg, Loop: l, whitelist: patterns, slash: true}
+	if su, ok := ui.(SlashUser); ok && !su.UsesSlashCommands() {
+		h.slash = false
+	}
+	return h, nil
+}
+
+// commandHint is the trailing clause the prompts carry about where the commands
+// live, empty for a front end that has no command line.
+func (h *Interactive) commandHint() string {
+	if h.slash {
+		return ", or /h to show available commands"
+	}
+	return ""
 }
 
 // shouldAskConfirmation is the gate, and it reports why it asked.
@@ -82,7 +101,7 @@ func (h *Interactive) BeforeExecute(ctx context.Context, actions []model.Action,
 	}
 	ans, err := h.UI.Ask(ctx, Question{
 		Kind:    AskConfirm,
-		Title:   confirmationTitle(len(actions), why),
+		Title:   confirmationTitle(len(actions), why, h.commandHint()),
 		Actions: actions,
 		Cfg:     h.Cfg,
 		// Whose commands these are. The child's loop puts its own name in the
@@ -97,7 +116,7 @@ func (h *Interactive) BeforeExecute(ctx context.Context, actions []model.Action,
 	if !ans.Reject {
 		return nil
 	}
-	if ans.Text == "/u" {
+	if h.slash && ans.Text == "/u" {
 		// /u: skip the batch and hand control back to the user. Nothing was
 		// typed, so there is no human message to show at all - the refusal lives
 		// in the calls' results, and this one sentence is the harness directing
@@ -260,17 +279,21 @@ func (h *Interactive) OnSubmit(ctx context.Context, exitMsg model.Message) error
 		switch {
 		case ans.RePrompt:
 			continue // /h, or /c on a config already in confirmation mode
+		case ans.Finish || (h.slash && ans.Text == quitCommand):
+			// The explicit way to agree the run is over. It is tested first
+			// because a window's Finish carries no text: leaving it below the
+			// empty-enter case would make "End this session" a keystroke
+			// nobody pressed.
+			return nil
 		case ans.Text == "":
-			// Enter is a no-op. Leaving is deliberate: ctrl-c or /quit. A
-			// stray keystroke at the end of a turn must not end the run,
-			// so re-ask instead.
+			// Enter is a no-op. Leaving is deliberate — the menu, the quit
+			// chord, or closing the tab — so a stray keystroke at the end of a
+			// turn re-asks instead of ending the run.
 			continue
-		case ans.Text == quitCommand:
-			return nil // the explicit way to agree the run is over
-		case ans.Text == "/u":
+		case h.slash && ans.Text == "/u":
 			// Continue in human mode, without recording a new task.
 			return interruptUser("Switched to human mode.", model.KindUserInterruption)
-		case isModeCommand(ans.Text):
+		case h.slash && isModeCommand(ans.Text):
 			continue // /y or /c: the mode changed, ask again (Python recurses)
 		default:
 			// The next thing typed at the ready line is the human continuing the
@@ -346,11 +369,11 @@ func (h *Interactive) OnInterrupt(ctx context.Context) error {
 	if ctx.Err() != nil || !h.UI.Interactive() {
 		return interruptUser("Temporary interruption caught.", model.KindUserInterruption)
 	}
-	ans, err := h.UI.Ask(ctx, Question{Kind: AskInterrup, Title: interruptionTitle, Cfg: h.Cfg})
+	ans, err := h.UI.Ask(ctx, Question{Kind: AskInterrup, Title: interruptionTitle(h.commandHint()), Cfg: h.Cfg})
 	text := ans.Text
 	// Python treats an empty comment or a bare mode command as a temporary
 	// interruption; only real prose becomes the human's own message.
-	if err != nil || ans.RePrompt || text == "" || isModeCommand(text) {
+	if err != nil || ans.RePrompt || text == "" || (h.slash && isModeCommand(text)) {
 		return interruptUser("Temporary interruption caught.", model.KindUserInterruption)
 	}
 	// The comment is the human's prose and travels as they wrote it: the role
