@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"log/slog"
 	"os"
@@ -25,6 +26,7 @@ import (
 	"github.com/VictorLowther/mini/job"
 	"github.com/VictorLowther/mini/model"
 	"github.com/VictorLowther/mini/session"
+	"github.com/VictorLowther/mini/skills"
 	"github.com/VictorLowther/mini/tpl"
 )
 
@@ -263,6 +265,19 @@ type Loop struct {
 	// they are not even advertised to it, since a loop built without a Spawner
 	// gets the subagent tool set (§5.6).
 	Spawner Spawner
+	// Skills is the catalog this session advertises, already scanned from the
+	// roots the caller resolved. nil means this session has no skills at all,
+	// which is not a degraded mode but the same prompt a build without the
+	// feature renders: the catalog block is gated on the listing being
+	// non-empty, so a fresh install pays nothing (§7.3.3, and zero's
+	// skill-less-run test at skills_context_test.go:53-88).
+	//
+	// The loop is deliberately handed a scanned set rather than a list of
+	// directories: knowing where skills live is a product rule about checkouts
+	// and state dirs, which is host territory, exactly as the store is for
+	// Recorder and the terminal is for Hooks. Rescan keeps the roots inside
+	// the value, so a mid-session refresh needs no path knowledge here.
+	Skills *skills.Set
 	// Handler receives streamed reasoning/content while Model.Query runs.
 	Handler *model.Handler
 	Logger  *slog.Logger
@@ -282,8 +297,21 @@ type Loop struct {
 	start                   time.Time
 	resumed                 []model.Message
 	extraVars               map[string]any
-	mu                      sync.Mutex
-	cancelTurn              context.CancelFunc
+	// skillAdvertised is the catalog the model has already been shown: name to
+	// description, taken from the system prompt at Run and updated with each
+	// notice. It is the diff base for the append-only update path, and on a
+	// resumed session it is rebuilt from the *stored* prompt rather than from
+	// disk, because the prompt the model is reading is the old one and seeding
+	// from disk would hide every skill added while mini was closed (§7.3.6).
+	skillAdvertised map[string]string
+	// skillsLive is the catalog as most recently rescanned. It is separate from
+	// the caller-supplied Skills because a rescan happens on the agent goroutine
+	// at each step boundary while TemplateVars is read from others (the GUI's
+	// prompt preview, a parent building a child's variables), and swapping one
+	// exported field under both is the race that split already caused once.
+	skillsLive *skills.Set
+	mu         sync.Mutex
+	cancelTurn context.CancelFunc
 	// paused is non-nil while the session is held at a step boundary; closing it
 	// releases the wait. pauseMu guards the pointer only - a waiter holds its own
 	// copy, so a Pause racing an Unpause cannot strand a second waiter on a
@@ -780,6 +808,135 @@ func (l *Loop) jobWake() []model.Message {
 			"job_updates":    len(fire),
 		},
 	}}
+}
+
+// addCost records what a model call cost, under the same lock that guards the rest of
+// the per-run state TemplateVars snapshots.
+func (l *Loop) addCost(c float64) {
+	l.mu.Lock()
+	l.Cost += c
+	l.mu.Unlock()
+}
+
+// skillsCatalog is the system prompt's skill listing, and the empty string when there
+// is nothing to list. It exists as one function so the prompt, the notice and any future
+// `/skills` command all render from the same value — the drift between an advertised
+// capability and an accepted one is the bug §5.6 was written about, and it is just as
+// real for a skill the model was told about and cannot find.
+func (l *Loop) skillsCatalog() string { return l.liveSkills().Catalog() }
+
+// liveSkills is the rescanned set if there is one, and the configured set otherwise.
+func (l *Loop) liveSkills() *skills.Set {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.skillsLive != nil {
+		return l.skillsLive
+	}
+	return l.Skills
+}
+
+// skillsNotice reports skills that appeared, changed or disappeared since the catalog was
+// put into the system prompt.
+//
+// It is a wake, not a feature: the prompt is rendered once per session and a resumed
+// session replays the stored one, so a skill added after the fact cannot be added to the
+// model's view by editing the prefix — that would cost the cache and break the
+// resume-replays-stored rule. Appending a delta is the one move the append-only history
+// allows, and because it lists only what changed and updates the diff base as it goes, an
+// unchanged tree adds nothing at all (oh-my-pi solves the same bind the same way, §3.6).
+func (l *Loop) skillsNotice() []model.Message {
+	if l.Skills == nil {
+		return nil
+	}
+	fresh := l.Skills.Rescan()
+	l.mu.Lock()
+	l.skillsLive = fresh
+	l.mu.Unlock()
+	d := skills.Diff(l.skillAdvertised, fresh)
+	if d.Empty() {
+		return nil
+	}
+	for _, sk := range d.Added {
+		l.skillAdvertised[sk.Name] = sk.Description
+	}
+	for _, sk := range d.Updated {
+		l.skillAdvertised[sk.Name] = sk.Description
+	}
+	for _, n := range d.Removed {
+		delete(l.skillAdvertised, n)
+	}
+	return []model.Message{{
+		"role":    "user",
+		"content": skills.Notice(d),
+		// Harness-authored, like a job update: the front ends put it on the
+		// feedback side, where it cannot be mistaken for something the human
+		// typed, and a resumed run can tell the two apart without parsing prose.
+		"extra": map[string]any{"interrupt_type": "SkillsUpdate"},
+	}}
+}
+
+// advertisedBaseline rebuilds what the model has been shown out of the system prompt it is
+// actually carrying.
+//
+// Reading the prompt rather than the disk is the point: on a resumed session the prompt in
+// history was rendered by an earlier process, and seeding the diff base from today's disk
+// would mean a skill added while mini was closed never gets announced. A prompt with no
+// catalog block — a session that had no skills when it started, or one older than this
+// feature — falls back to the current scan, which announces everything once.
+func (l *Loop) advertisedBaseline() map[string]string {
+	for _, m := range l.messages {
+		if role, _ := m["role"].(string); role != "system" {
+			continue
+		}
+		content, _ := m["content"].(string)
+		if base, ok := parseAdvertisedSkills(content); ok {
+			return base
+		}
+		break
+	}
+	return l.Skills.Snapshot()
+}
+
+// parseAdvertisedSkills reads the name/description pairs out of an
+// <available_skills> block. It is deliberately small and forgiving: an unparseable block
+// reports "not found" and the caller treats the baseline as the current scan, so the
+// worst case is one redundant notice rather than a wrong catalog.
+func parseAdvertisedSkills(prompt string) (map[string]string, bool) {
+	start := strings.Index(prompt, "<available_skills>")
+	if start < 0 {
+		return nil, false
+	}
+	rest := prompt[start:]
+	end := strings.Index(rest, "</available_skills>")
+	if end < 0 {
+		return nil, false
+	}
+	out := map[string]string{}
+	for _, chunk := range strings.Split(rest[:end], "<skill>") {
+		name, hasName := taggedField(chunk, "name")
+		if !hasName {
+			continue
+		}
+		desc, _ := taggedField(chunk, "description")
+		out[name] = desc
+	}
+	return out, true
+}
+
+// taggedField reads one <tag>value</tag> and unescapes it, since the catalog escapes the
+// fields it prints.
+func taggedField(chunk, tag string) (string, bool) {
+	open, close := "<"+tag+">", "</"+tag+">"
+	i := strings.Index(chunk, open)
+	if i < 0 {
+		return "", false
+	}
+	rest := chunk[i+len(open):]
+	j := strings.Index(rest, close)
+	if j < 0 {
+		return "", false
+	}
+	return strings.TrimSpace(html.UnescapeString(rest[:j])), true
 }
 
 // jobDelivery is one ended job's half of a wake: the record of an ending that
@@ -1429,14 +1586,24 @@ func (l *Loop) logger() *slog.Logger {
 // model's variables, the run statistics and the run kwargs, in that precedence
 // order (agents/default.py:get_template_vars).
 func (l *Loop) TemplateVars(kwargs ...map[string]any) map[string]any {
+	// The per-run fields are written by Run and by step on the agent goroutine,
+	// and read here by callers on other goroutines (the GUI's prompt preview,
+	// and host/spawn.go for a child that is already running). Snapshotting them
+	// under the transcript lock is what makes that legal; the race was latent
+	// until the skills catalog shifted the timing enough for `go test -race` to
+	// catch the parent reading a running child's start time (2026-11-21).
+	l.mu.Lock()
+	start, extra, calls, cost := l.start, l.extraVars, l.NCalls, l.Cost
+	l.mu.Unlock()
+
 	vars := config.Merge(
 		l.Cfg.Dump(),
 		l.Env.TemplateVars(),
 		l.Model.TemplateVars(),
 		map[string]any{
-			"n_model_calls":   l.NCalls,
-			"model_cost":      l.Cost,
-			"elapsed_seconds": int(time.Since(l.start).Seconds()),
+			"n_model_calls":   calls,
+			"model_cost":      cost,
+			"elapsed_seconds": int(time.Since(start).Seconds()),
 			"total_tokens":    0,
 			// The observation window, handed to the prompts. Both the system
 			// prompt and the observation template state how much of a command's
@@ -1451,12 +1618,20 @@ func (l *Loop) TemplateVars(kwargs ...map[string]any) map[string]any {
 			// than stored beside it, so the two cannot disagree: visibility is
 			// the mechanism, and this makes it the same fact in three places.
 			"tool_list": l.tools().Listing(),
-			"has_jobs":  l.tools().Has(model.ToolJobs),
-			"has_agent": l.tools().Has(model.ToolAgent),
-			"asker":     l.Origin,
-			"subagent":  !l.tools().Has(model.ToolAgent),
+			// The skills catalog, from the same one value the /skills listing
+			// reads, so the two cannot drift (§5.6's discipline applied to a
+			// second capability). Empty string means no skills, and the
+			// system template's `if .skill_list` then renders nothing.
+			// Gated on the listing being non-empty rather than on a second
+			// `has_skills` boolean: the two would be the same fact written
+			// twice, and this file already deleted settings nothing reads.
+			"skill_list": l.skillsCatalog(),
+			"has_jobs":   l.tools().Has(model.ToolJobs),
+			"has_agent":  l.tools().Has(model.ToolAgent),
+			"asker":      l.Origin,
+			"subagent":   !l.tools().Has(model.ToolAgent),
 		},
-		l.extraVars,
+		extra,
 	)
 	for _, kw := range kwargs {
 		vars = config.Merge(vars, kw)
@@ -1532,8 +1707,16 @@ func (l *Loop) Run(ctx context.Context, task string, kwargs ...map[string]any) (
 		l.scratchDir, _ = os.MkdirTemp("", "mini-tcr-")
 		defer func() { _ = os.RemoveAll(l.scratchDir) }()
 	}
-	l.start = time.Now()
-	l.extraVars = map[string]any{"task": task}
+	// extraVars is finished before it is published. A reader on another
+	// goroutine — host/spawn.go builds a running child's prompt variables — would
+	// otherwise be handed a map that is still being written to, which is a
+	// concurrent map write rather than a benign torn read.
+	runExtra := map[string]any{"task": task}
+	for _, kw := range kwargs {
+		for k, v := range kw {
+			runExtra[k] = v
+		}
+	}
 	// Compaction state is per run: the breaker and the reactive budget
 	// restart, and a stale /compact request from a previous run must not
 	// fire.
@@ -1542,11 +1725,10 @@ func (l *Loop) Run(ctx context.Context, task string, kwargs ...map[string]any) (
 	l.overflowBudget = maxOverflowCompactions
 	l.manualCompact = false
 	l.checkWindowParams()
-	for _, kw := range kwargs {
-		for k, v := range kw {
-			l.extraVars[k] = v
-		}
-	}
+	l.mu.Lock()
+	l.start = time.Now()
+	l.extraVars = runExtra
+	l.mu.Unlock()
 	l.setHistory(nil)
 
 	// Resume seeds the history from the session store. The stored transcript
@@ -1583,6 +1765,15 @@ func (l *Loop) Run(ctx context.Context, task string, kwargs ...map[string]any) (
 		)
 	}
 
+	// The skill diff base is taken from the prompt the model is about to read,
+	// not from the disk: on a resumed session those two differ by every skill
+	// added while mini was closed, and the whole point of the notice path is to
+	// tell the model about exactly that.
+	l.mu.Lock()
+	l.skillsLive = l.Skills
+	l.mu.Unlock()
+	l.skillAdvertised = l.advertisedBaseline()
+
 	for {
 		// A step boundary. A held session stops here, with the turn it was in
 		// allowed to finish: abandoning a command mid-write is what CancelTurn is
@@ -1598,6 +1789,10 @@ func (l *Loop) Run(ctx context.Context, task string, kwargs ...map[string]any) (
 		// message like every other observation, never an edit (the cache-prefix
 		// rule docs/compaction-research.md §4 puts first).
 		l.addMessages(l.jobWake()...)
+		// A skill folder that appeared, changed or vanished since the catalog was
+		// rendered is reported the same way — appended, never edited into the
+		// cached prefix — and only when something actually moved.
+		l.addMessages(l.skillsNotice()...)
 
 		stepCtx, cancel := context.WithCancel(ctx)
 		l.setCancelTurn(cancel)
@@ -1746,7 +1941,7 @@ func (l *Loop) acceptInterrupt(in *model.Interrupt) {
 // as it always did.
 func (l *Loop) handleFormatError(ctx context.Context, in *model.Interrupt) error {
 	if len(in.Messages) > 0 {
-		l.Cost += config.Float(model.Extra(in.Messages[0]), "cost", 0)
+		l.addCost(config.Float(model.Extra(in.Messages[0]), "cost", 0))
 	}
 	l.consecutiveFormatErrors++
 	l.addMessages(in.Messages...)
@@ -1919,7 +2114,9 @@ func (l *Loop) Query(ctx context.Context) (model.Message, error) {
 			return msg, nil
 		}
 	}
+	l.mu.Lock()
 	l.NCalls++
+	l.mu.Unlock()
 	// Project (and compact first if the projection outgrew its trigger) right
 	// here: every step passes this point, which is what makes the trigger
 	// tool-loop-mid-run instead of only between user prompts.
@@ -1950,7 +2147,7 @@ func (l *Loop) Query(ctx context.Context) (model.Message, error) {
 	if err != nil {
 		return nil, err
 	}
-	l.Cost += config.Float(model.Extra(msg), "cost", 0)
+	l.addCost(config.Float(model.Extra(msg), "cost", 0))
 	l.recordCostSplit(model.Extra(msg))
 	l.pending = progressOf(l, msg)
 	// progressOf built a fresh Snapshot; the estimate is not in a reply's

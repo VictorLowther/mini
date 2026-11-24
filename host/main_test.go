@@ -1,8 +1,8 @@
 package host
 
 import (
-	"fmt"
 	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/VictorLowther/mini/internal/testenv"
@@ -28,15 +28,17 @@ import (
 // on one machine and red on another is not measuring the code.
 func TestMain(m *testing.M) {
 	defer testenv.Scrub()()
-	dir, err := os.MkdirTemp("", "mini-host-test-config")
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "host tests: could not create a temp config dir:", err)
-		os.Exit(1)
-	}
+	// SandboxState, not just a config dir: Open now resolves skill roots against
+	// HOME, and a host test that leaves HOME pointing at the developer's account
+	// reads their real ~/.agents/skills into every catalog. The test passes either
+	// way, which is exactly what makes it the wrong kind of green — the suite would
+	// measure this machine instead of the code.
+	root, cleanup := testenv.SandboxState()
+	defer cleanup()
 	if os.Getenv("MINI_GLOBAL_CONFIG_DIR") == "" {
-		_ = os.Setenv("MINI_GLOBAL_CONFIG_DIR", dir)
+		_ = os.Setenv("MINI_GLOBAL_CONFIG_DIR", filepath.Join(root, "config"))
 	}
 	code := m.Run()
-	_ = os.RemoveAll(dir)
+	_ = os.RemoveAll(root)
 	os.Exit(code)
 }

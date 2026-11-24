@@ -1,4 +1,14 @@
 agent:
+  # Tool calls issued in one response are executed at the same time. This bounds
+  # how many run at once; a batch is never given more workers than it has
+  # actions. Raise it on a machine that is idle while the model batches reads and
+  # greps; lower it to 1 to get the old serial loop back, which is the same
+  # transcript either way. A negative value starts the whole batch at once, and
+  # 0 means "fall back to agent.DefaultMaxParallelCalls" -- kept as an accepted
+  # value for anyone who writes it, but no longer how the default is spelled:
+  # this file is the source of defaults, so the number says 4 (see
+  # docs/config-inventory.md §11.3).
+  max_parallel_calls: 4
   # Compaction (docs/compaction-research.md §4): the live context is
   # append-only; near the trigger the loop asks the model to checkpoint its
   # own conversation in one cache-reading side-query, and the projected
@@ -12,25 +22,39 @@ agent:
   # attention degrades past the native extent - use compact_threshold_ratio;
   # to stop automatic compaction altogether use compact_enabled: false (manual
   # /compact still works). 0 here means only "no local opinion".
-  # Tool calls issued in one response are executed at the same time. This bounds
-  # how many run at once; a batch is never given more workers than it has
-  # actions. Raise it on a machine that is idle while the model batches reads and
-  # greps; lower it to 1 to get the old serial loop back, which is the same
-  # transcript either way. A negative value starts the whole batch at once, and
-  # 0 means "fall back to agent.DefaultMaxParallelCalls" -- kept as an accepted
-  # value for anyone who writes it, but no longer how the default is spelled:
-  # this file is the source of defaults, so the number says 4 (see
-  # docs/config-inventory.md §11.3).
-  max_parallel_calls: 4
   context_window: 262144
+  # The fraction of the window at which a run is allowed to summarize itself. It
+  # is not 1.0 on purpose: the summary is itself a model call, and a session that
+  # reaches the edge before asking has no room left for the answer.
   compact_threshold_ratio: 0.9
+  # How much of the recent conversation survives a compaction verbatim. Older
+  # turns become the summary; this much stays as it was written, which is the
+  # part the next turn actually continues from.
   compact_keep_tokens: 40000
+  # The ceiling on the summary the model is asked to write. It bounds what the
+  # compression can cost, not what it remembers: the elided middle is gone from
+  # the live context either way, and the database still holds every word.
   compact_summary_max_tokens: 16384
   # Whether compaction may run by itself at all. False stops the loop from ever
   # summarizing on its own while /compact still works, which is what a
   # long-lived conversation chooses when its verbatim history is worth more than
   # the latency of the turn that loses it.
   compact_enabled: true
+  # Extra directories to scan for skills, beyond the `.agents/skills` convention at
+  # project and user scope and mini's own state directories (see
+  # docs/skills-memory-survey.md §7.3.1). `~` is expanded, a relative entry resolves
+  # against the working directory, and a directory that does not exist is not a
+  # problem: it contributes no skills, and a missing skills root never stops a
+  # session from starting.
+  skill_dirs: []
+  # Setting this false leaves the catalog out of the prompt entirely, which is the
+  # same result as having no skills installed. It exists for the other direction:
+  # built-in skills change behaviour, and a behaviour change you cannot switch off
+  # has no baseline to be measured against (§12.4).
+  skills_enabled: true
+  # The instructions every session opens with. Rendered once, at Run, and a
+  # resumed session replays the copy the store kept, so an upgrade that changes
+  # this does not silently rewrite the middle of a conversation someone is having.
   system_template: |
     You are a helpful assistant that can interact with a computer.
 
@@ -103,6 +127,28 @@ agent:
       partial result tempts you to finish it yourself: steer it, or end it with
       `job_kill` and say so. Never launch a second agent onto a task one already
       holds, and never quietly take the task back.
+    {{- end}}
+    {{- if .skill_list}}
+
+    ## Skills
+
+    A skill is a folder of instructions for one kind of task. The listing below gives
+    each one's name, its description, and the path to its SKILL.md. A name and
+    description say only *when* a skill applies, never how to do the work, so when a
+    request matches one, read that file before your first task-doing command rather
+    than acting from the description and guessing at the rest.
+
+    {{.skill_list}}
+
+    Read a skill with `cat` at the `<location>` shown. If the result comes back
+    truncated, page through the rest before acting on it — a skill read halfway is
+    worse than one not read at all. Resolve any relative path a skill mentions against
+    the directory holding its SKILL.md, and run its scripts the way you would run any
+    other command: nothing about a skill exempts it from confirmation. The `<origin>`
+    field says who wrote it — `project` and `user` are the human's own, `learned` was
+    written by an earlier session of this agent, and `builtin` ships with the program.
+    If the list changes during a session you will be told in a notice; a skill not
+    named in a notice is unaffected by it.
     {{- end}}
 
     ## Recommended Workflow
@@ -210,8 +256,14 @@ agent:
     ```bash
     anything
     ```
+  # How the first task arrives. It is a bare {{.task}} on purpose: a wrapper
+  # sentence asserted a task boundary that a continuing conversation does not
+  # have, and put the harness's words in the human's slot.
   instance_template: |
     {{.task}}
+  # confirm asks before each batch, yolo never asks, human runs what you type
+  # instead of asking the model. Anything else is refused at startup rather than
+  # silently disabling the prompts. See: mini help modes.
   mode: confirm
   # whitelist_actions: never confirm commands described entirely by one of these
   # regular expressions. An entry must match the WHOLE command, and the command is

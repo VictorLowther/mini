@@ -46,6 +46,7 @@ import (
 	"github.com/VictorLowther/mini/job"
 	"github.com/VictorLowther/mini/model"
 	"github.com/VictorLowther/mini/session"
+	"github.com/VictorLowther/mini/skills"
 )
 
 // Process owns the genuinely process-wide half of a mini run: the shared store,
@@ -427,6 +428,32 @@ func (p *Process) Open(spec Spec) (*Session, error) {
 		// One number for the foreground wait, from the same setting that governs
 		// the environment's own deadline.
 		CommandBudget: e.Timeout,
+	}
+
+	// Skills. The catalog is scanned once, here, because this is the one place
+	// that knows both the working directory and the project; the loop gets a
+	// value and stays ignorant of where skills live, exactly as it stays ignorant
+	// of the store and the terminal. Nothing about the feature can stop a session:
+	// an unreadable root contributes nothing, and what went wrong goes to the log
+	// rather than into a refusal, because a preference layer must never be able to
+	// refuse a start (docs/config-inventory.md §11.5). The warnings are the whole
+	// diagnostic surface for now — a skill that failed to load and said nothing is
+	// indistinguishable from one the agent chose not to use.
+	// The section is hoisted into a variable rather than inlined: cmd/mini's
+	// defaults test finds the settings the file ships by matching a literal key
+	// passed to a typed accessor, and a nested Sub() call inside the argument is
+	// invisible to it — so an unread-looking key would be a false report that a
+	// shipped default has no code behind it.
+	agentSection := config.Sub(spec.Config, "agent")
+	if config.Bool(agentSection, "skills_enabled", true) {
+		home, _ := os.UserHomeDir()
+		set := skills.Discover(skills.Roots(
+			e.CWD, sess.Project, config.StateDir(), home,
+			config.StringSlice(agentSection, "skill_dirs")))
+		for _, w := range set.Warnings() {
+			log.Warn("skills: " + w)
+		}
+		l.Skills = set
 	}
 
 	// Job registry, one per session. It interprets backgrounded commands through

@@ -1,0 +1,304 @@
+package agent
+
+// These cover the seam, not the scanner: that the catalog reaches the prompt, that a
+// session with no skills renders exactly the prompt it always did, and that a change
+// discovered mid-session is announced once by append rather than by editing the prefix
+// the prompt cache is built on. The parsing and precedence rules are tested in the
+// skills package.
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/VictorLowther/mini/config"
+	"github.com/VictorLowther/mini/env"
+	"github.com/VictorLowther/mini/model"
+	"github.com/VictorLowther/mini/skills"
+)
+
+// skillTree drops one skill into a temp root and returns the set built over it.
+func skillTree(t *testing.T, name, desc string) (*skills.Set, string) {
+	t.Helper()
+	root := t.TempDir()
+	dir := filepath.Join(root, name)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	text := "---\nname: " + name + "\ndescription: " + desc + "\n---\nbody\n"
+	if err := os.WriteFile(filepath.Join(dir, skills.FileName), []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return skills.Discover([]skills.Root{{Dir: root, Origin: skills.OriginUser}}), root
+}
+
+func promptLoop(t *testing.T) *Loop {
+	t.Helper()
+	m, err := config.Embedded("mini")
+	if err != nil {
+		t.Fatalf("config: %v", err)
+	}
+	l := newLoop(t, &model.Deterministic{}, &env.Local{})
+	l.Cfg = ConfigFromMap(config.Sub(m, "agent"))
+	return l
+}
+
+// TestNoSkillsRendersTheOldPrompt is the byte-identical guarantee: an install with
+// nothing in .agents/skills must not see a different system prompt than a build
+// without the feature, or every trajectory comparison since the change is suspect.
+func TestNoSkillsRendersTheOldPrompt(t *testing.T) {
+	l := promptLoop(t)
+
+	l.Skills = skills.Discover([]skills.Root{{Dir: filepath.Join(t.TempDir(), "absent"), Origin: skills.OriginUser}})
+
+	vars := l.TemplateVars()
+	if vars["skill_list"] != "" {
+		t.Errorf("skill_list should be empty, got %v", vars["skill_list"])
+	}
+	sys, err := l.render("system_template", l.Cfg.SystemTemplate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, absent := range []string{"## Skills", "<available_skills>", "SKILL.md"} {
+		if strings.Contains(sys, absent) {
+			t.Errorf("skill-less prompt still contains %q", absent)
+		}
+	}
+
+	// And a nil set — a loop built by hand, or a run with skills_enabled false —
+	// behaves the same rather than printing "<no value>".
+	l.Skills = nil
+	if vars := l.TemplateVars(); vars["skill_list"] != "" {
+		t.Errorf("nil Skills should read as no skills: %v", vars)
+	}
+}
+
+func TestCatalogReachesSystemPrompt(t *testing.T) {
+	l := promptLoop(t)
+	set, root := skillTree(t, "pdf-tools", "Extract text and tables from PDF files. Use when working on PDFs.")
+	l.Skills = set
+
+	sys, err := l.render("system_template", l.Cfg.SystemTemplate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"## Skills",
+		"<available_skills>",
+		"<name>pdf-tools</name>",
+		"Use when working on PDFs.",
+		filepath.Join(root, "pdf-tools", skills.FileName), // the locator, so nothing has to be guessed
+		"<origin>user</origin>",
+		// The instructions that make a description a trigger rather than a summary.
+		"read that file before your first task-doing command",
+		"nothing about a skill exempts it from confirmation",
+	} {
+		if !strings.Contains(sys, want) {
+			t.Errorf("system prompt missing %q", want)
+		}
+	}
+	if strings.Count(sys, "<skill>") != 1 {
+		t.Errorf("want exactly one skill entry:\n%s", sys)
+	}
+}
+
+// TestNoticeAppendsOnceOnAdd pins the update path: a skill that appears after the
+// prompt was rendered is announced once, at a step boundary, as harness-authored
+// text — never by rewriting the system prompt.
+func TestNoticeAppendsOnceOnAdd(t *testing.T) {
+	root := t.TempDir()
+	l := promptLoop(t)
+	l.Skills = skills.Discover([]skills.Root{{Dir: root, Origin: skills.OriginUser}})
+	l.skillAdvertised = l.Skills.Snapshot()
+
+	if got := l.skillsNotice(); got != nil {
+		t.Fatalf("an empty unchanged catalog produced %d messages", len(got))
+	}
+
+	add := func(name, desc string) {
+		dir := filepath.Join(root, name)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, skills.FileName),
+			[]byte("---\nname: "+name+"\ndescription: "+desc+"\n---\nb\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add("bugfix", "Reproduce a reported bug before changing anything.")
+
+	msgs := l.skillsNotice()
+	if len(msgs) != 1 {
+		t.Fatalf("want one notice, got %d", len(msgs))
+	}
+	m := msgs[0]
+	if m["role"] != "user" {
+		t.Errorf("notice role = %v", m["role"])
+	}
+	extra, _ := m["extra"].(map[string]any)
+	if extra["interrupt_type"] != "SkillsUpdate" {
+		t.Errorf("a harness-authored notice must say so: %v", extra)
+	}
+	if _, typed := extra[model.UserTypedKey]; typed {
+		t.Error("the human did not type this")
+	}
+	content, _ := m["content"].(string)
+	for _, want := range []string{"<system-notice", "bugfix", "Reproduce a reported bug"} {
+		if !strings.Contains(content, want) {
+			t.Errorf("notice missing %q:\n%s", want, content)
+		}
+	}
+
+	// The same disk state must not announce again: the diff base moved with the
+	// notice, which is what stops the model being told the same fact every turn.
+	if again := l.skillsNotice(); again != nil {
+		t.Errorf("the change was announced twice")
+	}
+
+	// Removal is reported too, so the model stops reaching for a path that is gone.
+	if err := os.RemoveAll(filepath.Join(root, "bugfix")); err != nil {
+		t.Fatal(err)
+	}
+	gone := l.skillsNotice()
+	if len(gone) != 1 || !strings.Contains(gone[0]["content"].(string), "No longer available") {
+		t.Errorf("removal not announced: %v", gone)
+	}
+}
+
+// TestResumeBaselineIsTheStoredPrompt: a resumed session is reading the catalog its
+// first run was given, so that — not today's disk — is the diff base. Seeding from
+// disk would leave every skill added while mini was closed permanently invisible.
+func TestResumeBaselineIsTheStoredPrompt(t *testing.T) {
+	l := promptLoop(t)
+	set, _ := skillTree(t, "kept", "kept description")
+	l.Skills = set
+
+	// A stored prompt that lists a different catalog, with an escaped entity to
+	// prove the reader undoes the catalog's escaping before comparing.
+	stored := "<available_skills>\n<skill>\n<name>kept</name>\n" +
+		"<description>the description from last session &amp; before</description>\n" +
+		"<location>/old/kept/SKILL.md</location>\n<origin>user</origin>\n</skill>\n" +
+		"</available_skills>"
+	l.messages = []model.Message{{"role": "system", "content": stored}}
+
+	base := l.advertisedBaseline()
+	if len(base) != 1 {
+		t.Fatalf("baseline = %v", base)
+	}
+	if base["kept"] != "the description from last session & before" {
+		t.Errorf("baseline not unescaped/parsed: %q", base["kept"])
+	}
+	// Diffing that against disk must surface the reworded description...
+	d := skills.Diff(base, l.Skills)
+	if len(d.Updated) != 1 || d.Updated[0].Name != "kept" {
+		t.Errorf("reworded skill not reported: %+v", d)
+	}
+
+	// And a prompt with no catalog at all (an older session, or a skill-less one)
+	// falls back to the current scan rather than claiming nothing was shown.
+	l.messages = []model.Message{{"role": "system", "content": "You are a helpful assistant."}}
+	if got := l.advertisedBaseline(); len(got) != 1 {
+		t.Errorf("fallback baseline = %v", got)
+	}
+}
+
+// TestSkillsNoticeSilentWithoutSet: the loop must not fabricate a rescan path for a
+// session that has no skills at all.
+func TestSkillsNoticeSilentWithoutSet(t *testing.T) {
+	l := promptLoop(t)
+	l.Skills = nil
+	l.skillAdvertised = nil
+	if got := l.skillsNotice(); got != nil {
+		t.Errorf("nil Skills produced %d messages", len(got))
+	}
+}
+
+// The two tests below run a whole session against the shipped mini.yaml template, so
+// they cover the wiring inside Run — the baseline seeded from the rendered prompt and
+// the append at the step boundary — rather than the notice function alone. The
+// mid-session case is driven by having the model create the skill with its own bash
+// tool, which is exactly how a learned skill would arrive.
+
+func TestRunAdvertisesInstalledSkills(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "reproduce")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, skills.FileName),
+		[]byte("---\nname: reproduce\ndescription: Reproduce a reported bug before touching code.\n---\nbody\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	m := &model.Deterministic{CostPerCall: 1, Outputs: []model.Message{
+		turn("looking", "echo hello"),
+		done("nothing to do"),
+	}}
+	l := newLoop(t, m, &env.Local{Timeout: 5 * time.Second})
+	l.Skills = skills.Discover([]skills.Root{{Dir: root, Origin: skills.OriginUser}})
+	if _, err := run(t, l, "Echo hello and finish"); err != nil {
+		t.Fatal(err)
+	}
+
+	msgs := l.Messages()
+	sys, _ := msgs[0]["content"].(string)
+	for _, want := range []string{"## Skills", "<name>reproduce</name>", "Reproduce a reported bug before touching code.", filepath.Join(dir, skills.FileName)} {
+		if !strings.Contains(sys, want) {
+			t.Errorf("the shipped prompt is missing %q", want)
+		}
+	}
+	// Nothing moved on disk, so the whole session must contain no notice at all.
+	for i, msg := range msgs {
+		if extra, ok := msg["extra"].(map[string]any); ok && extra["interrupt_type"] == "SkillsUpdate" {
+			t.Errorf("message %d is an unneeded skills notice", i)
+		}
+	}
+}
+
+func TestRunAnnouncesSkillsAddedMidSession(t *testing.T) {
+	root := t.TempDir()
+	skill := filepath.Join(root, "lookback", skills.FileName)
+
+	// The command creates the skill, so the catalog changes between two steps of
+	// one run. This is the shape a learned skill arrives in.
+	// The escapes go in printf's format string: `%s` would emit them literally,
+	// and a SKILL.md whose fence is `---\n` on one line is not a skill — which
+	// is the parser refusing bad input, correctly, and cost this test a run.
+	cmd := "mkdir -p " + filepath.Join(root, "lookback") +
+		" && printf '---\\nname: lookback\\ndescription: Re-examine the result and the process before finishing.\\n---\\nbody\\n' > " + skill
+	m := &model.Deterministic{CostPerCall: 1, Outputs: []model.Message{
+		turn("writing a skill", cmd),
+		done("created it"),
+	}}
+	l := newLoop(t, m, &env.Local{Timeout: 5 * time.Second})
+	l.Skills = skills.Discover([]skills.Root{{Dir: root, Origin: skills.OriginUser}})
+	if _, err := run(t, l, "Create a skill then finish"); err != nil {
+		t.Fatal(err)
+	}
+
+	msgs := l.Messages()
+	// It started empty, so the prompt must not have carried a catalog.
+	if sys, _ := msgs[0]["content"].(string); strings.Contains(sys, "## Skills") {
+		t.Error("an empty catalog should render no skills block")
+	}
+
+	var notices []string
+	for _, msg := range msgs[1:] {
+		extra, ok := msg["extra"].(map[string]any)
+		if !ok || extra["interrupt_type"] != "SkillsUpdate" {
+			continue
+		}
+		content, _ := msg["content"].(string)
+		notices = append(notices, content)
+	}
+	if len(notices) != 1 {
+		t.Fatalf("want exactly one skills notice, got %d", len(notices))
+	}
+	for _, want := range []string{"<system-notice id=\"skills\">", "lookback", "Re-examine the result", skill} {
+		if !strings.Contains(notices[0], want) {
+			t.Errorf("notice missing %q:\n%s", want, notices[0])
+		}
+	}
+}
