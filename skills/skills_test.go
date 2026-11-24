@@ -359,3 +359,64 @@ func TestRootsOrderAndAncestors(t *testing.T) {
 		}
 	}
 }
+
+// TestLoadedMatchesTheWaysASkillGetsEngaged covers the derived status the Session
+// menu shows. The paths are what bash actually sees, so a command that reads the
+// file, cds into the directory, or runs a bundled script all count.
+func TestLoadedMatchesTheWaysASkillGetsEngaged(t *testing.T) {
+	root := t.TempDir()
+	skill := write(t, root, "go", "name: go\ndescription: d\n", "body")
+	set := Discover([]Root{{Dir: root, Origin: OriginUser}})
+
+	cases := []struct {
+		cmd  string
+		want bool
+		why  string
+	}{
+		{"cat " + skill + "/SKILL.md", true, "the ordinary read"},
+		{"sed -n '1,200p' " + filepath.Join(skill, "SKILL.md"), true, "a paged read"},
+		{"cd " + skill + " && ./scripts/check.sh", true, "a bundled script"},
+		{"ls " + skill + "/references/", true, "a support file"},
+		{"cat '" + skill + "' ", true, "the bare directory, quoted"},
+		{"echo nothing to see", false, "an unrelated command"},
+		{"", false, "an empty command"},
+	}
+	for _, c := range cases {
+		got := set.Loaded([]string{c.cmd})
+		if got["go"] != c.want {
+			t.Errorf("Loaded(%q) = %v, want %v (%s)", c.cmd, got["go"], c.want, c.why)
+		}
+	}
+}
+
+// TestLoadedDoesNotMarkASiblingByPrefix is the trap in matching on a directory
+// name: /skills/go is a prefix of /skills/golang, and a status list that lights up
+// the wrong skill is worse than one that says nothing.
+func TestLoadedDoesNotMarkASiblingByPrefix(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, "go", "name: go\ndescription: d\n", "body")
+	golang := write(t, root, "golang", "name: golang\ndescription: d\n", "body")
+	set := Discover([]Root{{Dir: root, Origin: OriginUser}})
+
+	got := set.Loaded([]string{"cat " + filepath.Join(golang, "SKILL.md")})
+	if got["golang"] != true {
+		t.Error("the skill that was read is not marked loaded")
+	}
+	if got["go"] {
+		t.Errorf("a sibling directory matched by prefix: %v", got)
+	}
+}
+
+func TestLoadedNilSetAndManyCommands(t *testing.T) {
+	if got := (*Set)(nil).Loaded([]string{"cat /x/SKILL.md"}); len(got) != 0 {
+		t.Errorf("a nil set should report nothing loaded, got %v", got)
+	}
+	root := t.TempDir()
+	a := write(t, root, "alpha", "name: alpha\ndescription: d\n", "body")
+	write(t, root, "beta", "name: beta\ndescription: d\n", "body")
+	set := Discover([]Root{{Dir: root, Origin: OriginUser}})
+	got := set.Loaded([]string{"echo hi", "cat " + a + "/SKILL.md", "ls /tmp"})
+	if len(got) != 1 || !got["alpha"] {
+		t.Errorf("want only alpha loaded, got %v", got)
+	}
+}

@@ -167,6 +167,11 @@ type GUI struct {
 	// item is this session's tab in sh.tabs; the strip has no way to reorder, so
 	// the shell keeps sessions and items in the same order (consequence 3).
 	item *container.TabItem
+	// skillsSig is the last set of loaded skills the menu was built to show. It is
+	// a signature rather than the set because the only question asked of it is
+	// "did anything change", and rebuilding the menu bar on every tool result
+	// would be a repaint per command for a submenu that changes a handful of times.
+	skillsSig string
 	// tabLabel is the session's own name for its tab, when its caller has a better
 	// one than the model: a subagent is known by the name its parent gave it.
 	tabLabel string
@@ -656,6 +661,13 @@ func (g *GUI) Message(m model.Message) {
 	}
 	if !ok {
 		return
+	}
+	// A command that opens a skill changes what Session ▸ Skills should say, and a
+	// readout that only updates when you switch tabs is one that lies about the
+	// present. The rebuild is skipped unless the loaded set actually moved, so an
+	// ordinary tool call costs one comparison.
+	if b.kind == "tool" {
+		g.post(g.refreshSkillsMenu)
 	}
 	g.post(func() {
 		// A message that has been waiting below the work in flight takes its

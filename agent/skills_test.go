@@ -332,3 +332,31 @@ func TestRunAnnouncesSkillsAddedMidSession(t *testing.T) {
 		}
 	}
 }
+
+// TestLoadedSkillsDerivesFromTheTranscript is the readout behind Session ▸ Skills.
+// It has to come from what the conversation did, not from a counter maintained
+// beside it, or a resumed session would show nothing as read.
+func TestLoadedSkillsDerivesFromTheTranscript(t *testing.T) {
+	set, root := skillTree(t, "reproduce", "Reproduce a reported bug before touching code.")
+	l := promptLoop(t)
+	l.Skills = set
+
+	if got := l.LoadedSkills(); len(got) != 0 {
+		t.Errorf("a transcript with no commands should mark nothing read, got %v", got)
+	}
+
+	l.messages = []model.Message{
+		{"role": "tool", "content": "ok", "extra": map[string]any{
+			"command": "cat " + filepath.Join(root, "reproduce", "SKILL.md")}},
+		{"role": "tool", "content": "ok", "extra": map[string]any{"command": "ls /tmp"}},
+		{"role": "user", "content": "unrelated"},
+	}
+	if got := l.LoadedSkills(); !got["reproduce"] {
+		t.Errorf("the read was not detected: %v", got)
+	}
+
+	// The menu and the prompt must be reading one set, not two that can differ.
+	if l.SkillsSet().Catalog() != l.skillsCatalog() {
+		t.Error("SkillsSet and the prompt catalog disagree")
+	}
+}

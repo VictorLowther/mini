@@ -260,9 +260,16 @@ skills written for other agents trip those rules constantly — and the two case
 are skipped, with the reason printed, are a missing description and unparseable YAML.
 Warnings go to the log and to /skills.
 
-Not built yet: the /skills listing, explicit skill invocation, the extraction of
-shipped skills into ~/.mini/skills, and any writer for the learned roots. Those
-directories are scanned today so that adding them changes nothing about discovery.`,
+To see what a session was offered: Session ▸ Skills. Each skill is ticked once a
+command in that conversation has named its files, and the header counts how many went
+unread — which is the number that says whether an installed set is earning the tokens
+it costs. There is no mini skills command and no way to invoke a skill from the
+harness: the menu reads the same transcript the cards are drawn from, so a resumed
+session reports what it did before the restart rather than starting from zero.
+
+Also not built: explicit skill invocation, the extraction of shipped skills into
+~/.mini/skills, and any writer for the learned roots. Those directories are scanned
+today so that adding them changes nothing about discovery.`,
 	},
 	{
 		Name:    "gui",
@@ -287,7 +294,8 @@ item or a chord here, so a line starting / is a sentence about a path:
 
   Run      Cancel turn · Compact now · Mode (⌥1 ask · ⌥2 run everything · ⌥3 you drive) · Quit (⌘Q)
   Edit     Copy (⌘C, in the input and in any card)
-  Session  Next/Previous (⌥→ ⌥←) · Pause/resume (⌘.) · Export · Reopen · Delete ·
+  Session  Next/Previous (⌥→ ⌥←) · Pause/resume (⌘.) · Export · Skills (what is
+           offered, and which this session actually read) · Reopen · Delete ·
            Set up the model server · Settings · End this session · Close (⌘W)
   View     Show thinking (⌃⌘T on macOS, ⌘T elsewhere)
   Help     Using mini… · Menus and keyboard shortcuts… (⌘/) — both open the same

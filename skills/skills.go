@@ -539,3 +539,82 @@ func (s *Set) Roots() []Root {
 	}
 	return s.roots
 }
+
+// Loaded reports which skills appear in a set of command texts.
+//
+// There is no skill tool, so there is no call to count: the model engages a skill
+// by reading its file with bash, and the record of that is the command itself. This
+// is the same reading codex makes — it treats a `cat` of a SKILL.md as an implicit
+// invocation and instruments it — and it is derived from the transcript rather than
+// tracked in a counter, so it survives a resume and cannot drift out of step with
+// what actually happened.
+//
+// A skill counts as loaded when a command names its SKILL.md, its directory, or
+// anything inside that directory. The last case is not padding: a skill that says
+// "run scripts/check.sh" or "read references/notes.md" has been engaged, and a
+// status list that showed it unread while its script was executing would be wrong
+// in the direction that matters.
+func (s *Set) Loaded(commands []string) map[string]bool {
+	out := map[string]bool{}
+	if s == nil {
+		return out
+	}
+	for _, sk := range s.all {
+		for _, cmd := range commands {
+			// The file, or the directory treated as a directory — cd, ls, a
+			// bundled script. Matching the file alone would leave a skill showing
+			// as unread while its own script is executing.
+			if containsPath(cmd, sk.Path) || containsPath(cmd, sk.Dir) {
+				out[sk.Name] = true
+				break
+			}
+		}
+	}
+	return out
+}
+
+// containsPath reports whether path appears in cmd as a whole path token: not
+// followed by another path character. This is what stops /skills/go lighting up
+// because /skills/golang was read, and why the test is a boundary rather than a
+// list of quotes and separators — the model may write the path bare, in single or
+// double quotes, followed by a flag or a slash, and all of those mean the same
+// thing.
+func containsPath(cmd, path string) bool {
+	if path == "" || cmd == "" {
+		return false
+	}
+	for rest := cmd; ; {
+		i := strings.Index(rest, path)
+		if i < 0 {
+			return false
+		}
+		next := i + len(path)
+		// A separator after the path is not a longer name — it is something
+		// *inside* the skill directory, which counts: reading references/notes.md
+		// or running scripts/check.sh means the skill was engaged. Only a
+		// character that could continue this name disqualifies the match.
+		if next == len(rest) || isSeparator(rest[next]) || !isNameByte(rest[next]) {
+			return true
+		}
+		rest = rest[next:]
+	}
+}
+
+// isSeparator is a path separator in either spelling.
+func isSeparator(b byte) bool {
+	return b == '/' || b == filepath.Separator
+}
+
+// isNameByte is what can legitimately continue a path segment. Continuation bytes
+// count, so a name with non-ASCII characters does not end a token mid-rune.
+func isNameByte(b byte) bool {
+	switch {
+	case b >= 'a' && b <= 'z', b >= 'A' && b <= 'Z', b >= '0' && b <= '9':
+		return true
+	case b == '_' || b == '-' || b == '.':
+		return true
+	case b >= 0x80:
+		return true
+	}
+	return false
+}

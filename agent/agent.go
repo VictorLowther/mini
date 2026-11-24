@@ -818,6 +818,37 @@ func (l *Loop) addCost(c float64) {
 	l.mu.Unlock()
 }
 
+// SkillsSet is the catalog as most recently rescanned, for a front end that lists
+// what is available. It reads the same guarded value the prompt does, so the menu
+// and the model cannot be shown different sets.
+func (l *Loop) SkillsSet() *skills.Set { return l.liveSkills() }
+
+// LoadedSkills reports which of the advertised skills this conversation has
+// engaged.
+//
+// It is derived from the transcript rather than counted as commands run, for the
+// reasons the store is the source of truth everywhere else: a resumed session
+// arrives with its history and no counters, and a count maintained beside the
+// transcript is a second record that can disagree with the first. The commands are
+// already in each tool row's extra, so this reads the same facts the cards show.
+func (l *Loop) LoadedSkills() map[string]bool {
+	set := l.liveSkills()
+	if set.Empty() {
+		return map[string]bool{}
+	}
+	var cmds []string
+	for _, m := range l.Messages() {
+		extra, ok := m["extra"].(map[string]any)
+		if !ok {
+			continue
+		}
+		if c, ok := extra["command"].(string); ok && c != "" {
+			cmds = append(cmds, c)
+		}
+	}
+	return set.Loaded(cmds)
+}
+
 // skillsCatalog is the system prompt's skill listing, and the empty string when there
 // is nothing to list. It exists as one function so the prompt, the notice and any future
 // `/skills` command all render from the same value — the drift between an advertised

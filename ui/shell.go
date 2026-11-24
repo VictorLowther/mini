@@ -18,6 +18,7 @@ import (
 
 	"github.com/VictorLowther/mini/config"
 	"github.com/VictorLowther/mini/help"
+	"github.com/VictorLowther/mini/skills"
 )
 
 // shell is the window: one Fyne app, one canvas, one tab strip, and N sessions
@@ -1538,6 +1539,8 @@ func (sh *shell) menus() *fyne.MainMenu {
 			g.v.noteLocal("nothing is waiting for an answer: the session is idle, and Session ▸ Close session takes the tab away")
 		}
 	})
+	skillsItem := fyne.NewMenuItem("Skills", nil)
+	skillsItem.ChildMenu = fyne.NewMenu("Skills", sh.skillItems()...)
 	closeItem := fyne.NewMenuItem("Close session", func() {
 		if g := sh.selected(); g != nil {
 			sh.closeTab(g.item)
@@ -1561,7 +1564,7 @@ func (sh *shell) menus() *fyne.MainMenu {
 	settings := fyne.NewMenuItem("Settings\u2026", func() { sh.openSettings() })
 
 	return fyne.NewMainMenu(run, fyne.NewMenu("Edit", copyItem),
-		fyne.NewMenu("Session", next, prev, pause, export,
+		fyne.NewMenu("Session", next, prev, pause, export, skillsItem,
 			fyne.NewMenuItemSeparator(), reopen, remove, setup, settings,
 			fyne.NewMenuItemSeparator(), endSession, closeItem),
 		fyne.NewMenu("View", thinking), fyne.NewMenu("Help", guide, commands))
@@ -1601,6 +1604,102 @@ func (sh *shell) guideTopics() ([]string, map[string]string) {
 func shortcutsSheet(m *fyne.MainMenu) string {
 	return "Menus and keyboard shortcuts\n\n" +
 		strings.TrimSpace(chordHelp(m)) + "\n\n" + strings.TrimSpace(menuMap(m))
+}
+
+// skillItems is the Session ▸ Skills submenu: every skill the selected session is
+// advertising, ticked if that conversation has engaged it.
+//
+// yagni: the tick state is recomputed by scanning the transcript on every menu
+// build, which is fine for the thousands of rows a long conversation holds and the
+// handful of roots per row. If a session ever grows enough that opening a menu
+// measurably hesitates, the fix is to cache the signature refreshSkillsMenu already
+// computes and reuse it here, not to start counting reads as they happen.
+//
+// It exists because there is no skill tool and no /skills command. The model reads a
+// SKILL.md with bash, so the only record of engagement is the transcript, and the one
+// question this design raises for a human — "did it actually use the thing, or did it
+// answer from itself?" — has no other answer. The tick says which commands named the
+// skill's files, and the header count says how much of the catalog went unread, which
+// is the number that tells you whether a skill set is earning its tokens.
+func (sh *shell) skillItems() []*fyne.MenuItem {
+	g := sh.selected()
+	if g == nil || g.loop == nil {
+		return []*fyne.MenuItem{disabledItem("No session is open")}
+	}
+	set := g.loop.SkillsSet()
+	if set.Empty() {
+		return []*fyne.MenuItem{
+			disabledItem("No skills installed"),
+			disabledItem("Add one at ~/.agents/skills/<name>/SKILL.md, or name a"),
+			disabledItem("directory with agent.skill_dirs."),
+		}
+	}
+	loaded := g.loop.LoadedSkills()
+	ready := 0
+	for _, sk := range set.All() {
+		if loaded[sk.Name] {
+			ready++
+		}
+	}
+	items := []*fyne.MenuItem{
+		disabledItem(fmt.Sprintf("%d of %d read in this session", ready, len(set.All()))),
+		disabledItem("A skill shows as read once a command named its files."),
+	}
+	for _, sk := range set.All() {
+		skill := sk
+		it := fyne.NewMenuItem(skill.Name, func() { sh.noteSkill(skill, loaded[skill.Name]) })
+		it.Checked = loaded[skill.Name]
+		items = append(items, it)
+	}
+	return items
+}
+
+// refreshSkillsMenu rebuilds the menu bar when this session has engaged a skill it
+// had not engaged before. It runs on the toolkit thread, posted from the message
+// announcement rather than from the agent goroutine.
+func (g *GUI) refreshSkillsMenu() {
+	if g.loop == nil {
+		return
+	}
+	set := g.loop.SkillsSet()
+	if set.Empty() {
+		return
+	}
+	loaded := g.loop.LoadedSkills()
+	var names []string
+	for _, sk := range set.All() {
+		if loaded[sk.Name] {
+			names = append(names, sk.Name)
+		}
+	}
+	sig := strings.Join(names, ",")
+	if sig == g.skillsSig {
+		return
+	}
+	g.skillsSig = sig
+	g.sh.window.SetMainMenu(g.sh.menus())
+}
+
+// disabledItem is a line in a submenu that carries information rather than an action.
+func disabledItem(label string) *fyne.MenuItem {
+	it := fyne.NewMenuItem(label, nil)
+	it.Disabled = true
+	return it
+}
+
+// noteSkill reports one skill in the transcript: where it came from, where its file
+// is, whether this conversation opened it, and the description the model was shown.
+func (sh *shell) noteSkill(sk *skills.Skill, loaded bool) {
+	g := sh.selected()
+	if g == nil {
+		return
+	}
+	status := "not read in this session — the model was offered it and worked without it"
+	if loaded {
+		status = "read in this session — a command named its files"
+	}
+	g.v.noteLocal(fmt.Sprintf("Skill %s (%s)\n  %s\n  %s\n  %s",
+		sk.Name, sk.Origin, status, sk.Path, sk.Description))
 }
 
 // menuMap lists what is on each menu, chords or not. It belongs beside the shortcut
