@@ -141,6 +141,15 @@ type shell struct {
 	// stacking a second copy of the same thing.
 	panes []*pickerPane
 
+	// bar is the menu bar currently installed, and menuSig is the answer its
+	// Session ▸ Skills submenu gives. Fyne's MenuItem carries a ChildMenu snapshot
+	// and no way to ask for one lazily, so the bar is the only place that answer can
+	// live - which means it has to be rebuilt whenever the answer moves, and these
+	// two fields are what let the rebuild happen on the change rather than on every
+	// click. See refreshMenus.
+	bar     *fyne.MainMenu
+	menuSig string
+
 	// lastTitle is the window title last applied. It lives on the shell because
 	// it describes the window: a tab that is not visible may not mark its own
 	// title as applied, or it would never publish it when the human selects it.
@@ -222,6 +231,11 @@ func newShell(o GUIOptions) *shell {
 	// removed from the canvas, which clears focus), and the human's next keystroke
 	// goes to whichever input happens to hold it.
 	sh.tabs.OnSelected = func(item *container.TabItem) {
+		// Session ▸ Skills describes whoever is in front, so arriving at a tab -
+		// a session or a pane - is when the bar has to catch up with the
+		// selection. Deferred because the pane branch returns early, and a pane
+		// in front is its own answer.
+		defer sh.refreshMenus()
 		g := sh.sessionOf(item)
 		if g == nil {
 			// A pane tab — the guide, a picker, settings. Dropping the focus is
@@ -239,7 +253,7 @@ func newShell(o GUIOptions) *shell {
 		g.v.refreshStatus()
 	}
 	sh.window.SetContent(sh.tabs)
-	sh.window.SetMainMenu(sh.menus())
+	sh.installMenus()
 	// The saved size is the user's, applied before Show so the window opens at the
 	// size it closed at instead of cascading one resize in front of them.
 	sh.window.Resize(loadWindowSize(o.Settings))
@@ -272,6 +286,7 @@ func (sh *shell) selectTab(g *GUI) {
 	g.setAttention(false)
 	g.v.focusEditor()
 	g.v.refreshStatus()
+	sh.refreshMenus()
 }
 
 // selected is the session the strip is showing, or nil while the window has no
@@ -1001,6 +1016,8 @@ func (sh *shell) removeTab(g *GUI) {
 	sh.sessions = slices.Delete(sh.sessions, i, i+1)
 	sh.removeItem(g.item)
 	g.item = nil
+	// The bar may be describing the tab that just went away.
+	sh.refreshMenus()
 	// Closed means closed: it must not come back on the next launch. Cleared
 	// before the renumber, and before quit()'s last-tab path, so a window shut by
 	// its final tab leaves no tab to resurrect.
@@ -1740,12 +1757,60 @@ func (sh *shell) setMode(mode string) {
 	g.cfg.Mode = mode
 	g.v.noteLocal("Mode: " + mode + " — " + modeGloss(mode))
 	// The title already carries the mode; the menu carries the checkmark. Both
-	// are per-selection, and menus() reads the selected session as it builds.
+	// are per-selection, and menus() reads the selected session as it builds - so
+	// this one reinstalls unconditionally, checkmarks included, rather than asking
+	// the Skills submenu whether it moved.
 	g.v.refreshStatus()
-	sh.window.SetMainMenu(sh.menus())
+	sh.installMenus()
 }
 
 // ------------------------------------------------------------------- menus --
+
+// installMenus builds the menu bar and puts it on the window, remembering both.
+func (sh *shell) installMenus() {
+	sh.bar = sh.menus()
+	sh.menuSig = sh.skillsSignature()
+	sh.window.SetMainMenu(sh.bar)
+}
+
+// refreshMenus reinstalls the menu bar when the one thing in it that depends on
+// runtime state - Session ▸ Skills - would now say something different.
+//
+// It exists because that submenu is a snapshot. The bar is built once, in newShell,
+// when the window has no sessions at all, and nothing rebuilt it when the first tab
+// arrived: two conversations open, and Session ▸ Skills still said "No session is
+// open", because the answer it shows is the one that was true before either existed.
+// A readout that lies about the present is worse than one that is missing, and the
+// menu is the only place a human can ask this question at all.
+//
+// So every event that can move the answer - a tab attached, closed or selected, a
+// tool row that might have read a skill - calls this, and the signature comparison
+// keeps the cost to the moments where the menu genuinely changes.
+func (sh *shell) refreshMenus() {
+	if sig := sh.skillsSignature(); sig != sh.menuSig {
+		sh.installMenus()
+	}
+}
+
+// skillsSignature is what Session ▸ Skills would say right now, as one comparable
+// string: the labels of its items, with their disabled and ticked state. Comparing
+// the answer rather than guessing at what could have changed it is what makes the
+// guard exact - a new tab, a closed tab, a switch to a pane and a skill read partway
+// through a turn all land here, and none of them needs to be enumerated.
+func (sh *shell) skillsSignature() string {
+	var b strings.Builder
+	for _, it := range sh.skillItems() {
+		b.WriteString(it.Label)
+		if it.Disabled {
+			b.WriteByte('\xd1')
+		}
+		if it.Checked {
+			b.WriteByte('\xd2')
+		}
+		b.WriteByte('\xd3')
+	}
+	return b.String()
+}
 
 func (sh *shell) menus() *fyne.MainMenu {
 	run := fyne.NewMenu("Run")
@@ -1940,8 +2005,20 @@ func shortcutsSheet(m *fyne.MainMenu) string {
 // is the number that tells you whether a skill set is earning its tokens.
 func (sh *shell) skillItems() []*fyne.MenuItem {
 	g := sh.selected()
-	if g == nil || g.loop == nil {
+	if g == nil {
+		// Two different facts, and this menu used to claim the first one while
+		// sessions were open behind a pane tab: nothing is open, versus something
+		// is open and is not what is in front.
+		if len(sh.sessions) > 0 {
+			return []*fyne.MenuItem{
+				disabledItem("No session is showing"),
+				disabledItem("The tab in front is not a conversation."),
+			}
+		}
 		return []*fyne.MenuItem{disabledItem("No session is open")}
+	}
+	if g.loop == nil {
+		return []*fyne.MenuItem{disabledItem("This session has no skill catalog")}
 	}
 	set := g.loop.SkillsSet()
 	if set.Empty() {
@@ -1971,31 +2048,13 @@ func (sh *shell) skillItems() []*fyne.MenuItem {
 	return items
 }
 
-// refreshSkillsMenu rebuilds the menu bar when this session has engaged a skill it
-// had not engaged before. It runs on the toolkit thread, posted from the message
-// announcement rather than from the agent goroutine.
-func (g *GUI) refreshSkillsMenu() {
-	if g.loop == nil {
-		return
-	}
-	set := g.loop.SkillsSet()
-	if set.Empty() {
-		return
-	}
-	loaded := g.loop.LoadedSkills()
-	var names []string
-	for _, sk := range set.All() {
-		if loaded[sk.Name] {
-			names = append(names, sk.Name)
-		}
-	}
-	sig := strings.Join(names, ",")
-	if sig == g.skillsSig {
-		return
-	}
-	g.skillsSig = sig
-	g.sh.window.SetMainMenu(g.sh.menus())
-}
+// refreshSkillsMenu is the per-session cue that Session ▸ Skills may now say
+// something new: it runs on the toolkit thread, posted from a tool row's
+// announcement rather than from the agent goroutine. Whether anything did change is
+// the shell's question - it compares the submenu's answer against the installed
+// bar's - so a session that is not in front, or a tool call that named no skill,
+// costs the comparison and nothing more.
+func (g *GUI) refreshSkillsMenu() { g.sh.refreshMenus() }
 
 // disabledItem is a line in a submenu that carries information rather than an action.
 func disabledItem(label string) *fyne.MenuItem {

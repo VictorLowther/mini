@@ -167,11 +167,6 @@ type GUI struct {
 	// item is this session's tab in sh.tabs; the strip has no way to reorder, so
 	// the shell keeps sessions and items in the same order (consequence 3).
 	item *container.TabItem
-	// skillsSig is the last set of loaded skills the menu was built to show. It is
-	// a signature rather than the set because the only question asked of it is
-	// "did anything change", and rebuilding the menu bar on every tool result
-	// would be a repaint per command for a submenu that changes a handful of times.
-	skillsSig string
 	// tabLabel is the session's own name for its tab, when its caller has a better
 	// one than the model: a subagent is known by the name its parent gave it.
 	tabLabel string
@@ -380,6 +375,10 @@ func (sh *shell) attach(g *GUI) *GUI {
 	g.item = container.NewTabItem(g.label(), g.v.root())
 	sh.sessions = append(sh.sessions, g)
 	sh.tabs.Append(g.item)
+	// The window may have gone from "no sessions at all" to having one without a
+	// selection change - appending does not select - and Session ▸ Skills is built
+	// from whoever is in front. Cheap when nothing moved: see shell.refreshMenus.
+	sh.refreshMenus()
 	// The strip changed, so the store's memory of the strip is stale. Attach is
 	// also the first moment a restored or reopened session has a position that
 	// means anything.

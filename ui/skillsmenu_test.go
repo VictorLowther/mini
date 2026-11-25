@@ -79,8 +79,11 @@ func TestSkillsMenuTicksWhatWasRead(t *testing.T) {
 	if !goItem.Checked {
 		t.Error("a skill whose SKILL.md was cat-ed is not ticked")
 	}
-	if p.skillsSig != "reproduce" {
-		t.Errorf("the live refresh did not record the load: %q", p.skillsSig)
+	// The bar the window actually has, not a fresh skillItems() call: the tick is
+	// only worth anything if it reached the menu the human opens.
+	ticked := findMenuItem(installedSkillsSubmenu(t, p.sh), "reproduce")
+	if ticked == nil || !ticked.Checked {
+		t.Errorf("the installed menu did not pick up the read skill: %+v", ticked)
 	}
 }
 
@@ -167,5 +170,136 @@ func TestSkillsSubmenuIsOnTheSessionMenu(t *testing.T) {
 	}
 	if !strings.Contains(menuMap(m), "Skills (") {
 		t.Error("the shortcut sheet does not show the Skills submenu")
+	}
+}
+
+// installedSkillsSubmenu reads the Skills submenu out of the bar the window was
+// actually given. Asserting on skillItems() directly cannot catch the bug this file
+// exists for: that call recomputes the answer, so it is never stale.
+func installedSkillsSubmenu(t *testing.T, sh *shell) []*fyne.MenuItem {
+	t.Helper()
+	if sh.bar == nil {
+		t.Fatal("no menu bar has been installed on this window")
+	}
+	for _, m := range sh.bar.Items {
+		if m.Label != "Session" {
+			continue
+		}
+		for _, it := range m.Items {
+			if it.Label == "Skills" {
+				if it.ChildMenu == nil {
+					t.Fatal("Session ▸ Skills has no submenu")
+				}
+				return it.ChildMenu.Items
+			}
+		}
+	}
+	t.Fatal("the installed bar has no Session menu")
+	return nil
+}
+
+func submenuLabels(items []*fyne.MenuItem) []string {
+	out := make([]string, 0, len(items))
+	for _, it := range items {
+		out = append(out, it.Label)
+	}
+	return out
+}
+
+func skillLoop(t *testing.T, root string) *agent.Loop {
+	t.Helper()
+	cfg := newConfig("yolo")
+	return &agent.Loop{
+		Cfg: cfg, Model: &model.Deterministic{}, Env: &env.Local{},
+		Skills: skills.Discover([]skills.Root{{Dir: root, Origin: skills.OriginUser}}),
+	}
+}
+
+// TestSkillsSubmenuDescribesTheOpenSession is the report: two conversations open, and
+// Session ▸ Skills still said "No session is open". It did because the bar is built in
+// newShell, when the window has no sessions yet, and nothing rebuilt it when the first
+// tab arrived - the answer on show was the one that was true before either existed.
+func TestSkillsSubmenuDescribesTheOpenSession(t *testing.T) {
+	root, _ := installSkill(t, "go", "Go code")
+	a := newTestWindow(t, "yolo", "alpha")
+	// The catalog appears after the bar was built, which is exactly the ordering
+	// that used to freeze the submenu on its startup answer.
+	a.loop.Skills = skills.Discover([]skills.Root{{Dir: root, Origin: skills.OriginUser}})
+	openSession(t, a, "yolo", "beta")
+	drainPosts()
+
+	if len(a.sh.sessions) != 2 {
+		t.Fatalf("%d sessions open, want two", len(a.sh.sessions))
+	}
+	items := installedSkillsSubmenu(t, a.sh)
+	if findMenuItem(items, "No session is open") != nil {
+		t.Errorf("the menu says no session is open while two are: %v", submenuLabels(items))
+	}
+	if findMenuItem(items, "0 of 1 read in this session") == nil {
+		t.Errorf("the installed submenu does not describe the session in front: %v",
+			submenuLabels(items))
+	}
+	if findMenuItem(items, "go") == nil {
+		t.Errorf("the installed submenu does not list the session's skill: %v",
+			submenuLabels(items))
+	}
+}
+
+// TestSkillsSubmenuFollowsTheSelectedSession is what a snapshot has to keep up with:
+// each session advertises its own catalog, and the menu describes whoever is in front.
+func TestSkillsSubmenuFollowsTheSelectedSession(t *testing.T) {
+	rootGo, _ := installSkill(t, "go", "Go code")
+	rootWails, _ := installSkill(t, "wails", "Wails apps")
+	a := newTestWindow(t, "yolo", "alpha")
+	a.loop.Skills = skills.Discover([]skills.Root{{Dir: rootGo, Origin: skills.OriginUser}})
+	b := openWithOptions(t, a, GUIOptions{TabLabel: "beta", Loop: skillLoop(t, rootWails)})
+
+	if got := findMenuItem(installedSkillsSubmenu(t, a.sh), "go"); got == nil {
+		t.Fatalf("alpha's submenu is missing go: %v", submenuLabels(installedSkillsSubmenu(t, a.sh)))
+	}
+	a.sh.selectTab(b)
+	drainPosts()
+	items := installedSettingsSubmenuGuard(t, installedSkillsSubmenu(t, a.sh))
+	if findMenuItem(items, "wails") == nil {
+		t.Errorf("after switching, the submenu still lists alpha: %v", submenuLabels(items))
+	}
+	if findMenuItem(items, "go") != nil {
+		t.Errorf("after switching, beta's submenu carries alpha's skill: %v", submenuLabels(items))
+	}
+}
+
+// installedSettingsSubmenuGuard fails loudly if a submenu came back empty, which is
+// what a stale snapshot looks like from the outside.
+func installedSettingsSubmenuGuard(t *testing.T, items []*fyne.MenuItem) []*fyne.MenuItem {
+	t.Helper()
+	if len(items) == 0 {
+		t.Fatal("the installed Skills submenu is empty")
+	}
+	return items
+}
+
+// TestSkillsSubmenuSaysShowingWhenAPaneIsInFront tells the two facts apart: nothing is
+// open, versus something is open and is not what you are looking at. The menu used to
+// claim the first one either way.
+func TestSkillsSubmenuSaysShowingWhenAPaneIsInFront(t *testing.T) {
+	a := newTestWindow(t, "yolo", "alpha")
+	a.sh.openGuide("gui")
+	drainPosts()
+
+	items := installedSkillsSubmenu(t, a.sh)
+	if findMenuItem(items, "No session is open") != nil {
+		t.Errorf("a session is open behind the guide; the menu says otherwise: %v",
+			submenuLabels(items))
+	}
+	if findMenuItem(items, "No session is showing") == nil {
+		t.Errorf("the menu should say the front tab is not a conversation: %v",
+			submenuLabels(items))
+	}
+
+	// And back to the session, the catalog is there again.
+	a.sh.selectTab(a)
+	drainPosts()
+	if findMenuItem(installedSkillsSubmenu(t, a.sh), "No session is showing") != nil {
+		t.Error("the menu stayed on the pane's answer after the session came back")
 	}
 }
