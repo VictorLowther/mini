@@ -160,6 +160,15 @@ func parseToolCallActions(toolCalls []map[string]any, errTemplate string, allowe
 			action.TimeoutS = optionalSeconds(args["timeout_s"])
 			action.Background = optionalBool(args["background"])
 			action.Description = action.Str("description")
+		case ToolRead:
+			// A read is addressed by path, so the path is what the ledger's
+			// command column and every confirmation panel should show - the
+			// same reasoning as the job tools below, one argument named.
+			path, _ := args["path"].(string)
+			if strings.TrimSpace(path) == "" {
+				return nil, formatError(errTemplate, "Missing 'path' argument in read tool call.", true, ctx)
+			}
+			action.Command = path
 		default:
 			// The job tools carry one addressing argument, and Command is where
 			// the ledger and the panels already know to look.

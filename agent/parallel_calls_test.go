@@ -84,6 +84,8 @@ func (b *barrierEnv) stats() (peak int, started []string) {
 	return b.peak, append([]string(nil), b.started...)
 }
 
+func (b *barrierEnv) WorkingDir() string { return b.inner.WorkingDir() }
+
 func (b *barrierEnv) TemplateVars() map[string]any { return b.inner.TemplateVars() }
 func (b *barrierEnv) Serialize() map[string]any    { return b.inner.Serialize() }
 

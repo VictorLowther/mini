@@ -54,7 +54,15 @@ type Config struct {
 
 	Mode             string
 	WhitelistActions []string
-	ConfirmExit      bool
+	// ReadAllow / ReadDeny / ReadOutside configure the `read` tool's path policy.
+	// They sit beside the command whitelist because they answer the same question
+	// - what may run without a human - about a different object: a path rather
+	// than a command line. They are NOT a security boundary while the shell is
+	// uncovered; see Loop.Paths.
+	ReadAllow   []string
+	ReadDeny    []string
+	ReadOutside string
+	ConfirmExit bool
 
 	// Compaction (see docs/compaction-research.md §4 and agent/compaction.go):
 	// the live context is append-only; a summary event fires near the edge of
@@ -113,6 +121,9 @@ func ConfigFromMap(m map[string]any) *Config {
 		OutputPath:                 config.String(m, "output_path", ""),
 		Mode:                       config.String(m, "mode", "confirm"),
 		WhitelistActions:           config.StringSlice(m, "whitelist_actions"),
+		ReadAllow:                  config.StringSlice(m, "read_allow"),
+		ReadDeny:                   config.StringSlice(m, "read_deny"),
+		ReadOutside:                config.String(m, "read_outside_workspace", "ask"),
 		ConfirmExit:                config.Bool(m, "confirm_exit", true),
 		ContextWindow:              config.Int(m, "context_window", 0),
 		CompactEnabled:             config.Bool(m, "compact_enabled", true),
@@ -136,6 +147,9 @@ func (c *Config) Dump() map[string]any {
 		"output_path":                   outPath,
 		"mode":                          c.Mode,
 		"whitelist_actions":             c.WhitelistActions,
+		"read_allow":                    c.ReadAllow,
+		"read_deny":                     c.ReadDeny,
+		"read_outside_workspace":        c.ReadOutside,
 		"confirm_exit":                  c.ConfirmExit,
 		"context_window":                c.ContextWindow,
 		"compact_enabled":               c.CompactEnabled,
@@ -247,6 +261,16 @@ type Loop struct {
 	// capability that is hidden from the array but discussed in the prose is a
 	// capability the model will try to use and be refused for.
 	Tools model.ToolSet
+	// Paths is the read path policy: which files the `read` tool may open, and
+	// which it must refuse without asking. nil allows everything, which is what a
+	// session configured with neither list gets, and it is checked inside the
+	// tool rather than only in the confirmation gate for the reason given at
+	// readObservation.
+	//
+	// This is policy, not isolation: the shell is not covered by it, because mini
+	// has no OS sandbox to put the same list into. See docs/read-tool-survey.md
+	// §6.5.3 before describing it to anyone as a restriction.
+	Paths *model.PathPolicy
 	// Origin names this session to a human when a question about it is asked
 	// somewhere else. It is empty for a top-level session and the subagent's
 	// chosen name for a child, and it reaches prompts through TemplateVars as
@@ -578,8 +602,17 @@ func (l *Loop) jobsObservation(action model.Action, sink io.Writer) env.Result {
 		return env.Result{ReturnCode: 0, View: "no jobs in this session. A command that outlives " +
 			"its wait, or one started with background: true, appears here with its id and output path.\n"}
 	}
-	fmt.Fprintf(&b, "%d job(s), %d running. Read a log with tail -n %d <path>; end one with job_kill.\n",
-		strings.Count(b.String(), "\n    out="), running, model.MaxViewLines)
+	// The pointer to the log has to name a tool this session was actually given:
+	// `tail -n` is the right instruction for a session without `read`, and the
+	// wrong one for every session that has it - a job's log is exactly the file
+	// where `read` beats `tail`, because the header it prints names the total and
+	// `tail` never does.
+	how := fmt.Sprintf("Read a log with tail -n %d <path>", model.MaxViewLines)
+	if l.tools().Has(model.ToolRead) {
+		how = fmt.Sprintf("Read a log with read path=<out> tail:true count:%d, or from=N for a known part", model.MaxViewLines)
+	}
+	fmt.Fprintf(&b, "%d job(s), %d running. %s; end one with job_kill.\n",
+		strings.Count(b.String(), "\n    out="), running, how)
 	if sink != nil {
 		_, _ = io.WriteString(sink, b.String())
 	}
@@ -1672,6 +1705,7 @@ func (l *Loop) TemplateVars(kwargs ...map[string]any) map[string]any {
 			// `has_skills` boolean: the two would be the same fact written
 			// twice, and this file already deleted settings nothing reads.
 			"skill_list": l.skillsCatalog(),
+			"has_read":   l.tools().Has(model.ToolRead),
 			"has_jobs":   l.tools().Has(model.ToolJobs),
 			"has_agent":  l.tools().Has(model.ToolAgent),
 			"asker":      l.Origin,
@@ -2323,7 +2357,12 @@ func (l *Loop) ExecuteActions(ctx context.Context, msg model.Message) error {
 				tc = model.ToolCall{}
 			}
 		}
-		if tc.File == nil {
+		// A self-contained tool needs no sink, so it gets none - and the
+		// scratch fallback is skipped with it, because overwriting tc there would
+		// throw away the row number the recorder just allocated. The recorder's
+		// own branch (session/calls.go) makes the same decision for the same
+		// reason: the file follows the tool, not the other way round.
+		if tc.File == nil && !model.SelfContained(action.ToolName()) {
 			var err error
 			if tc, err = l.scratchToolCall(action); err != nil {
 				tc = model.ToolCall{}
@@ -2383,6 +2422,13 @@ func (l *Loop) ExecuteActions(ctx context.Context, msg model.Message) error {
 			if verr != nil {
 				run.res.ViewError = verr.Error()
 			}
+		} else if !run.detached && run.res.View != "" {
+			// A self-contained result (a `read`) is the string the tool
+			// returned, never a window over a file, so its size is the length
+			// of that string. Recording 0 here would make the ledger claim a
+			// 4 KB result was empty, and the observation's size column is what
+			// anything auditing a session reads first.
+			run.res.OutputBytes = int64(len(run.res.View))
 		}
 		// Context cancellation: a user interruption, not an observation. The
 		// call row keeps status='started' - the honest record that the command
@@ -2425,6 +2471,14 @@ func (l *Loop) ExecuteActions(ctx context.Context, msg model.Message) error {
 			run.res.Extra["tcr_offset"] = run.res.ViewOffset
 			run.res.Extra["tcr_bytes"] = run.res.OutputBytes
 			run.res.Extra["elided_lines"] = run.res.ElidedLines
+			if tc.Path == "" && run.res.View != "" {
+				// A call with no result file has no bytes for a later reader to
+				// go and look at, so its text travels in the row's own extra -
+				// the transcript's only other source would be parsing the
+				// rendered observation back apart, which is a format dependency
+				// waiting to break. Bounded by maxKeptBytes, never larger.
+				run.res.Extra["view"] = run.res.View
+			}
 		}
 		results[i] = run.res
 	}
@@ -2541,6 +2595,8 @@ func (l *Loop) runCall(ctx context.Context, action model.Action, tc model.ToolCa
 		run.res = l.spawnObservation(ctx, action, sink)
 	case model.ToolJobSend:
 		run.res = l.sendObservation(ctx, action, sink)
+	case model.ToolRead:
+		run.res = l.readObservation(action)
 	default:
 		run.res, run.detached, run.err = l.runCommand(ctx, action, tc, sink)
 	}

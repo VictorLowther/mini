@@ -39,11 +39,48 @@ func TestShippedPromptsStateTheWindow(t *testing.T) {
 	if err != nil {
 		t.Fatalf("render system: %v", err)
 	}
-	for _, want := range []string{"last 100 lines", "10000 characters", "wc -l <path>", "sed -n '1,100p'", "'101,200p'", "grep -c"} {
+	// The bounds are stated once and both branches must carry them, because the
+	// window is a fact about the harness and the paging idiom is a fact about
+	// which tools this session was given.
+	for _, want := range []string{"last 100 lines", "10000 characters"} {
 		if !strings.Contains(sys, want) {
 			t.Errorf("system prompt missing %q", want)
 		}
 	}
+	// With `read`, a file is opened by the tool and its length comes back with
+	// the answer - which is the whole reason the sentence below replaced the one
+	// that used to teach `wc -l` first and `sed -n` second (docs/read-tool-survey.md
+	// §2: two thirds of a session's tool calls were reads through bash).
+	for _, want := range []string{"`read` is how you look at a file", "tail: true", "`read` is refused for directories"} {
+		if !strings.Contains(sys, want) {
+			t.Errorf("a session given `read` is not told how to use it: missing %q", want)
+		}
+	}
+	if strings.Contains(sys, "sed -n '1,100p'") {
+		t.Error("the prompt still teaches paging a file through bash while it has a read tool")
+	}
+	// Without `read`, the bash idioms must come back. This is the branch a
+	// subagent set or a future trimmed set lands in, and a prompt that names
+	// neither way to page is a prompt that models `cat` the whole repo.
+	l.Tools = model.ToolSet{}
+	for _, tool := range model.TopLevelTools() {
+		if tool.Name != model.ToolRead {
+			l.Tools = append(l.Tools, tool)
+		}
+	}
+	noRead, err := l.render("system_template", l.Cfg.SystemTemplate)
+	if err != nil {
+		t.Fatalf("render system without read: %v", err)
+	}
+	for _, want := range []string{"wc -l <path>", "sed -n '1,100p'", "'101,200p'", "grep -c"} {
+		if !strings.Contains(noRead, want) {
+			t.Errorf("a session WITHOUT read is not told how to page a file in bash: missing %q", want)
+		}
+	}
+	if strings.Contains(noRead, "`read` is how you look at a file") {
+		t.Error("the prompt names a tool this session was not given")
+	}
+	l.Tools = model.TopLevelTools()
 	for _, line := range strings.Split(sys, "\n") {
 		if strings.Contains(line, "output_path") || strings.Contains(line, "capped") {
 			t.Logf("SYS LINE: %.160s", strings.TrimSpace(line))
@@ -168,17 +205,22 @@ func TestPromptListingFollowsTheToolSet(t *testing.T) {
 	if strings.Contains(top, "<no value>") || strings.Contains(top, "{{") {
 		t.Error("template debris leaked into the rendered prompt")
 	}
-	// The spawn tool and its send partner are named for the session that was
-	// given them, and not for the one that was not. This is §5.6 in one
-	// assertion: hiding a capability from the request array while the prose still
-	// describes it is the drift the generated listing exists to prevent, and a
-	// subagent told about `agent` will try to use it.
-	for _, want := range []string{"`agent`", "`job_send`"} {
+	for _, want := range []string{"`agent`", "`job_send`", "`read`"} {
 		if !strings.Contains(top, want) {
 			t.Errorf("the top-level prompt does not list %s, which it was given", want)
 		}
-		if strings.Contains(sub, want) {
-			t.Errorf("the subagent prompt names %s, which it was not given", want)
+	}
+	// `agent` is the ONLY tool withheld from a subagent (docs/read-tool-survey.md
+	// §8, item 4), so it is the only name the subagent's prose must not carry.
+	// `job_send` used to be withheld with it, on the argument that a subagent can
+	// create no agent-kind job; that is the ruling the general exception replaces,
+	// and the assertion pins the replacement so the pair cannot drift back.
+	if strings.Contains(sub, "`agent`") {
+		t.Error("the subagent prompt names `agent`, the one tool it is not given")
+	}
+	for _, want := range []string{"`job_send`", "`read`", "`bash`"} {
+		if !strings.Contains(sub, want) {
+			t.Errorf("the subagent prompt omits %s, which it is given", want)
 		}
 	}
 	if sub == top {

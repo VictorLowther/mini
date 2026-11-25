@@ -59,6 +59,12 @@ func observationOf(m model.Message) (observation, bool) {
 		if o.Output, err = model.ReadView(o.Path, o.Offset, o.End); err != nil {
 			o.Err = err.Error()
 		}
+	} else {
+		// A self-contained call (a `read`) wrote no file, so its text is on the
+		// row itself. Without this the card renders "(no output)" for a call
+		// that succeeded and returned content - a human watching a session
+		// conclude the read found nothing.
+		o.Output = str(extra["view"])
 	}
 	return o, true
 }

@@ -113,3 +113,52 @@ func TestCallSlotsFromActionsKeepTheirIndexes(t *testing.T) {
 		t.Fatalf("slots = %v, want {1:A 2:B}", got)
 	}
 }
+
+// The ledger row is born when the issuing turn is recorded, from the raw
+// tool_calls the server sent - so the argument it names a call by has to follow
+// the tool. A read row whose command column is empty is a ledger that cannot be
+// read: the panel, the resume view and `mini sessions` all show that column.
+func TestPreallocatedRowNamesThePathOfARead(t *testing.T) {
+	st, _ := openStore(t)
+	sess := newSession(t, st)
+	_, err := sess.RecordMessage(model.Message{
+		"role": "assistant",
+		"tool_calls": []any{
+			map[string]any{"id": "call_r", "function": map[string]any{
+				"name":      "read",
+				"arguments": `{"path": "src/main.go", "count": 20}`,
+			}},
+			map[string]any{"id": "call_b", "function": map[string]any{
+				"name":      "bash",
+				"arguments": `{"command": "go test ./..."}`,
+			}},
+			map[string]any{"id": "call_k", "function": map[string]any{
+				"name":      "job_kill",
+				"arguments": `{"id": "j3"}`,
+			}},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := map[string]string{}
+	rs, err := st.db.Query(`SELECT name, command FROM tool_calls WHERE session_id = ?`, sess.ID.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rs.Close()
+	for rs.Next() {
+		var name, command string
+		if err := rs.Scan(&name, &command); err != nil {
+			t.Fatal(err)
+		}
+		rows[name] = command
+	}
+	for name, want := range map[string]string{
+		"read": "src/main.go", "bash": "go test ./...", "job_kill": "j3",
+	} {
+		if rows[name] != want {
+			t.Errorf("ledger command for %s = %q, want %q", name, rows[name], want)
+		}
+	}
+}

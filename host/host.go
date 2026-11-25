@@ -456,6 +456,34 @@ func (p *Process) Open(spec Spec) (*Session, error) {
 		l.Skills = set
 	}
 
+	// The read path policy, compiled once per session. It is built after the
+	// skill scan because the roots a session may read for free are exactly the
+	// ones it did not choose per-call: the workspace, the skill directories the
+	// catalog just told the model about, and the result-file tree this harness
+	// writes its own output into.
+	//
+	// That last one is zero's spill rule (docs/read-tool-survey.md §4.2) applied
+	// here rather than a convenience: the jobs listing and the truncated
+	// observation both hand the model a path under <state>/tcr and tell it to
+	// read that path. A policy that then asked - or refused - turns the harness's
+	// own instruction into a dead end, which is the failure where the model
+	// invents a reason.
+	//
+	// A bad mode string is a startup error, not a silent fall-open: this is the
+	// same rule `agent.mode` follows, because a typo in a permission setting that
+	// quietly disables the permission is worse than a run that will not start.
+	extra := []string{config.ToolCallResultsDir(), config.StateDir()}
+	if l.Skills != nil {
+		for _, r := range l.Skills.Roots() {
+			extra = append(extra, r.Dir)
+		}
+	}
+	paths, err := model.NewPathPolicy(e.CWD, agentCfg.ReadAllow, agentCfg.ReadDeny, extra, agentCfg.ReadOutside)
+	if err != nil {
+		return nil, err
+	}
+	l.Paths = paths
+
 	// Job registry, one per session. It interprets backgrounded commands through
 	// the same interpreter that answers the foreground bash tool, so a job is the
 	// same shell with a longer leash rather than a second dialect the model

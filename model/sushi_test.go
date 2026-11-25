@@ -349,7 +349,7 @@ func TestExactErrorStrings(t *testing.T) {
 	s2.ErrTemplate = "{{ .error }}"
 	_, err = s2.Query(context.Background(), nil, nil)
 	want2 := "Unknown tool 'python'. The tools you were offered are: " +
-		"agent, bash, job_kill, job_send, jobs."
+		strings.Join(s2.tools().Names(), ", ") + "."
 	if got := interruptOf(t, err).Messages[0]["content"]; got != want2 {
 		t.Errorf("content = %q, want %q", got, want2)
 	}

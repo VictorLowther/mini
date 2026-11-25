@@ -73,6 +73,47 @@ func (h *Interactive) shouldAskConfirmation(command string) (bool, string) {
 	return true, v.Reason
 }
 
+// shouldAsk is the gate for one action, and it decides per tool because the
+// question is different for each. A bash command is authorised by its text
+// against whitelist_actions. A read is authorised by its path against the read
+// policy, and only the Ask verdict belongs here: a Deny is enforced inside the
+// tool, because a denial the human can talk their way past in a prompt is not a
+// denial, and print mode has no prompt to talk to at all.
+//
+// A read with no policy configured asks nothing, which is the same answer an
+// empty whitelist gives for commands - the gate is opt-in, and adding a tool must
+// not quietly add a prompt.
+func (h *Interactive) shouldAsk(a model.Action) (bool, string) {
+	// Mode first, for every tool. It used to live only inside
+	// shouldAskConfirmation, and a read that consulted the path policy ahead of
+	// it would have prompted a human who had opted out of prompts - the exact
+	// inversion this function is supposed to make impossible. yolo never asks;
+	// human means the command came FROM the human, so there is no one to ask.
+	switch h.Cfg.Mode {
+	case "yolo", "human":
+		return false, ""
+	}
+	if a.ToolName() == model.ToolRead {
+		if h.Loop == nil || h.Loop.Paths == nil {
+			return false, ""
+		}
+		path, err := h.Loop.ResolvePath(a.Command)
+		if err != nil {
+			// Unresolvable means the tool will fail anyway; asking a human about
+			// a path the harness cannot place would be a prompt with no answer.
+			return false, ""
+		}
+		if v, why := h.Loop.Paths.Check(path); v == model.PathAsk {
+			return true, why
+		}
+		return false, ""
+	}
+	if !a.NeedsConfirmation() {
+		return false, ""
+	}
+	return h.shouldAskConfirmation(a.Command)
+}
+
 // BeforeExecute implements the confirm mode.
 func (h *Interactive) BeforeExecute(ctx context.Context, actions []model.Action, tvars map[string]any) error {
 	// Announce the calls first, and before the prompt: "issued" is the moment a
@@ -84,14 +125,7 @@ func (h *Interactive) BeforeExecute(ctx context.Context, actions []model.Action,
 	ask := false
 	why := ""
 	for _, a := range actions {
-		// The job tools never reach the prompt: reading the registry asks
-		// nothing of anyone, and job_kill can only end work that already
-		// passed the gate when it started. Asking before letting a runaway
-		// be stopped would make the mitigation slower than the problem.
-		if !a.NeedsConfirmation() {
-			continue
-		}
-		if need, reason := h.shouldAskConfirmation(a.Command); need {
+		if need, reason := h.shouldAsk(a); need {
 			ask, why = true, reason
 			break
 		}

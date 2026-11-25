@@ -186,9 +186,14 @@ agent:
     - Directory or environment variable changes are not persistent. Every action is executed in a new subshell.
     - The commands in one response run at the same time, and their results come back in the order you issued them. So a batch must be independent: never put a command after one it depends on - a file it writes, a directory it creates, a server it starts, a build it produces - in the same response, because it may well start before that dependency exists. Sequence those across responses, where the second cannot be issued until the first has reported.
     - However, you can prefix any action with `MY_ENV_VAR=MY_VALUE cd /path/to/working/dir && ...` or write/load environment variables from files
-    - Every command's complete output is saved to a file. When a result reports `output_path`, the text you were shown is only its last lines: read `output_path` with `sed -n`, `tail`, or `grep` before concluding anything about the omitted part.
-    - What you can see of any command is capped: the last {{ .view_lines }} lines, or the last {{ .view_chars }} characters, whichever comes first. Asking for more does not get you more - the result is truncated to the same window, so a read that overshot is a wasted turn. Read at most {{ .view_lines }} short lines at a time (`sed -n '1,{{ .view_lines }}p' <path>`, then `'{{ add .view_lines 1 }},{{ mul .view_lines 2 }}p'` for the next window), and prefer narrowing to paging: `grep`, `head`, `awk`, `sort | uniq -c`.
-    - When you are not sure how many lines a file has, `wc -l <path>` gives you the exact answer for one short line of output. Count first, then read only the window you need; `grep -c <pattern> <path>` counts matches instead of listing them.
+    - Every command's complete output is saved to a file. When a result reports `output_path`, the text you were shown is only its last lines{{- if .has_read}}: `read` that path, with `tail: true` for the end of it or `from=N` for a known part{{- else}} with `sed -n`, `tail`, or `grep`{{- end}}, before concluding anything about the omitted part.
+    - What you can see of any command is capped: the last {{ .view_lines }} lines, or the last {{ .view_chars }} characters, whichever comes first. Asking for more does not get you more - the result is truncated to the same window, so a read that overshot is a wasted turn. Prefer narrowing to paging: `grep`, `head`, `awk`, `sort | uniq -c`.
+    {{- if .has_read}}
+    - `read` is how you look at a file, not `cat` or `sed -n`. It returns {{ .view_lines }} lines by default and its first line names the window and the file's total, so one call tells you both what you got and how much is left - which is the thing `wc -l` used to cost you a turn to learn. Page with `from={{ mul .view_lines 2 }}` for the next window, or `tail: true` when you want the end of a log.
+    - `read` is refused for directories, binary files and named pipes, and the refusal says why. Use bash for those, and bash stays the tool for anything that is not "the text of this file": searching, pipelines, editing, running things.
+    {{- else}}
+    - When you are not sure how many lines a file has, `wc -l <path>` gives you the exact answer for one short line of output. Count first, then read only the window you need (`sed -n '1,{{ .view_lines }}p' <path>`, then `'{{ add .view_lines 1 }},{{ mul .view_lines 2 }}p'`); `grep -c <pattern> <path>` counts matches instead of listing them.
+    {{- end}}
     {{- if .has_jobs}}
     - Work you start in the same response cannot be acted on from it: a call that lists or stops background jobs may run before the command it targets has registered, so act on a job in the response after the one that created it.
     - Background jobs report themselves: when one finishes, its result reaches you automatically, and if your turn has already ended the run continues until it has been delivered. So never poll a log or `sleep` to wait for one - you can stop working, and the work still finds you. A job that is still *running* is not a result owed: the run may end beside it, and closing the session stops it, so when you no longer need something you started - a server, a watcher - end it with job_kill.
@@ -284,6 +289,34 @@ agent:
   # them is legible to a reader, and this is the setting whose default is "ask a
   # human about every command".
   whitelist_actions: []
+  # read_allow / read_deny decide which files the `read` tool may open. Both are
+  # lists of paths, not patterns: `~` is expanded, a relative entry is relative to
+  # the working directory, and an entry naming a directory covers everything under
+  # it. Matching is done on symlinks resolved, so an entry names the file the
+  # kernel will open rather than the spelling used to reach it.
+  #
+  # The workspace, this program's own state directory (where command output files
+  # live, and the jobs listing tells the model to read them), and every skill
+  # directory are readable without being listed.
+  #
+  # Precedence: a read_deny entry refuses, and the only thing that re-opens it is a
+  # read_allow entry nested inside it - `deny: [~/.aws]` with
+  # `allow: [~/.aws/config]` reads that one file and nothing else in the directory.
+  # read_allow can also add a root outside the workspace; read_deny always wins.
+  read_allow: []
+  read_deny: []
+  # What `read` does with a file in none of the above. ask prompts in confirm mode
+  # and is silent in yolo and human mode; deny refuses it outright. A mode value
+  # that is not one of allow/ask/deny is rejected at startup rather than silently
+  # disabling the policy, exactly like the mode setting above.
+  #
+  # WHAT THIS DOES NOT DO: it governs the `read` tool only. The shell is not
+  # covered, because mini has no OS sandbox to put these lists into yet, so
+  # `cat ~/.ssh/id_rsa` still runs. This is a policy the agent is held to and a
+  # record of what the human wanted, not a protection against a model that goes
+  # around it - and the refusal text says as much to the model rather than
+  # inviting it to try the other door.
+  read_outside_workspace: ask
   # How many consecutive replies that are not a usable tool call the loop
   # tolerates before it stops and hands the session to the human. The breaker
   # exists because a stuck model is otherwise an unbounded bill, and because the
@@ -375,7 +408,7 @@ model:
     {
       "returncode": {{ .output.returncode }},
       "output": {{ .output.output | tojson }}
-      {{- if .output.bytes }}, "output_bytes": {{ .output.bytes }}, "output_path": {{ .output.path | tojson }}{{ end }}
+      {{- if .output.path }}, "output_bytes": {{ .output.bytes }}, "output_path": {{ .output.path | tojson }}{{- end }}
       {{- if .output.output_error }}, "output_error": {{ .output.output_error | tojson }}{{ end }}
       {{- if .output.exception_info }}, "exception_info": {{ .output.exception_info | tojson }}{{ end }}
     }
@@ -392,11 +425,15 @@ model:
 
     Here is general guidance on how to submit correct toolcalls:
 
-    Every working response must use the 'bash' tool at least once to execute commands.
+    Every working response must make at least one tool call.
 
     Call the bash tool with your command as the argument:
     - Tool: bash
     - Arguments: {"command": "your_command_here"}
+
+    Or, to look at a file, the read tool:
+    - Tool: read
+    - Arguments: {"path": "relative/or/absolute/path"}
 
     When your work is complete, respond with a summary and no tool call: that signals you are done and ready for the user's next prompt.
     {{- end }}

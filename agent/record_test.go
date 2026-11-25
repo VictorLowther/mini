@@ -69,6 +69,15 @@ func (f *fakeRecorder) OpenToolCall(msg model.Message, idx int, action model.Act
 	if !ok {
 		return model.ToolCall{}, errors.New("session store: issuing turn not recorded")
 	}
+	// Mirror the real store: a self-contained tool gets a row and no file, so
+	// that every test driving this fake exercises the same loop path production
+	// does. If the fake always opened one, the file-less branch would be tested
+	// by nothing but the session package's own tests.
+	if model.SelfContained(action.ToolName()) {
+		tc := model.ToolCall{Number: len(f.opens) + 1, Action: action}
+		f.opens = append(f.opens, fakeOpen{turn: turn, idx: idx, action: action, tc: tc})
+		return tc, nil
+	}
 	dir, err := os.MkdirTemp(f.dir, "call-")
 	if err != nil {
 		return model.ToolCall{}, err
@@ -114,6 +123,8 @@ func (s *spyEnv) seenWriters() []io.Writer {
 	defer s.mu.Unlock()
 	return append([]io.Writer(nil), s.writers...)
 }
+
+func (s *spyEnv) WorkingDir() string { return s.inner.WorkingDir() }
 
 func (s *spyEnv) TemplateVars() map[string]any { return s.inner.TemplateVars() }
 func (s *spyEnv) Serialize() map[string]any    { return s.inner.Serialize() }

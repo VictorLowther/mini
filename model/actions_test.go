@@ -269,22 +269,37 @@ func TestToolSetRenderingsAgree(t *testing.T) {
 			t.Errorf("%s: %d schemas for %d names", name, len(set.schemas()), len(set.Names()))
 		}
 	}
-	// The spawn tool and its send partner belong to a top-level session only:
-	// a subagent cannot recurse, and cannot send either because the agent jobs a
-	// send targets are exactly the things a subagent cannot create (§5.6, §9.11).
-	if !TopLevelTools().Has(ToolAgent) || !TopLevelTools().Has(ToolJobSend) {
-		t.Error("a top-level session is missing the subagent tools")
+	// `agent` is the only tool withheld from a subagent, and the rule is pinned
+	// generally rather than per-tool so a sixth tool cannot be hidden by
+	// accident. A subagent cannot recurse; everything else it can do, it is told
+	// it can do (§5.6, and the reversal recorded at model/tools.go:56-70).
+	if !TopLevelTools().Has(ToolAgent) {
+		t.Error("a top-level session is missing the spawn tool")
 	}
-	if SubagentTools().Has(ToolAgent) || SubagentTools().Has(ToolJobSend) {
-		t.Error("a subagent was offered a tool that only makes sense for a parent")
+	if SubagentTools().Has(ToolAgent) {
+		t.Error("a subagent was offered the spawn tool")
 	}
-	if !SubagentTools().Has(ToolJobs) || !SubagentTools().Has(ToolJobKill) {
-		t.Error("a subagent lost the job tools it needs for its own background work")
+	for _, tool := range TopLevelTools() {
+		if tool.Name == ToolAgent {
+			continue
+		}
+		if !SubagentTools().Has(tool.Name) {
+			t.Errorf("a subagent is missing %q, which is not the spawn tool", tool.Name)
+		}
+	}
+	// `job_send` is the case the old rule removed, so it is named explicitly:
+	// a subagent is offered it today even though it can create no agent-kind job,
+	// because the restriction is temporary and the description states it.
+	if !SubagentTools().Has(ToolJobSend) {
+		t.Error("a subagent was refused job_send, which the general rule allows")
+	}
+	if !SubagentTools().Has(ToolRead) {
+		t.Error("a subagent was refused read, which would leave it reading through bash")
 	}
 }
 
 // TestNeedsConfirmationCoversDelegation pins the gate's shape now that there are
-// five tools. Spawning belongs with bash because a subagent is the same act -
+// six tools. Spawning belongs with bash because a subagent is the same act -
 // starting work - with a wider reach and nothing visible until the report lands.
 // The three job tools stay ungated on the reasoning that already covers
 // job_kill: they can begin nothing, so prompting for them makes the mitigation

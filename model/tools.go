@@ -32,6 +32,18 @@ type Tool struct {
 	Name   string
 	Brief  string
 	Schema map[string]any
+	// SelfContained marks a tool whose entire result is the string it returns:
+	// nothing keeps running, nothing streams, and the observation the loop hands
+	// back IS the whole answer. It decides whether the call needs a result file
+	// at all (see agent.Loop.runCalls), and it is a property of the tool rather
+	// than a branch on its name for the same reason the rest of ToolSet is - a
+	// tool added to TopLevelTools picks the right behaviour here by declaring it.
+	//
+	// bash is the case that cannot have this bit: its child needs an fd at spawn,
+	// so the file exists before anyone knows how big the answer will be.
+	// `read` is the case that can: it runs in-process and knows the whole answer
+	// before anything is written (docs/read-tool-survey.md §6.4).
+	SelfContained bool
 }
 
 // TopLevelTools is what a session started by a human is offered. The spawn tool
@@ -41,6 +53,7 @@ type Tool struct {
 func TopLevelTools() ToolSet {
 	return ToolSet{
 		Tool{Name: ToolBash, Brief: "run a bash command; long work moves to the background instead of being killed", Schema: BASH_TOOL},
+		Tool{Name: ToolRead, Brief: "read a file by line or byte range; the first 100 lines by default", Schema: READ_TOOL, SelfContained: true},
 		Tool{Name: ToolJobs, Brief: "list this session's jobs and where their output is accumulating", Schema: JOBS_TOOL},
 		Tool{Name: ToolJobKill, Brief: "end a job, or all of them", Schema: JOB_KILL_TOOL},
 		Tool{Name: ToolAgent, Brief: "delegate one task to a subagent, then wait for its report", Schema: AGENT_TOOL},
@@ -49,29 +62,34 @@ func TopLevelTools() ToolSet {
 }
 
 // SubagentTools is what a session spawned by another session is offered: every
-// tool a top-level session has except the two that only make sense for a session
-// that can have children.
+// tool a top-level session has except the one that lets it have children.
 //
 // Dropping the spawn tool is the ruling (§5.6) - a subagent that cannot see the
 // capability cannot reach for it, and there is no refusal for it to retry past.
-// Dropping `job_send` is the same argument one step on, and worth stating
-// because it is not in the ruling's words: sends are addressed to agent-kind
-// jobs, sends come from a session's own registry, and a subagent can create no
-// agent jobs at all. So it is a tool with no possible target - and a tool with
-// no possible target is one the model should not be told exists, for exactly the
-// reason §5.6 gives for hiding the spawn tool rather than refusing it.
 //
-// That second half rests on a fact about the registry and not on the ruling, so it
-// is dated: `job_send` is job-general by §9.11, and the only reason nothing is
-// left to send to is that subagents are the only kind accepting input today. When
-// an interactive command grows a readable stdin, a subagent's own background jobs
-// become legal targets and this omission has to be re-decided rather than
-// inherited - which is the other half of why the description is written about jobs
-// in the first place.
+// It used to drop `job_send` too, on the argument that a subagent can create no
+// agent-kind jobs, so the tool "has no possible target". That reasoning is
+// superseded, deliberately, by the rule it was written against: **`agent` is the
+// only tool withheld from a subagent**, and any future exception has to be stated
+// rather than inferred the way this one was. Two things carried the decision.
+// Per-kind filtering is the drift `ToolSet` exists to remove, and the target-less
+// state is temporary: the day a background command grows a readable stdin, a
+// subagent's own jobs become legal targets and a withheld tool would be the bug.
+//
+// The consequence is stated rather than hidden: today a subagent can be offered
+// `job_send` and be refused by it. That is the shape §5.6 warns about - a tool in
+// the array the call cannot use - and it is accepted because `job_send`'s own
+// description already states the restriction as a restriction rather than as the
+// tool's identity, so the refusal arrives with a reason the parent's registry
+// knows how to explain, rather than as a missing capability the model guesses at.
+//
+// `read` is advertised because a subagent's work is mostly reading, and because
+// withholding it would leave a child doing 65% of its I/O through bash - the file
+// per read (§2 of docs/read-tool-survey.md) multiplied by every child in the run.
 func SubagentTools() ToolSet {
 	set := ToolSet{}
 	for _, t := range TopLevelTools() {
-		if t.Name == ToolAgent || t.Name == ToolJobSend {
+		if t.Name == ToolAgent {
 			continue
 		}
 		set = append(set, t)
@@ -236,4 +254,17 @@ var JOB_SEND_TOOL = map[string]any{
 			"required": []string{"id", "text"},
 		},
 	},
+}
+
+// SelfContained reports whether a tool's result needs no result file. It reads the
+// advertised set rather than a name so that the bit declared beside the schema is
+// the only place the answer is written; the top-level set is the lookup because a
+// subagent's set differs by membership, never by a tool's own properties.
+func SelfContained(name string) bool {
+	for _, t := range TopLevelTools() {
+		if t.Name == name {
+			return t.SelfContained
+		}
+	}
+	return false
 }

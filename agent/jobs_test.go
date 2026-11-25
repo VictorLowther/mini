@@ -41,6 +41,8 @@ func (d *deadlineEnv) Execute(ctx context.Context, command, cwd string, sink io.
 // fake that cannot host a prompt. It used to return nil and the gap rendered
 // those lines as empty strings, which is precisely the silence strictness
 // exists to remove.
+func (d *deadlineEnv) WorkingDir() string { return "" }
+
 func (d *deadlineEnv) TemplateVars() map[string]any {
 	return map[string]any{
 		"system": "TestOS", "machine": "test", "release": "1.0", "version": "test",

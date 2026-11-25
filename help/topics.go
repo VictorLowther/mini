@@ -101,7 +101,34 @@ rules are stricter than they look, on purpose:
 An empty whitelist and no whitelist are the same answer to the code — ask about
 everything — but only one of them is legible to a reader, which is why the shipped
 config writes ` + "`[]`" + ` out. A mode value that is not one of the three above is rejected
-at startup rather than silently disabling the prompts.`,
+at startup rather than silently disabling the prompts.
+
+Reading files (agent.read_allow, agent.read_deny, agent.read_outside_workspace)
+
+The ` + "`read`" + ` tool is governed by paths rather than command text, so it has its own
+lists. ` + "`~`" + ` is expanded, a relative entry is relative to the working directory, and
+an entry naming a directory covers everything under it. Matching happens after
+symlinks are resolved, so an entry names the file that will be opened rather than
+the spelling used to reach it.
+
+  - a read_deny entry refuses, and the only thing that re-opens it is a read_allow
+    entry nested inside it: deny ~/.aws plus allow ~/.aws/config reads that one
+    file and nothing else in the directory;
+  - read_allow can also add a root outside the working directory — it is a
+    whitelist, not only a carve-out;
+  - read_outside_workspace says what to do with a file in none of the above:
+    ask (the default) prompts in confirm mode, deny refuses it, allow is silent.
+
+The working directory, this program's own state directory (where command output
+files live, which the jobs listing tells the model to read) and every skill
+directory are readable without being listed.
+
+WHAT THIS DOES NOT COVER: the shell. ` + "`read`" + ` obeys these lists and ` + "`cat`" + ` does not,
+because mini has no OS sandbox to put the same lists into yet — the way zero and
+codex make a deny mean cannot rather than should-not. Until that exists, treat
+read_deny as a policy the agent is held to and a record of what you wanted, not
+as a protection against a model that goes looking elsewhere. The refusal the model
+gets says so, and tells it not to try the other door.`,
 	},
 	{
 		Name:    "jobs",

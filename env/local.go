@@ -104,6 +104,17 @@ func (l *Local) recoveredPanic(rec any, command, dir string) Result {
 	}
 }
 
+// WorkingDir is the directory commands start in, which is the directory a
+// relative path names. Local's files are the process's files, so this is the
+// same answer Execute gives itself; see the Environment contract.
+func (l *Local) WorkingDir() string {
+	dir := l.CWD
+	if dir == "" {
+		dir, _ = os.Getwd()
+	}
+	return dir
+}
+
 // Execute runs one command and returns its Result. The only Go error it
 // returns is the caller's context cancellation, which the agent turns into a
 // user interruption; timeouts come back as a partial-output Result.

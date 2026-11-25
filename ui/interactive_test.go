@@ -3,6 +3,8 @@ package ui
 import (
 	"bytes"
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -614,4 +616,63 @@ func observationsOf(l *agent.Loop) []model.Message {
 		}
 	}
 	return out
+}
+
+// The read gate, as a table. What is being pinned is the division of labour: the
+// policy says ask, the gate asks; the policy says deny, the gate stays out of it
+// because the tool refuses and a prompt would offer a yes the policy forbids.
+func TestReadGateAsksOnlyWhatThePolicyAsksFor(t *testing.T) {
+	dir := t.TempDir()
+	inside := filepath.Join(dir, "in.txt")
+	outside := filepath.Join(t.TempDir(), "out.txt")
+	for _, f := range []string{inside, outside} {
+		if err := os.WriteFile(f, []byte("x\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	readOf := func(path string) model.Action {
+		return model.Action{Tool: model.ToolRead, Command: path, Args: map[string]any{"path": path}}
+	}
+
+	tests := []struct {
+		name    string
+		mode    string
+		outside string
+		path    string
+		wantAsk bool
+		wantWhy string
+	}{
+		{"inside the workspace is free", "confirm", "ask", inside, false, ""},
+		{"outside asks in confirm mode", "confirm", "ask", outside, true, "outside the working directory"},
+		{"yolo asks nothing, whatever the policy says", "yolo", "ask", outside, false, ""},
+		{"human mode asks nothing", "human", "ask", outside, false, ""},
+		{"allow mode reads it silently", "confirm", "allow", outside, false, ""},
+		{"deny mode is the tool's business, not a prompt", "confirm", "deny", outside, false, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			policy, err := model.NewPathPolicy(dir, nil, nil, nil, tt.outside)
+			if err != nil {
+				t.Fatal(err)
+			}
+			h := &Interactive{
+				Cfg:  newConfig(tt.mode),
+				Loop: &agent.Loop{Env: &env.Local{CWD: dir}, Paths: policy},
+			}
+			ask, why := h.shouldAsk(readOf(tt.path))
+			if ask != tt.wantAsk {
+				t.Errorf("shouldAsk(%s) = %v (%q), want %v", tt.path, ask, why, tt.wantAsk)
+			}
+			if tt.wantWhy != "" && !strings.Contains(why, tt.wantWhy) {
+				t.Errorf("reason = %q, want it to mention %q", why, tt.wantWhy)
+			}
+		})
+	}
+
+	// A session with no policy configured must not gain a prompt just because a
+	// new tool exists.
+	h := &Interactive{Cfg: newConfig("confirm"), Loop: &agent.Loop{Env: &env.Local{CWD: dir}}}
+	if ask, why := h.shouldAsk(readOf(outside)); ask {
+		t.Errorf("an unconfigured policy prompted: %q", why)
+	}
 }

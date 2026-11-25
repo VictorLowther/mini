@@ -30,11 +30,14 @@ func reject(t *testing.T, set ToolSet, name, arguments string) string {
 // guessing three times in a row used to end the run.
 func TestRejectionTeachesTheRepair(t *testing.T) {
 	set := TopLevelTools()
+	// The list itself is pinned by TestToolSetRenderingsAgree; what belongs in
+	// this test is the sentence, so the names are joined from the same set the
+	// rejection is built from rather than written out a second time.
+	offered := "The tools you were offered are: " + strings.Join(set.Names(), ", ") + "."
 	for _, tt := range []struct {
 		name, args, want, wantNot string
 	}{
-		{"python", `{"code":"print(1)"}`,
-			"The tools you were offered are: agent, bash, job_kill, job_send, jobs.", ""},
+		{"python", `{"code":"print(1)"}`, offered, ""},
 		// A near miss is worth naming outright; it is the one guess the harness
 		// can make with real confidence.
 		{"jobkill", `{"id":"j1"}`, "Did you mean `job_kill`?", ""},
@@ -78,8 +81,9 @@ func TestRejectionTeachesTheRepair(t *testing.T) {
 // side: a subagent that reaches for the spawn tool must be told the set it was
 // actually given, and must not be pointed at `agent` as a near miss.
 func TestSubagentHintNeverOffersWhatWasWithheld(t *testing.T) {
-	text := reject(t, SubagentTools(), "agent", `{"name":"x"}`)
-	if !strings.Contains(text, "The tools you were offered are: bash, job_kill, jobs.") {
+	sub := SubagentTools()
+	text := reject(t, sub, "agent", `{"name":"x"}`)
+	if want := "The tools you were offered are: " + strings.Join(sub.Names(), ", ") + "."; !strings.Contains(text, want) {
 		t.Errorf("rejection = %q, want the subagent's own set", text)
 	}
 	if strings.Contains(text, "Did you mean `agent`") {

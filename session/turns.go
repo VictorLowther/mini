@@ -232,6 +232,25 @@ VALUES (?, ?, ?, ?, ?, ?, ?, 'started', ?, ?)`,
 	return seq, nil
 }
 
+// commandArg is the argument that says what a call was about, per tool, and it
+// must keep matching parseToolCallActions (model/actions.go) or the ledger row
+// born at record time disagrees with the action that actually ran: bash is
+// addressed by its command text, `read` by a path, and the job tools by a job id.
+func commandArg(tool string) string {
+	switch tool {
+	case "read":
+		return "path"
+	case "agent":
+		// A spawn has no single addressing argument; the parser leaves Command
+		// empty for it too, and the title carries the name.
+		return ""
+	case "", "bash":
+		return "command"
+	default:
+		return "id"
+	}
+}
+
 // slotEntry is one call to pre-allocate: the id is the server's, kept
 // verbatim (rewriting it would desync the replayed history from the server's
 // KV-cache prefix); command comes from the call's arguments when they parse
@@ -282,7 +301,7 @@ func toolCallEntries(m model.Message, actions []model.Action) []slotEntry {
 				e.name, _ = fn["name"].(string)
 				var args map[string]any
 				if err := json.Unmarshal([]byte(asText(fn["arguments"])), &args); err == nil {
-					e.command, _ = args["command"].(string)
+					e.command, _ = args[commandArg(e.name)].(string)
 				}
 			}
 			if e.name == "" {

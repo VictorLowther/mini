@@ -605,17 +605,21 @@ func TestToolSetFollowsSessionKind(t *testing.T) {
 	if got, want := strings.Join(child.Loop.Tools.Names(), ","), strings.Join(csushi.Tools.Names(), ","); got != want {
 		t.Errorf("the child's prompt set %q differs from its request set %q", got, want)
 	}
-	// The two-level tree, seen from the tool sets rather than the store: only the
-	// parent is offered the spawn tool and the send that follows it, and the
-	// child keeps the job tools it needs for its own background work.
+	// The two-level tree, seen from the tool sets rather than the store: `agent`
+	// is the ONLY tool withheld from a child (docs/read-tool-survey.md §8, item 4),
+	// so the child keeps the send - even though it can create nothing today that
+	// the send targets - and it keeps `read`, without which two thirds of a
+	// subagent's file access would go through bash and leave a result file behind.
 	if !parent.Loop.Tools.Has(model.ToolAgent) {
 		t.Error("the parent was not offered the spawn tool")
 	}
-	if child.Loop.Tools.Has(model.ToolAgent) || child.Loop.Tools.Has(model.ToolJobSend) {
-		t.Error("a subagent was offered the spawn tool, or a send with no possible target")
+	if child.Loop.Tools.Has(model.ToolAgent) {
+		t.Error("a subagent was offered the spawn tool, so it could recurse")
 	}
-	if !child.Loop.Tools.Has(model.ToolBash) || !child.Loop.Tools.Has(model.ToolJobs) {
-		t.Error("a subagent lost a tool it needs")
+	for _, name := range []string{model.ToolBash, model.ToolRead, model.ToolJobs, model.ToolJobKill, model.ToolJobSend} {
+		if !child.Loop.Tools.Has(name) {
+			t.Errorf("a subagent was not offered %q, which is not the spawn tool", name)
+		}
 	}
 }
 

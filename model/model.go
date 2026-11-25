@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/VictorLowther/mini/env"
@@ -28,6 +29,7 @@ const (
 	// implementation of spawning ships with subagents able to spawn.
 	ToolAgent   = "agent"
 	ToolBash    = "bash"
+	ToolRead    = "read"
 	ToolJobs    = "jobs"
 	ToolJobKill = "job_kill"
 	ToolJobSend = "job_send"
@@ -91,6 +93,27 @@ func (a Action) Bool(key string) bool {
 		return v != 0
 	}
 	return false
+}
+
+// Int reads an optional integer argument, forgiving the quoted spellings a model
+// produces for the same reason Bool does: "from": "120" is a range request, not a
+// type error. Anything that is not a number reads as 0, which every consumer here
+// treats as "not given" rather than as a value - a silently wrong offset would be
+// worse than a default one.
+func (a Action) Int(key string) int {
+	switch v := a.Args[key].(type) {
+	case int:
+		return v
+	case float64:
+		return int(v)
+	case string:
+		n, err := strconv.Atoi(strings.TrimSpace(v))
+		if err != nil {
+			return 0
+		}
+		return n
+	}
+	return 0
 }
 
 // ToolName is the advertised tool, defaulting to bash for actions built before
@@ -267,7 +290,79 @@ func (h *Handler) content(s string) {
 // to tell whether the loop worked, and that scaffolding is not a constraint.
 // A command that outlives its tool call needs parameters the ported agent never
 // had, and the tool description - not a reference implementation - is where the
-// model learns what this one does (docs/jobs-research.md §4).
+// model learns what this one does (docs/jobs-research.md §4).// READ_TOOL is the file-reading tool, and its description carries the parts of
+// the contract a model cannot infer from the parameter names: what the default
+// is, that the header line before the body is where the total lives, and that
+// byte and line addressing are alternatives rather than filters.
+//
+// It is also where the prompt stops sending the model into a shell to look at a
+// file. That is not decoration: every read through bash costs a result file on
+// disk that 99% of the time holds nothing the transcript does not already have
+// (docs/read-tool-survey.md §2), and `sed -n 'A,Bp'` - the idiom the system
+// prompt used to teach - cannot say how long the file was, which is the one
+// number that decides whether to keep reading.
+var READ_TOOL = map[string]any{
+	"type": "function",
+	"function": map[string]any{
+		"name": ToolRead,
+		"description": "Read a file. With no arguments it returns the first 100 " +
+			"lines, which is the whole observation window, so a default read is " +
+			"complete rather than cut off mid-file. The answer is one header " +
+			"line - `read {from}-{to} / {total} lines` - and then the file's " +
+			"own text: no line numbers, no reformatting, exactly what `grep -n` " +
+			"and `sed` will match. Ask for a later window with from/count " +
+			"(lines are 1-based), or the end of it with tail: true, which is " +
+			"the right call for a job log. A header whose `to` is below the " +
+			"total means more lines exist and the marker names the `from` that " +
+			"gets them; a range past the end of the file is an answer naming " +
+			"the total, not an error. Line ranges and byte ranges are " +
+			"alternatives: byte_offset (0-based) with byte_count reads a slice " +
+			"of the file, which is what to reach for when one line is too long " +
+			"to fit a window, and passing both kinds of range is refused " +
+			"rather than silently decided. Directories, named pipes, devices " +
+			"and binary files are refused with the reason - use bash for " +
+			"those, and use grep or find to locate rather than to read. A path " +
+			"the user has placed off limits comes back refused: do not go " +
+			"around it through bash, which is not covered by the same rule " +
+			"yet, say so instead.",
+		"parameters": map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"path": map[string]any{
+					"type":        "string",
+					"description": "The file to read. A relative path resolves against the session's working directory, the same one a command would run in.",
+				},
+				"from": map[string]any{
+					"type":        "integer",
+					"minimum":     1,
+					"description": "1-based line to start at. Omit for the start of the file, or set it to a line you got from grep -n or a header's continue marker.",
+				},
+				"count": map[string]any{
+					"type":        "integer",
+					"minimum":     1,
+					"description": "How many lines to return. Defaults to 100, which is the observation window: asking for more than that is asking to be truncated.",
+				},
+				"tail": map[string]any{
+					"type":        "boolean",
+					"description": "Return the last `count` lines instead of the first. For logs and transcripts, where the interesting end is the end.",
+				},
+				"byte_offset": map[string]any{
+					"type":        "integer",
+					"minimum":     0,
+					"description": "0-based byte offset to start at, for reading a slice of a file whose lines are too long for a window. Use instead of from/count, never with them.",
+				},
+				"byte_count": map[string]any{
+					"type":        "integer",
+					"minimum":     1,
+					"maximum":     MaxByteChunk,
+					"description": "How many bytes to return with byte_offset. Defaults to 10000 and is capped at 65536; page further with the byte_offset the marker names.",
+				},
+			},
+			"required": []string{"path"},
+		},
+	},
+}
+
 var BASH_TOOL = map[string]any{
 	"type": "function",
 	"function": map[string]any{

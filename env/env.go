@@ -76,6 +76,18 @@ type Environment interface {
 	// the same *os.File as out is what makes the file byte-identical to
 	// `cmd > file 2>&1`; a nil out discards.
 	Execute(ctx context.Context, command, cwd string, out io.Writer) (Result, error)
+	// WorkingDir is the directory a relative path resolves against - the same
+	// one a command starts in. It exists so tools that touch the filesystem
+	// without a shell (the `read` tool) agree with the shell about what `src/x.go`
+	// means: two ways to name a file and one answer about where it lives is the
+	// drift this interface already exists to prevent.
+	//
+	// yagni: `read` opens the harness's own filesystem, so an Environment whose
+	// files are not the process's files (a container) MUST grow a read seam of
+	// its own before `read` is correct inside it - a WorkingDir it answers alone
+	// is not enough. Nothing in the tree can reach that case today: Environment
+	// has one implementation, env.Local.
+	WorkingDir() string
 	TemplateVars() map[string]any
 	Serialize() map[string]any
 }

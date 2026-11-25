@@ -67,6 +67,20 @@ func (s *Session) OpenToolCall(msg model.Message, idx int, action model.Action) 
 	} else if err != nil {
 		return model.ToolCall{}, fmt.Errorf("session store: find tool call: %w", err)
 	}
+	// A self-contained tool's whole result is the string it returns, so it needs
+	// no file: `read` has the answer in hand before anything is written, and one
+	// inode per read is 4 KB of APFS block floor for bytes the transcript already
+	// holds (docs/read-tool-survey.md §2, §6.4). The row is still allocated - it is
+	// the ledger's record of the call and the slot's ordering key, and dropping it
+	// would leave the pre-allocated transcript slot pointing at nothing.
+	//
+	// Nothing downstream may assume a path here: the observation guard is
+	// `tc.File != nil`, and CompleteToolCall takes the numbers the loop measured
+	// rather than the file's size.
+	if model.SelfContained(action.ToolName()) {
+		return model.ToolCall{Number: tcno, Action: action}, nil
+	}
+
 	// The file comes after the row, in this order so a failure never leaves
 	// a row pointing at nothing. An on-demand row is deleted again; a slot's
 	// row is not: its transcript placeholder is already committed, and the
