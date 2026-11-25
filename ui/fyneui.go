@@ -1049,10 +1049,11 @@ func (g *GUI) RunStats() string {
 
 // liveJobs is the count the window paints: the registry's answer as the last read
 // left it. It never blocks, and that is the whole point - it is read on the paint
-// path, once per streaming flush and once per label refresh, and it used to wait:
-// not on SQLite's write lock - a WAL read never waits for a writer, measured at 0ms
-// against a foreign writer - but on the store's single pooled connection, which an
-// in-flight write occupies. A footer that asked the store on every flush was a window
+// path, once per streaming flush and once per label refresh, and a query is a
+// statement with a disk behind it. It used to wait outright, too - not on SQLite's
+// write lock, since a WAL read never waits for a writer (measured at 0ms against a
+// foreign writer), but on the one connection the pool then had, which an in-flight
+// write occupied. Either way a footer asking the store on every flush was a window
 // that stopped answering the mouse while a turn was talking, which is what this used
 // to be.
 //

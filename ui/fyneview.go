@@ -943,10 +943,10 @@ func (v *guiView) appendBlock(b block) {
 // A card that tracks live work has to ask something outside the window about it: the
 // registry for a job row, the disk for the log a command is still writing. That is
 // split in three, because none of it belongs on the thread that paints and answers
-// the mouse: each query used to queue behind whatever the runs were writing on the
-// store's single pooled connection (WAL readers do not wait for a writer, but a
-// one-connection Go pool makes them), and a result file is as large as the command
-// has made it - see model.LiveView for what that cost per second.
+// the mouse: a job row is a query and a result file is as large as the command has
+// made it - see model.LiveView for what that used to cost every second - and a store
+// that a second process can hold the write lock on for thirty seconds (session.Open's
+// busy_timeout) is not a thing to wait on between two clicks.
 //
 //	cardAsks   on the canvas: which cards are live, and what each will have to read
 //	readCards  on any goroutine: the only I/O

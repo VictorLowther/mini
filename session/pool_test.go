@@ -16,16 +16,14 @@ import (
 	"github.com/VictorLowther/mini/model"
 )
 
-// The store's pool holds exactly one connection. Two properties are worth pinning, and
-// both are easy to lose by accident. The DSN's _pragma reaches **every** connection the
-// driver opens - journal_mode is a property of the file, but foreign_keys and
-// synchronous are per-connection, and a connection with FKs off would silently stop the
-// cascades Delete relies on and leak result directories forever. And the cap does what it
-// is there for: a read cannot overtake a write that has been issued. That is a behaviour
-// rather than a requirement - the wake path is ordered by a signal sent only after the
-// firing has been written, which is what TestCommittedWriteIsVisibleOnEveryConnection
-// shows - so this file is what would have to be re-argued before the pool were widened,
-// not what forbids it.
+// The store's pool is bounded as a resource, not as a lock - see the comment on
+// SetMaxOpenConns in store.go, which now names where ordering actually comes from. What
+// is worth pinning about the pool is therefore what a pool *owes* correctness: the DSN's
+// _pragma must reach **every** connection the driver opens, because journal_mode is a
+// property of the file while foreign_keys and synchronous are per-connection, and a
+// connection that came up with FKs off would silently stop the cascades Delete depends on
+// and leak result directories forever. Plus the two visibility facts the wake path leans
+// on: a committed write is never missed, and a reader never waits on a writer.
 
 func TestEveryConnectionGetsItsPragmas(t *testing.T) {
 	s, _ := openStore(t)
@@ -101,22 +99,15 @@ func TestCascadeHoldsAcrossThePool(t *testing.T) {
 	}
 }
 
-// What the cap actually does, measured rather than described: a read issued after a
-// write has been issued cannot run ahead of it. With several connections the same read
-// answers from the pre-write snapshot and returns immediately.
+// Two properties a pool of several has to keep, since the pool no longer exists to
+// cover for anything.
 //
-// This is behaviour, not something the wake path depends on. That path is ordered by a
-// signal sent only after the firing has been written (job/local.go: "say so after the
-// write and never before"), and the woken waiter re-reads the store rather than trusting
-// the hint, so its read is causally downstream of the write and sees it at any pool size.
-// What this does cover is the polls that are *not* downstream of a signal: a boundary
-// draining the queue just before a signal lands delivers the wake a turn later, off a row
-// that is still there and still owed. Late, not lost.
-//
-// The cost of the cap is the flip side - reads that could have run concurrently wait for
-// the pool - which is why ui/shell.go moved them off the thread that answers the mouse
-// rather than widening the pool to spare them.
-func TestReadIsSerializedBehindAnIssuedWrite(t *testing.T) {
+// A read issued during an open write transaction returns immediately, against the
+// pre-write snapshot. That is WAL working as designed - readers never wait for a writer -
+// and it is the reason a pool size was never a legitimate way to order a read after a
+// write: the ordering the wake path needs comes from the signal being raised *after* the
+// write returns (job/local.go), not from the pool.
+func TestReadDoesNotWaitForAWriteTransaction(t *testing.T) {
 	s, _ := openStore(t)
 	sess := newSession(t, s)
 	tx, err := s.db.Begin()
@@ -144,16 +135,16 @@ func TestReadIsSerializedBehindAnIssuedWrite(t *testing.T) {
 	}
 	wait := time.Since(begin)
 	<-release
-
-	if wait < held {
-		t.Errorf("the read returned in %s, ahead of a write issued before it: the cap is no "+
-			"longer serializing the pool", wait.Round(time.Millisecond))
+	if wait >= held {
+		t.Errorf("the read waited %s for an open write transaction: readers are not meant to "+
+			"queue behind writers, and nothing may depend on them doing so",
+			wait.Round(time.Millisecond))
 	}
 }
 
-// And the guarantee that holds at any pool size, recorded because it is the one the
-// wake ordering could be rebuilt on instead: once a write has returned from Exec, no
-// read on any connection misses it.
+// And the half that makes the signal-after-write ordering sufficient: once a write has
+// returned, no read on any connection can miss it. This is the property a woken waiter
+// re-reading the store actually stands on.
 func TestCommittedWriteIsVisibleOnEveryConnection(t *testing.T) {
 	s, _ := openStore(t)
 	if _, err := s.db.Exec(`CREATE TABLE vis (k INTEGER PRIMARY KEY)`); err != nil {

@@ -3939,49 +3939,62 @@ the stat-only steady state by making the log unreadable, and `TestLiveViewMatche
 that bounding the read did not change what it shows.
 
 
-### 8.28 The store's one connection: the stated reason is wrong, the cap is right
+### 8.28 The store's pool: two false justifications, and where ordering really lives
 
-§8.27 blamed the window's stalls on `session.Open`'s `SetMaxOpenConns(1)`, repeating the
-comment there - "multiple pool connections interleaving writes/checkpoints desync the
-WAL header (crush's scar)". The maintainer called that reasoning suspect, and it is:
-measured here it does not happen. 8 writers x 200 inserts against 8 readers x 400 counts
-over 4 connections leaves `integrity_check` ok, a clean checkpoint and no lost rows, and
-WAL readers do not wait for writers at all - against another process holding the write
-lock, a read returns in 0ms while a write waits the whole `busy_timeout` (thirty seconds)
-and then fails with "database is locked". So the cap *was* the serialization: a read
-issued while a write transaction was open waited 402ms for the pool, against ~1ms with a
-pool of two.
+The tab bar investigation made `SetMaxOpenConns(1)` a live question, and it took three
+tries to get it right. The setting now bounds a resource instead of pretending to be a
+lock.
 
-It was then raised to four, and reverted - though not for the reason the first draft of
-this section gave, which overstated it. That draft claimed a boundary reading
-`UndeliveredFirings` during an in-flight insert would end a run without reporting a job it
-owed. It would not, and the code already says why: `job/local.go` records the firing and
-only then calls `OnFiring` - "say so after the write and never before" - and the woken
-waiter re-reads the store rather than trusting the hint. A read issued after a write
-returned sees it at any pool size: 5000 write-then-read pairs across a wider pool, not one
-stale read. So the honest worst case of several connections is a poll that is not
-downstream of such a signal - a boundary draining the queue a moment before a signal lands,
-delivering that wake **a turn later, off a row that is still there and still owed** - plus
-a quit guard that can under-count one in-flight transition and skip its second press.
-Late, not lost.
+**Justification one, inherited and false.** The comment read "multiple pool connections
+interleaving writes/checkpoints desync the WAL header (crush's scar)". Measured against
+this driver and this schema: 8 writers × 200 inserts against 8 readers × 400 counts over
+several connections, `PRAGMA integrity_check` → ok, `wal_checkpoint` clean, no lost rows.
+The claim is about another program and does not hold here.
 
-The cap is kept on that narrower basis, which is what its comment now says. The wider pool
-buys nothing any more, since every store read has left the thread that answers the mouse,
-while one connection spares anyone reading this package an audit of which of its several
-polls (`working()`, `Deletable`, `holding()`, the pending-card reads) are signal-ordered
-and which merely usually win the race. Widening it is a real option; it is an audit rather
-than a revert. `TestReadIsSerializedBehindAnIssuedWrite` is the test that would have to be
-re-argued, not the one that forbids it - and `agent`'s
-`TestStepBoundaryDeliversAnUnseenEnding`, which failed twice under load while the cap was
-raised, is now known to be innocent of it: the wake path does not depend on that
-serialization, so the likelier reading is a test with real subprocesses on a busy machine.
+**Justification two, mine and also false.** Having disproved the first, I raised the pool,
+reverted it, and argued the cap was load-bearing for the job wake: a monitor's `INSERT`
+versus the step boundary's `UndeliveredFirings`, two goroutines, no channel. Wrong twice
+over. `job/local.go` raises `OnFiring` only *after* the firing is written - "say so after
+the write and never before: a hint that arrives before the row it describes would be a
+wake that finds nothing" - so the woken read is causally downstream of the write, and a
+read issued after a write returned sees it every time: 5000 write-then-read pairs, no
+stale read. And a pool size was never a defensible answer anyway, because the store's own
+stance is that **N processes write this file**; ordering that cannot survive a second
+process was never ordering at all.
 
-`session/pool_test.go` holds the measurements down: the pragmas reach every connection the
-driver opens (without `foreign_keys` on each one the cascades `Delete` depends on stop
+What a pool cap actually does as a "safeguard" is three unlovely things: it serializes
+reads WAL is designed to run concurrently, its wait has no timeout (busy_timeout answers
+lock contention; waiting for a connection is not that - one held `Rows` starves every
+other caller in the process, which is why `Delete` and the gc sweep each carry a
+`rows.Close()` that exists only because of the cap), and it makes an invariant invisible
+by living in a comment about connections.
+
+So the pool is four, bounded for one reason: every connection can hold a WAL snapshot, and
+a long-lived reader is what makes a checkpoint report busy and `-wal` keep growing. The
+ordering, named where it is actually asserted:
+
+- **A signal raised after the write** - the wake path (job/local.go).
+- **One owner for a sequence** - `job.Manager.ClaimFirings` documents itself as
+  at-most-once "a property of the queue rather than a protocol between consumers", but the
+  read-then-mark is two statements with nothing between them, and what makes it true today
+  is that the hold and the boundary drain both run on the agent goroutine. **If a second
+  consumer ever appears, that is the site needing a transaction** - SQLite's nearest thing
+  to a table lock is `BEGIN IMMEDIATE`, which the settings and turn writers already use. A
+  single-statement claim (`UPDATE ... WHERE id IN (SELECT ... LIMIT n) RETURNING`) would
+  also do it, at the cost of turning today's "crash between inject and mark re-delivers"
+  into "crash between claim and inject loses the wake" - a trade worth making deliberately
+  rather than by accident.
+- **Single statements where a value is allocated or compared** - `UPDATE ... RETURNING
+  next_tcno`, `UPDATE jobs ... WHERE state = 'running' RETURNING`.
+
+`session/pool_test.go` pins what a pool of several owes correctness: `_pragma` reaches
+every connection the driver opens (without `foreign_keys` on each one, the cascades stop
 cascading and result directories leak forever), the cascade still fires when the delete
 lands on a different connection from the inserts, a committed write is visible on every
-connection (2000 pairs), what the cap does to a read racing an issued write, and the
-read/write asymmetry against a foreign writer.
+connection, and a reader does not wait on a writer. `agent`'s
+`TestStepBoundaryDeliversAnUnseenEnding`, which failed twice under load while the cap was
+raised, is exonerated: nothing in the wake path depends on the serialization, so real
+subprocesses on a busy machine is the better reading.
 
 ### 8.29 Session ▸ Skills was a photograph of the moment the window opened
 

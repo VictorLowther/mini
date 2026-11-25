@@ -244,35 +244,43 @@ func Open(path, tcrBase string) (*Store, error) {
 	if err != nil {
 		return nil, fmt.Errorf("session store: open: %w", err)
 	}
-	// One connection for the whole pool, which serializes every statement this
-	// process issues. Not for the reason this comment used to give: "multiple pool
-	// connections interleaving writes/checkpoints desync the WAL header" was measured
-	// here and does not happen (8 writers x 200 inserts against 8 readers x 400 counts
-	// over 4 connections: integrity_check ok, clean checkpoint, no lost rows), and WAL
-	// readers never wait for a writer at all - against another process holding the
-	// write lock, a read returns in 0ms while a write waits the full busy_timeout and
-	// fails.
+	// A small pool, bounded as a resource and not as a lock.
 	//
-	// Nor does anything important depend on it. The one ordering that looks like it
-	// does is the job wake, and that is built to be causal rather than lucky:
-	// job/local.go records the firing and only then calls OnFiring - "say so after the
-	// write and never before" - and the woken waiter re-reads the store instead of
-	// trusting the hint. A read issued after a write returned was measured to see it:
-	// 5000 write-then-read pairs across a wider pool, no stale read. So the worst case
-	// of several connections is a *poll* that is not downstream of such a signal - a
-	// boundary draining the queue a moment before the signal lands, delivering the wake
-	// a turn later off a row that is still there and still owed, or the quit guard
-	// under-counting one in-flight transition and skipping its second press. Late, not
-	// lost.
+	// This setting has carried two false justifications, both now measured. The first:
+	// "multiple pool connections interleaving writes/checkpoints desync the WAL
+	// header" - 8 writers x 200 inserts against 8 readers x 400 counts over several
+	// connections leaves integrity_check ok, a clean checkpoint and no lost rows. The
+	// second, mine: that the wake path needs one connection to order a monitor's
+	// INSERT against the step boundary's read - it does not, because job/local.go
+	// raises its signal only after the firing has been written ("say so after the
+	// write and never before") and the woken waiter re-reads rather than trusting the
+	// hint, and a read issued after a write returned sees it every time (5000 pairs,
+	// no stale read; TestCommittedWriteIsVisibleOnEveryConnection).
 	//
-	// One is kept anyway, on a narrower basis than either earlier version of this
-	// comment claimed: the wider pool buys nothing any more, because ui/shell.go moved
-	// every store read off the thread that answers the mouse, and one connection spares
-	// the reader of this package an audit of which of its several polls (working(),
-	// Deletable, holding(), the pending-card reads) are signal-ordered and which merely
-	// usually win the race. A pool of several is safe for the wake path specifically;
-	// the rest would have to be shown, not assumed.
-	db.SetMaxOpenConns(1)
+	// A pool size is not a synchronization primitive and should not be reasoned about
+	// as one: it serializes reads that WAL is designed to let run concurrently, its
+	// wait has no timeout at all (busy_timeout answers lock contention, and a wait for
+	// a connection is not that), and one held Rows starves every other caller in the
+	// process - which is why Delete and the gc sweep each carry a rows.Close() that
+	// exists only because of the cap. It also protects nothing worth protecting, since
+	// the store's own stance is that N *processes* write this file: ordering that has
+	// to hold across processes cannot come from this process's pool.
+	//
+	// So ordering lives where it is actually asserted, and belongs in one of three
+	// places: a signal sent after the write (the wake path), one owner for a sequence
+	// (job.Manager.ClaimFirings is at-most-once because the hold and the boundary drain
+	// both run on the agent goroutine - if a second consumer is ever added, THAT is the
+	// change that needs a transaction, and SQLite's answer to a table lock is
+	// BEGIN IMMEDIATE, already used by the settings and turn writers), and single
+	// statements where a value must be allocated or compared atomically
+	// (UPDATE ... RETURNING next_tcno, UPDATE jobs ... WHERE state = 'running').
+	//
+	// Four, as a resource bound: WAL readers hold snapshots, and a long-lived reader is
+	// what makes a checkpoint report busy and lets -wal keep growing, so the number of
+	// connections is worth keeping near the number of sessions a window holds. Writes
+	// still serialize on SQLite's write lock, which is the only serialization the schema
+	// has ever asked for.
+	db.SetMaxOpenConns(4)
 	// WAL siblings are created by the driver on the first write, so they cannot be
 	// mode-controlled at creation; and an existing store from before this change is
 	// 0644 on disk no matter what we do about new ones. Both get corrected here,
@@ -1011,7 +1019,7 @@ func (s *Store) Delete(id uuid.UUID) error {
 		kids.Close()
 		return fmt.Errorf("session store: collect subtree: %w", err)
 	}
-	kids.Close() // the single pool connection must be back before we write
+	kids.Close() // drop the read snapshot before the writes below
 
 	res, err := s.db.Exec(`DELETE FROM sessions WHERE id = ?`, id.String())
 	if err != nil {
