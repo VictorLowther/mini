@@ -246,8 +246,12 @@ func (s *Sushi) Query(ctx context.Context, msgs []Message, h *Handler) (Message,
 	if u, ok := stream.response["usage"]; ok {
 		extra["model_stats"] = u
 	}
+	// has_read travels with the error context for the same reason it travels with
+	// the system prompt: the repair instructions name tools, and naming one this
+	// session was not given teaches the model to make a call that will be refused.
 	actions, err := parseToolCallActions(stream.toolCalls, s.ErrTemplate, s.tools(), map[string]any{
 		"finish_reason": stream.finishReason,
+		"has_read":      s.tools().Has(ToolRead),
 	})
 	if err != nil {
 		// Rule 8: the FormatError message must carry the cost and the raw

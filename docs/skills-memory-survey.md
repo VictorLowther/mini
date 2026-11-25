@@ -935,7 +935,11 @@ discipline (one slice → catalog and `/skills`, so they cannot drift):
 
 Proposed block text, synthesising crush's mandate, codex's trigger rule, and
 zero's no-guessing wording, and written to mini's own voice — note that the path
-carries `cat` because mini has no read tool (constraint 4):
+carries `cat` because mini has no read tool (constraint 4) - **superseded
+2026-11-25**: `read` exists (docs/read-tool-survey.md §6), so the shipped block now
+names `read` when the session was given one and keeps `cat` for a session that was
+not (§10.4 of that doc). The constraint it worked around is gone; the reasoning that
+produced it is otherwise still sound:
 
 ```
 {{- if .skill_list}}

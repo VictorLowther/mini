@@ -86,6 +86,22 @@ func TestShippedPromptsStateTheWindow(t *testing.T) {
 			t.Logf("SYS LINE: %.160s", strings.TrimSpace(line))
 		}
 	}
+	// The turn-discipline line is the one sentence in the prompt that decides
+	// whether a second tool gets used at all. It used to demand "at least one
+	// bash tool call", which is a standing instruction to reach for the shell for
+	// every next step - including a step whose whole content is one file. Pinned
+	// in both directions because the bash form is what a session WITHOUT read
+	// still needs to be told.
+	if !strings.Contains(sys, "MUST include at least one tool call (a `bash` command or a `read`") {
+		t.Error("the turn-discipline line does not offer read as a first-class next call")
+	}
+	if strings.Contains(sys, "at least one bash tool call") {
+		t.Error("the prompt still mandates a bash call every turn while the session holds a read tool")
+	}
+	if !strings.Contains(sys, "[Or a read tool call with {\"path\": \"src/main.go\"} as arguments]") {
+		t.Error("the worked example shows only a bash call")
+	}
+
 	// The directive that replaced the wait tool. It lives in the prompt because
 	// it is about turn discipline, and it is asserted here because a model that
 	// is not told results arrive on their own will poll logs in a loop - the
@@ -171,6 +187,42 @@ func TestShippedPromptsStateTheWindow(t *testing.T) {
 			l.Tools = append(l.Tools, t)
 		}
 	}
+	sysNoRead, err := l.render("system_template", l.Cfg.SystemTemplate)
+	if err != nil {
+		t.Fatalf("render system without read: %v", err)
+	}
+	// Without the tool the obligation stays generic - "at least one tool call" is
+	// true whether the set has two members or six - and no sentence may name a
+	// tool the request array does not carry (§5.6).
+	if !strings.Contains(sysNoRead, "MUST include at least one tool call") {
+		t.Error("a session without read lost its obligation to call something")
+	}
+	for _, bad := range []string{"or a `read`", "Or a read tool call", "`read` is how you look at a file"} {
+		if strings.Contains(sysNoRead, bad) {
+			t.Errorf("the prompt names a tool this session was not given: %q", bad)
+		}
+	}
+	errTemplate := config.String(m, "model.format_error_template", "")
+	withRead, err := tpl.Render("format_error_template", errTemplate,
+		map[string]any{"finish_reason": "stop", "error": "x", "has_read": true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(withRead, "Tool: read") {
+		t.Error("the format-error repair does not show the read call shape")
+	}
+	withoutRead, err := tpl.Render("format_error_template", errTemplate,
+		map[string]any{"finish_reason": "stop", "error": "x", "has_read": false})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(withoutRead, "Tool: read") {
+		t.Error("the format-error repair offered a tool the session does not have")
+	}
+	if !strings.Contains(withoutRead, "Tool: bash") {
+		t.Error("the format-error repair lost the bash shape")
+	}
+
 	obsNoRead, err := tpl.Render("observation_template", obsSrc, l.TemplateVars())
 	if err != nil {
 		t.Fatalf("render observation without read: %v", err)

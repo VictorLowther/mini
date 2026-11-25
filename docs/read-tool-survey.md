@@ -84,7 +84,7 @@ Short version, argued in §6:
 
 ---
 
-## 2. What reads cost mini today
+## 2. What reads cost mini today (measured before the change, 2026-11-25)
 
 Both numbers below are measured, not inherited. The earlier survey
 (`docs/skills-memory-survey.md:1129-1143`) recorded 43 MB / 9 478 files on
@@ -106,7 +106,8 @@ Both numbers below are measured, not inherited. The earlier survey
 Read-only shell commands = first word in {`sed`, `grep`, `cat`, `awk`, `nl`, `wc`,
 `head`, `tail`, `ls`, `rg`}, with the `cd <dir> && ` prefix mini stamps on every
 command stripped first. Their distribution is what you would expect from an agent
-that has no read tool: `sed` 2 854 calls (8.0 MB) — almost all of them `sed -n
+with no read tool - and these are pre-change numbers, taken the morning the tool
+landed (§10): `sed` 2 854 calls (8.0 MB) — almost all of them `sed -n
 'A,Bp'`, i.e. the model hand-rolling a line range — then `grep` 2 841, `cat` 664,
 `nl` 339, `ls` 352.
 
@@ -1635,6 +1636,32 @@ cannot ask. The tests assert **both** branches, because "recommend a tool the re
 array does not carry" is the §5.6 failure expressed in prose rather than in a parser,
 and it is invisible to any test that only ever runs the default set.
 
+**Five more sentences in the system prompt were still bash-only**, and these mattered
+more than the tool descriptions, because they are the ones that decide what the model
+does on its next turn rather than what it may call:
+
+- the opening capability line read "You can execute bash commands and edit files",
+  which never mentioned reading at all;
+- the turn-discipline rule demanded "at least one **bash** tool call" while work
+  remained - a standing instruction to reach for the shell for every next step,
+  including a step whose entire content is one file;
+- the response checklist said "At least one tool call with your command";
+- the loop description ("You issue at least one command / the system executes the
+  command(s) / you write your next command(s)");
+- the worked example, which showed only a bash call.
+
+The fix is not to name `read` everywhere: every added sentence is behind
+`{{- if .has_read}}`, because a prompt that names a tool the request array does not
+carry is the §5.6 failure in prose form. That conditionality is what the tests check
+in both directions, and one of them caught a genuine violation on the first run - the
+new worked-example line had been added unconditionally, so a session without `read`
+was being shown a call shape it would have been refused for using.
+
+`model.Sushi.Query` now passes `has_read` into the format-error context as well. That
+template previously had no idea what the session was offered, which is how "Call the
+bash tool with your command" survived as the only repair instruction for a model that
+was trying to read a file.
+
 One integration that needed no change and is now pinned anyway: the Session menu's
 "which skills did this conversation actually open" is derived from the `command` column
 of every turn (`Set.Loaded`, `skills/skills.go:557`), and a read's `command` *is* its
@@ -1673,3 +1700,28 @@ have caught that as a bug in the grant rather than in the test.
 The lock that guards `Allow` is not decorative: tool calls in a batch run concurrently,
 so the grant arrives on the human's goroutine while an agent goroutine is mid-`Check`.
 `TestPathPolicyGrantIsSafeUnderReads` drives both under `-race`.
+
+**10.7 The result file had a fifth consumer, and only a resumed session met it.**
+
+§6.4 named four: the sink, the ledger, the trajectory's `raw_output`, and the
+transcript. It missed that `Session.Transcript` does not *store* the result path - it
+derives it from the `tcno` (`session/turns.go`), because result paths are derived and
+never written down so that a rewrite can't invalidate them. So on resume every completed
+call got a `tcr_path` stamped on it, including a `read`, which has no file: the
+transcript took its file branch, `ReadView` failed on a nonexistent path, and the card
+rendered `(tool result unreadable: …/3.log)` over content that was sitting in the row's
+own `view`.
+
+The live session never showed this, which is exactly why it survived the unit tests and
+the scripted end-to-end run: the loop holds the observation in memory and only the
+resume path reconstructs it from the row. A change whose whole contract is "this call has
+no file" has to be checked against the code that assumes every call has one, and that
+assumption was in a different package from all four consumers listed above.
+
+Fixed by gating the derivation on the same `model.SelfContained` predicate
+`session/calls.go` used to skip opening the file in the first place - one predicate, two
+places, so they cannot drift - and pinned by `TestTranscriptDoesNotInventAPathForARead`,
+which was confirmed to fail with the guard removed. `agent/compaction.go:389` turns out
+to need no change: its ledger of "outputs you can still go and read" already skips an
+empty path, which is right, since a read's content is inline and there is nothing to
+point at.
