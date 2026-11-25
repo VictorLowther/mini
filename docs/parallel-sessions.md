@@ -3787,6 +3787,199 @@ response data -- which is the mechanism working: a non-config allow-list nobody 
 to maintain is an allow-list that quietly stops being true.
 
 
+### 8.26 Every door in the strip opens the room it advertises
+
+Reported as: *in the tab bar, clicking on a tab or on the new session button does not
+always work.* Two causes, both silent, both in the strip - and the report was right that
+they are one complaint, because a door that opens a different room and a button that
+answers to something else both feel like a dead click. Verified against the vendored
+Fyne source rather than reasoned about, and `ui/tabclick_test.go` now clicks through the
+canvas hit-test instead of calling `Select`, which is what every earlier test in the
+package did and why none of them could see either one.
+
+**One slot, enforced by dropping the request.** Every pane the strip can hold - the "+"
+form, the reopen list, the collection list, the wizard, the settings editor - shared a
+single `picker` field, and `showPicker` kept it to one by re-selecting whatever was
+already there and returning it. So with the settings editor open, pressing the "+"
+raised the *settings editor*, returned `nil`, and DocTabs appended nothing: the "+" was
+not flaky, it was honest about a slot that was taken. `openSettings` was the same door
+swinging the other way - its guard read `sh.picker != nil && sh.picker.settings != nil`,
+which asks for the settings pane and then settles for any pane at all, because
+`showPicker` refused the one it was handed; the goroutine and the `reload()` that
+follow it then fed a view nobody ever showed. The guide had already been given a field
+of its own (§8.24's reasoning: a reference is read *beside* the settings editor), which
+is the argument that settled the general case. `sh.panes` is a registry keyed by
+`pickerPane.kind` - the pane's own tab title - and each kind is still one at a time:
+`showPane` raises the one that is open instead of stacking a second copy of the same
+form, which is the only rule the old slot actually enforced. `picker` and `helpPane`
+survive as pointers recomputed from it, so a dismiss button still has an answer when the
+front tab is not a pane at all.
+
+The consequence worth naming: closing is now `paneOf(item)` rather than two `==` tests.
+Under the old code a pane tab that nothing pointed at answered its own × with nothing,
+because `closeTab` knew only the picker and the guide - an unclosable tab holding an
+unreleased view and a fetch that would still paint it. With a registry, every tab in the
+strip resolves to the pane that must be released, and
+`TestGUIEveryPaneTabClosesItsOwnPane` walks four panes out in reverse to hold it.
+
+**DocTabs draws the close icon *inside* the tab button.** `tabButtonRenderer.Layout`
+puts it at `width - inlineIcon - padding` and `Refresh` shows it whenever the tab is
+hovered (`tabs.go:731`), and a pointer is always hovering a tab at the moment it clicks.
+The icon is 24 of a tab whose label is clipped to twenty runes (§8.6), so between a
+third and a half of every tab is the ×, and pressing it used to end the session behind
+that tab - the turn, its jobs, its children, and its place in the next window's restore
+(`forgetDisplayed`) - whether or not that session was the one on screen. The guard from
+decision 11 caught the working ones and printed "press × again" into the transcript of a
+session that was *not* on screen, so the press looked like nothing at all.
+`CloseIntercept` now points at `closeTabFromStrip`: a × on a tab that is not in front
+raises the tab, and the deliberate close - the × of the tab you are looking at, and the
+menu's ⌘W, which reaches `closeTab` directly - is unchanged. A click on a background tab
+can now do exactly one thing, it is the thing the human was looking at the tab for, and
+the refusal note has nowhere else to be written but in front of them. `selectTab` clears
+the attention marker as part of raising a tab, because `OnSelected` fires only on a
+*change* and a select that lands on the already-current index is a silent no-op - which
+is the ordinary case after a removal, since DocTabs moves `current` itself.
+
+Two more things were verified against Fyne and are **not** fixed here, because they are
+the toolkit's and are recorded so the next reader does not go looking for them in
+`ui/shell.go`:
+
+- **A click that moves two pixels is not a click.** `dragMoveThreshold = 2`
+  (`internal/driver/glfw/window.go:25`), and the tab strip is a `Scroll`, which is
+  `Draggable`: press a tab, move two canvas units, release, and `mouseClicked` sees
+  `mouseDragStarted` (read at the top of the function, before the drag is ended) and
+  never calls `Tapped`. On a trackpad that is a mis-click, not a rare one, and the only
+  visible result is that the strip scrolled a little. There is no seam to close from
+  here - `updateTabs` re-sets the scroller's `Direction` on every refresh, so the app
+  cannot even turn the drag off. Upstream.
+- **`removeIndex` decrements the selection twice.** `container/tabs.go:164` calls
+  `setItems`, which already re-resolves an out-of-range `current` by selecting the last
+  item, and then applies its own `if s := t.getCurrent(); index < s { t.setCurrent(s-1) }`
+  against the *fixed* value. Closing a pane that sits before the last tab, while the last
+  tab is the one in front, therefore lands the strip one tab early. `removeTab` masks it
+  for sessions by selecting its own neighbour afterwards; nothing did for panes, so
+  `closePane` ends on `removeItem` + `restoreFocus` and `raisePane` re-appends an item the
+  strip lost instead of silently doing nothing.
+
+
+### 8.27 The thread that answers the mouse reads nothing
+
+The report came back: the `+` still did not answer until something was typed, and the
+strip was unresponsive *while the harness was streaming thought* - with no job cards in
+play. That is a second bug under the same symptom, and it was the window's own thread
+waiting on the store.
+
+`session.Open` opens the store with `_txlock=immediate` and `busy_timeout(30000)`, and
+the file is shared with every other mini process, so any statement can wait on the write
+lock for up to half a minute. Fyne delivers a click, a posted closure and a paint on one
+thread - `internal/driver/glfw` pumps events in the same loop that runs `fyne.Do` - so
+**a closure that waits on the store is a frozen window**, and a frozen window looks
+exactly like a button that does not work. Three places did that:
+
+1. **The footer, on every streaming flush.** `refreshStatus` → `RunStats` →
+   `liveJobs` → `CountRunningJobs`. `flushLive` runs once per `paintGap` (80ms), so a
+   turn that was *thinking* asked the store a dozen times a second. That is the
+   reported trigger, and why the window came back to life when the turn ended.
+2. **A card row, on every materialization.** `attachCardActions` asked the registry
+   whether the job was still running to decide whether to draw its End button, and rows
+   are materialized whenever the visible range moves - every scroll, every recompute.
+3. **The tab order, on every attach and close.** `recordDisplayed` and
+   `forgetDisplayed` wrote `shown_order` synchronously on the canvas. At startup that is
+   once per restored tab, while the restored sessions are themselves claiming rows and
+   fetching context windows: the window is on screen, and the first press of the `+`
+   queues behind the store. "Not armed until I type something" was that queue draining.
+
+(The first draft of this section blamed the pool cap - `SetMaxOpenConns(1)` - for the
+serialization, repeating the reason `session.Open` gave for it. That was measured rather
+than repeated; see §8.28.)
+
+Now: the footer's count is a value the tick *publishes* (`GUI.liveCount`), which the
+paint path reads without blocking; `refreshLiveJobs` is the read, and it runs on a
+goroutine - once a second for anything worth watching, and immediately when this window
+causes the answer to change (a card gaining a job, in `commitBlock`). A count can be a
+second late, which the footer's own wording already accepts; it cannot be silently
+absent. `working()` still takes the read, because it is the answer that decides whether
+a keystroke ends a run and a guard must not act on stale news. A card's row carries the
+running answer on the block (`running`/`asked`), rebuilt when it flips - with the
+default stated honestly: a card that has a job id has one because a call handed off.
+
+The tick itself became ask / read / paint - `cardAsks` on the canvas (no I/O, so it is
+safe to call before deciding there is work), `readCards` on a goroutine, `applyCards`
+back on the canvas, matching answers to cards by tool-call identity because the
+transcript may have moved underneath a read. One pass is in flight at a time; a second
+queued behind a slow disk only arrives later, and the pile-up is how a lagging store
+turns into a window that never catches up. The tab order's writes go to a single writer
+goroutine holding the *latest* snapshot - an older snapshot is not an earlier fact, it
+is a wrong one - with the ids to clear kept apart, and `quit()` waits on it so a window
+closed immediately after a tab is closed still forgets the right thing.
+
+`model.LiveView` is the same lesson from the disk. `ViewOf`'s contract says the loop
+calls it once for a closed file and **no later reader repeats its arithmetic** - and the
+card path was calling it once a second for a file still being written, where the
+arithmetic is: double the read window until 100 lines fit, then count every newline in
+front of it. Measured here: 23ms for a 60 MB log with a warm page cache, per card, per
+second, growing with the file - and the count it computed was discarded by the caller,
+which only wanted the tail. A view is never longer than `MaxViewBytes`, so a fixed tail
+window gives the identical answer, which `TestLiveViewMatchesViewOf` now holds across
+ten shapes of file (long lines, multibyte, no trailing newline, 200k lines then one
+huge one). A card that shows a log also remembers the bytes it rendered (`logTail`), so
+a job that prints nothing for a minute costs a stat.
+
+What is left on the canvas deliberately, because both happen once per press rather
+than once per paint: the registry read a card is first built from (`pendingCardLines`),
+and the refresh the End button asks for after `jobEnd` returns - the answer is needed to
+paint the very card it acted on. The synchronous form (`refreshJobCards`) is kept for
+those callers; the ticker is not one of them.
+
+Tests: `TestGUIPaintPathNeverAsksTheStore` and `TestGUITickReadsOffTheCanvas` hold the
+store open inside a query and assert that the footer, the labels, a tab click, a
+streaming flush and a second tick all return anyway - which is the property, stated as a
+test instead of as a rule nobody can see. `TestLogTailIsNotReReadWhenUnchanged` proves
+the stat-only steady state by making the log unreadable, and `TestLiveViewMatchesViewOf`
+that bounding the read did not change what it shows.
+
+
+### 8.28 The store's connection pool, measured instead of inherited
+
+§8.27 took `session.Open`'s comment at face value: "Multiple pool connections
+interleaving writes/checkpoints desync the WAL header (crush's scar,
+`internal/db/connect.go:137-141`)". The comment is a citation from another program, and
+the claim does not survive testing against this driver and this schema:
+
+- **A read behind an open write transaction waits 402ms with one pooled connection and
+  ~1ms with two.** WAL readers never wait for a writer - that is what the `-shm` index
+  is for - so the waiting in the first case is `database/sql` queuing for the single
+  connection, not SQLite refusing a lock. The cap was the serialization, and every
+  paint-path query in §8.27 was paying for it.
+- **8 writers × 200 inserts and 8 readers × 400 counts over 4 connections**: `PRAGMA
+  integrity_check` → ok, `wal_checkpoint(TRUNCATE)` → fine, no lost rows, no
+  `database is locked` escaping. No header desync, no WAL damage.
+- **The cap, not WAL, is the deadlock**: one connection plus one held `Rows` (or one
+  open transaction) and the next statement waits for a connection the same caller is
+  holding - with **no timeout**, because `busy_timeout` answers lock contention and this
+  is not contention. Two places in the store already work around it, each with a
+  `rows.Close()` whose comment names "the single pool connection" as the reason.
+- And the store's own stance in that same comment is that **N processes may write this
+  database**, handled by WAL, immediate transactions and `busy_timeout`. A second
+  connection in this process is that situation, not a new one.
+
+So the cap is `SetMaxOpenConns(4)` now, and `session/pool_test.go` holds the two things
+that make several connections safe rather than merely quicker: the DSN's `_pragma`
+reaches **every** connection the driver opens - `journal_mode` is a property of the file
+but `foreign_keys` and `synchronous` are per-connection, and a connection with FKs off
+would silently stop the cascades `Delete` depends on and leak every result directory -
+and the cascade itself still happens when the deleting statement lands on a different
+connection from the inserting ones. Four rather than unlimited because every connection
+can hold a read snapshot, and a long-lived reader is what makes a checkpoint report busy
+and `-wal` keep growing. Writes still serialize on SQLite's write lock, which is the
+only serialization this schema ever needed.
+
+None of this is what made the window unresponsive, and the fix does not depend on it:
+`ViewOf`'s prefix scan was O(file) whoever ran it, and a thread that answers the mouse
+should not be waiting on a disk at all. The cap was the reason the waits were
+unavoidable rather than merely possible.
+
+
 ## 9. Open questions
 
 Organised by whether implementation can start without the answer, because that
