@@ -3952,32 +3952,36 @@ and then fails with "database is locked". So the cap *was* the serialization: a 
 issued while a write transaction was open waited 402ms for the pool, against ~1ms with a
 pool of two.
 
-It was then raised to four, and reverted. Not because WAL disagreed, but because the
-single connection was quietly supplying an ordering something depends on. **A read cannot
-overtake a write that has already been issued; it can only overtake one that has not been
-issued at all.** With several connections a read that begins during an open write
-transaction runs immediately and answers from the pre-write snapshot. That is exactly the
-gap the job wake path sits in: a monitor records a firing with one autocommit `INSERT`,
-and the loop's step boundary asks `UndeliveredFirings` how many results it owes, on
-another goroutine, with no channel between them. Serialized, the boundary cannot answer
-before an insert that was already issued; concurrent, it can - and a boundary miscounted
-as nothing owed is a run that ends without reporting a job that finished. `agent`'s
-`TestStepBoundaryDeliversAnUnseenEnding`, which asserts exactly one wake, failed twice
-under load in the window when the cap was raised and has not been reproduced since it
-went back - which is not proof, and is not nothing either.
+It was then raised to four, and reverted - though not for the reason the first draft of
+this section gave, which overstated it. That draft claimed a boundary reading
+`UndeliveredFirings` during an in-flight insert would end a run without reporting a job it
+owed. It would not, and the code already says why: `job/local.go` records the firing and
+only then calls `OnFiring` - "say so after the write and never before" - and the woken
+waiter re-reads the store rather than trusting the hint. A read issued after a write
+returned sees it at any pool size: 5000 write-then-read pairs across a wider pool, not one
+stale read. So the honest worst case of several connections is a poll that is not
+downstream of such a signal - a boundary draining the queue a moment before a signal lands,
+delivering that wake **a turn later, off a row that is still there and still owed** - plus
+a quit guard that can under-count one in-flight transition and skip its second press.
+Late, not lost.
 
-So the cap stands, for a reason that survives measurement, and `session/store.go` says
-so. What removing it would actually take is stated there too: the owed-delivery question
-answered by something orderable - a signal from the monitor that carries the firing, or a
-boundary that re-checks rather than exits. Until then the cost is reads waiting, and
-§8.27 already moved the ones that mattered off the thread that answers the mouse.
+The cap is kept on that narrower basis, which is what its comment now says. The wider pool
+buys nothing any more, since every store read has left the thread that answers the mouse,
+while one connection spares anyone reading this package an audit of which of its several
+polls (`working()`, `Deletable`, `holding()`, the pending-card reads) are signal-ordered
+and which merely usually win the race. Widening it is a real option; it is an audit rather
+than a revert. `TestReadIsSerializedBehindAnIssuedWrite` is the test that would have to be
+re-argued, not the one that forbids it - and `agent`'s
+`TestStepBoundaryDeliversAnUnseenEnding`, which failed twice under load while the cap was
+raised, is now known to be innocent of it: the wake path does not depend on that
+serialization, so the likelier reading is a test with real subprocesses on a busy machine.
 
-`session/pool_test.go` holds all of it down: the pragmas reach every connection the
-driver opens (without `foreign_keys` on each one, the cascades `Delete` depends on stop
+`session/pool_test.go` holds the measurements down: the pragmas reach every connection the
+driver opens (without `foreign_keys` on each one the cascades `Delete` depends on stop
 cascading and result directories leak forever), the cascade still fires when the delete
-lands on a different connection from the inserts, a read really does wait for a write
-that was issued first, a committed write is visible on every connection (2000 pairs), and
-the read/write asymmetry against a foreign writer is measured rather than asserted.
+lands on a different connection from the inserts, a committed write is visible on every
+connection (2000 pairs), what the cap does to a read racing an issued write, and the
+read/write asymmetry against a foreign writer.
 
 ### 8.29 Session ▸ Skills was a photograph of the moment the window opened
 

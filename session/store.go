@@ -244,31 +244,34 @@ func Open(path, tcrBase string) (*Store, error) {
 	if err != nil {
 		return nil, fmt.Errorf("session store: open: %w", err)
 	}
-	// One connection for the whole pool, which makes every statement this process
-	// issues serialize against every other. Not for the reason this comment used to
-	// give: "multiple pool connections interleaving writes/checkpoints desync the
-	// WAL header" was measured here and does not happen (8 writers x 200 inserts and
-	// 8 readers x 400 counts over 4 connections: integrity_check ok, checkpoint fine,
-	// no lost rows), and WAL readers never wait for a writer anyway - a read against
-	// a file whose write lock another process holds returns in 0ms while a write waits
-	// the full thirty-second busy_timeout and fails.
+	// One connection for the whole pool, which serializes every statement this
+	// process issues. Not for the reason this comment used to give: "multiple pool
+	// connections interleaving writes/checkpoints desync the WAL header" was measured
+	// here and does not happen (8 writers x 200 inserts against 8 readers x 400 counts
+	// over 4 connections: integrity_check ok, clean checkpoint, no lost rows), and WAL
+	// readers never wait for a writer at all - against another process holding the
+	// write lock, a read returns in 0ms while a write waits the full busy_timeout and
+	// fails.
 	//
-	// The cap is load-bearing for a different reason, and it is a correctness reason.
-	// A single connection means a read cannot overtake a write that has already been
-	// *issued*, only one that has committed: with several connections a read that
-	// begins while a write transaction is open runs at once against the pre-write
-	// snapshot, and returns. That is the difference the job wake path stands on. A
-	// monitor records a firing with one autocommit INSERT and the loop's step boundary
-	// then asks UndeliveredFirings how many results it owes; the two run on different
-	// goroutines with no channel between them, so "the insert had already been issued"
-	// is the only ordering there is, and a wider pool is free to answer 0 a moment too
-	// early - which is a run that ends without saying a job it owed is finished.
+	// Nor does anything important depend on it. The one ordering that looks like it
+	// does is the job wake, and that is built to be causal rather than lucky:
+	// job/local.go records the firing and only then calls OnFiring - "say so after the
+	// write and never before" - and the woken waiter re-reads the store instead of
+	// trusting the hint. A read issued after a write returned was measured to see it:
+	// 5000 write-then-read pairs across a wider pool, no stale read. So the worst case
+	// of several connections is a *poll* that is not downstream of such a signal - a
+	// boundary draining the queue a moment before the signal lands, delivering the wake
+	// a turn later off a row that is still there and still owed, or the quit guard
+	// under-counting one in-flight transition and skipping its second press. Late, not
+	// lost.
 	//
-	// Raising this is therefore not a tuning change. It needs the owed-delivery
-	// question answered by something that can actually be ordered - a signal from the
-	// monitor that carries the firing, or a boundary that re-checks rather than exits -
-	// and until that exists, the reads the window no longer makes (ui/shell.go tick)
-	// are the cost, and they are already off this thread.
+	// One is kept anyway, on a narrower basis than either earlier version of this
+	// comment claimed: the wider pool buys nothing any more, because ui/shell.go moved
+	// every store read off the thread that answers the mouse, and one connection spares
+	// the reader of this package an audit of which of its several polls (working(),
+	// Deletable, holding(), the pending-card reads) are signal-ordered and which merely
+	// usually win the race. A pool of several is safe for the wake path specifically;
+	// the rest would have to be shown, not assumed.
 	db.SetMaxOpenConns(1)
 	// WAL siblings are created by the driver on the first write, so they cannot be
 	// mode-controlled at creation; and an existing store from before this change is

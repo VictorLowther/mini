@@ -16,14 +16,16 @@ import (
 	"github.com/VictorLowther/mini/model"
 )
 
-// The store's pool holds exactly one connection. Two properties matter here and both are
-// easy to lose by accident: the DSN's _pragma reaches **every** connection the driver
-// opens (journal_mode is a property of the file, but foreign_keys and synchronous are
-// per-connection, and a connection with FKs off would silently stop the cascades Delete
-// relies on and leak every result directory forever), and the single connection
-// serializes a read against a write that has already been issued - which is the only
-// ordering the job wake path has. Widening the pool is a correctness change, not a
-// tuning one; see the comment on SetMaxOpenConns in store.go.
+// The store's pool holds exactly one connection. Two properties are worth pinning, and
+// both are easy to lose by accident. The DSN's _pragma reaches **every** connection the
+// driver opens - journal_mode is a property of the file, but foreign_keys and
+// synchronous are per-connection, and a connection with FKs off would silently stop the
+// cascades Delete relies on and leak result directories forever. And the cap does what it
+// is there for: a read cannot overtake a write that has been issued. That is a behaviour
+// rather than a requirement - the wake path is ordered by a signal sent only after the
+// firing has been written, which is what TestCommittedWriteIsVisibleOnEveryConnection
+// shows - so this file is what would have to be re-argued before the pool were widened,
+// not what forbids it.
 
 func TestEveryConnectionGetsItsPragmas(t *testing.T) {
 	s, _ := openStore(t)
@@ -99,16 +101,21 @@ func TestCascadeHoldsAcrossThePool(t *testing.T) {
 	}
 }
 
-// The property the single connection buys, and the reason it is not simply a
-// throughput loss: a read cannot overtake a write that has already been issued, only
-// one that has committed. The job wake path depends on this - a monitor records a
-// firing with one autocommit INSERT and the loop's boundary then asks how many results
-// it owes, on another goroutine, with no channel between the two. A wider pool answers
-// that read from the pre-write snapshot and returns immediately, and a boundary
-// miscounted as nothing owed is a run that ends without reporting a job that finished.
+// What the cap actually does, measured rather than described: a read issued after a
+// write has been issued cannot run ahead of it. With several connections the same read
+// answers from the pre-write snapshot and returns immediately.
 //
-// The cost is what ui/shell.go's tick exists to avoid: reads that would have run
-// concurrently have to wait for the pool.
+// This is behaviour, not something the wake path depends on. That path is ordered by a
+// signal sent only after the firing has been written (job/local.go: "say so after the
+// write and never before"), and the woken waiter re-reads the store rather than trusting
+// the hint, so its read is causally downstream of the write and sees it at any pool size.
+// What this does cover is the polls that are *not* downstream of a signal: a boundary
+// draining the queue just before a signal lands delivers the wake a turn later, off a row
+// that is still there and still owed. Late, not lost.
+//
+// The cost of the cap is the flip side - reads that could have run concurrently wait for
+// the pool - which is why ui/shell.go moved them off the thread that answers the mouse
+// rather than widening the pool to spare them.
 func TestReadIsSerializedBehindAnIssuedWrite(t *testing.T) {
 	s, _ := openStore(t)
 	sess := newSession(t, s)
@@ -139,9 +146,8 @@ func TestReadIsSerializedBehindAnIssuedWrite(t *testing.T) {
 	<-release
 
 	if wait < held {
-		t.Errorf("the read returned in %s, before the write it raced had even committed: "+
-			"it ran on the pre-write snapshot, which is what the wake path cannot tolerate",
-			wait.Round(time.Millisecond))
+		t.Errorf("the read returned in %s, ahead of a write issued before it: the cap is no "+
+			"longer serializing the pool", wait.Round(time.Millisecond))
 	}
 }
 
