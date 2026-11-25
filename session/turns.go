@@ -419,7 +419,7 @@ func (s *Session) RecordProgress(cost float64, nCalls int) error {
 // because none exists.
 func (s *Session) Transcript() ([]model.Message, error) {
 	rows, err := s.store.db.Query(`SELECT t.seq, t.role, t.content, t.reasoning, t.tool_calls, t.tool_call_id,
-       t.extra, c.tcno, c.status, c.view_offset, c.view_elided, c.output_bytes
+       t.extra, c.tcno, c.status, c.name, c.view_offset, c.view_elided, c.output_bytes
 FROM turns t
 LEFT JOIN tool_calls c ON c.session_id = t.session_id AND c.result_turn = t.seq
 WHERE t.session_id = ?
@@ -437,12 +437,13 @@ ORDER BY t.seq`, s.ID.String())
 			callID, extraJSON    string
 			tcno                 sql.NullInt64
 			callStatus           sql.NullString
+			callName             sql.NullString
 			viewOffset           sql.NullInt64
 			viewElided           sql.NullInt64
 			outBytes             sql.NullInt64
 		)
 		if err := rows.Scan(&seq, &role, &content, &reasoning, &callsJSON, &callID, &extraJSON,
-			&tcno, &callStatus, &viewOffset, &viewElided, &outBytes); err != nil {
+			&tcno, &callStatus, &callName, &viewOffset, &viewElided, &outBytes); err != nil {
 			return nil, err
 		}
 		m := model.Message{"role": role, "content": content}
@@ -475,11 +476,22 @@ ORDER BY t.seq`, s.ID.String())
 			extra["turn"] = seq
 			if tcno.Valid && callStatus.String == "completed" {
 				extra["tcno"] = int(tcno.Int64)
-				extra["tcr_path"] = filepath.Join(s.store.tcrBase, s.ID.String(),
-					fmt.Sprintf("%d.log", tcno.Int64))
-				extra["tcr_offset"] = viewOffset.Int64
-				extra["tcr_bytes"] = outBytes.Int64
-				extra["elided_lines"] = int(viewElided.Int64)
+				// A self-contained call (a `read`) has no result file, and the
+				// path here is DERIVED rather than stored - so without this
+				// guard a resumed read gets a confident pointer at a file that
+				// was never created, the transcript takes its file branch,
+				// ReadView fails, and the card shows "(tool result unreadable)"
+				// over content that is sitting in the row's own `view`. Live and
+				// resumed must agree, which is the whole promise of this
+				// function; the predicate is the same one session/calls.go used
+				// to skip opening the file, so the two cannot drift.
+				if !model.SelfContained(callName.String) {
+					extra["tcr_path"] = filepath.Join(s.store.tcrBase, s.ID.String(),
+						fmt.Sprintf("%d.log", tcno.Int64))
+					extra["tcr_offset"] = viewOffset.Int64
+					extra["tcr_bytes"] = outBytes.Int64
+					extra["elided_lines"] = int(viewElided.Int64)
+				}
 			}
 			m["extra"] = extra
 		}

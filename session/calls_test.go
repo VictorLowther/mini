@@ -1,6 +1,7 @@
 package session
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -86,5 +87,86 @@ func TestSelfContainedCallGetsNoResultFile(t *testing.T) {
 	defer bd.File.Close()
 	if _, err := os.Stat(filepath.Join(base, "tcr")); err != nil {
 		t.Errorf("tcr tree missing after a bash call: %v", err)
+	}
+}
+
+// Transcript DERIVES the result-file path from the tcno rather than reading it off
+// the row, which is right for every call that has a file and wrong for a `read`,
+// which has none. Without the SelfContained guard here, a resumed session shows
+// "(tool result unreadable: …)" over content that is sitting in the row - and only
+// after a restart, because the live loop never re-derives anything.
+func TestTranscriptDoesNotInventAPathForARead(t *testing.T) {
+	st, base := openStore(t)
+	sess := newSession(t, st)
+	readAction := model.Action{Tool: model.ToolRead, Command: "src/main.go", ToolCallID: "call_r"}
+	bashAction := model.Action{Tool: model.ToolBash, Command: "go test ./...", ToolCallID: "call_b"}
+
+	seq := record(t, sess, model.Message{
+		"role": "assistant", "content": "read then test",
+		"extra": map[string]any{"actions": []model.Action{readAction, bashAction}},
+	})
+	msg := mustMsg(t, sess, seq)
+
+	calls := map[string]model.ToolCall{}
+	for i, a := range []model.Action{readAction, bashAction} {
+		tc, err := sess.OpenToolCall(msg, i, a)
+		if err != nil {
+			t.Fatalf("OpenToolCall(%s): %v", a.ToolName(), err)
+		}
+		if err := sess.CompleteToolCall(tc, model.ToolOutcome{Bytes: 100, ReturnCode: 0, CWD: "/w"}); err != nil {
+			t.Fatal(err)
+		}
+		calls[a.ToolCallID] = tc
+	}
+	// The observations, recorded the way the loop records them: the read's extra
+	// carries its text inline because there is no file to point at.
+	for id, view := range map[string]string{"call_r": "read 1-100 / 500 lines\n…", "call_b": ""} {
+		extra := map[string]any{
+			"tcno": calls[id].Number, "command": calls[id].Action.Command,
+			"returncode": 0, "tcr_path": calls[id].Path, "tcr_bytes": 100,
+		}
+		if view != "" {
+			extra["view"] = view
+		}
+		record(t, sess, model.Message{
+			"role": "tool", "content": "observation", "tool_call_id": id, "extra": extra,
+		})
+	}
+
+	msgs, err := sess.Transcript()
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := 0
+	for _, m := range msgs {
+		id, _ := m["tool_call_id"].(string)
+		extra, ok := m["extra"].(map[string]any)
+		if !ok || (id != "call_r" && id != "call_b") {
+			continue
+		}
+		seen++
+		path, _ := extra["tcr_path"].(string)
+		want := filepath.Join(base, "tcr", sess.ID.String(), fmt.Sprintf("%d.log", extra["tcno"]))
+		switch id {
+		case "call_r":
+			// The bug: a derived path to a file that was never created, which
+			// sends the transcript down the ReadView branch and errors.
+			if path != "" {
+				t.Errorf("resumed read was given a result path %q for a file that does not exist", path)
+			}
+			if v, _ := extra["view"].(string); v == "" {
+				t.Error("resumed read lost the inline view the loop stored")
+			}
+		default:
+			if path != want {
+				t.Errorf("bash call path = %q, want the derived %q", path, want)
+			}
+			if _, err := os.Stat(path); err != nil {
+				t.Errorf("the resumed bash path must name a real file: %v", err)
+			}
+		}
+	}
+	if seen != 2 {
+		t.Fatalf("checked %d observations, want 2", seen)
 	}
 }
