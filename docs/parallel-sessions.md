@@ -3939,45 +3939,81 @@ the stat-only steady state by making the log unreadable, and `TestLiveViewMatche
 that bounding the read did not change what it shows.
 
 
-### 8.28 The store's connection pool, measured instead of inherited
+### 8.28 The store's one connection: the stated reason is wrong, the cap is right
 
-§8.27 took `session.Open`'s comment at face value: "Multiple pool connections
-interleaving writes/checkpoints desync the WAL header (crush's scar,
-`internal/db/connect.go:137-141`)". The comment is a citation from another program, and
-the claim does not survive testing against this driver and this schema:
+§8.27 blamed the window's stalls on `session.Open`'s `SetMaxOpenConns(1)`, repeating the
+comment there - "multiple pool connections interleaving writes/checkpoints desync the
+WAL header (crush's scar)". The maintainer called that reasoning suspect, and it is:
+measured here it does not happen. 8 writers x 200 inserts against 8 readers x 400 counts
+over 4 connections leaves `integrity_check` ok, a clean checkpoint and no lost rows, and
+WAL readers do not wait for writers at all - against another process holding the write
+lock, a read returns in 0ms while a write waits the whole `busy_timeout` (thirty seconds)
+and then fails with "database is locked". So the cap *was* the serialization: a read
+issued while a write transaction was open waited 402ms for the pool, against ~1ms with a
+pool of two.
 
-- **A read behind an open write transaction waits 402ms with one pooled connection and
-  ~1ms with two.** WAL readers never wait for a writer - that is what the `-shm` index
-  is for - so the waiting in the first case is `database/sql` queuing for the single
-  connection, not SQLite refusing a lock. The cap was the serialization, and every
-  paint-path query in §8.27 was paying for it.
-- **8 writers × 200 inserts and 8 readers × 400 counts over 4 connections**: `PRAGMA
-  integrity_check` → ok, `wal_checkpoint(TRUNCATE)` → fine, no lost rows, no
-  `database is locked` escaping. No header desync, no WAL damage.
-- **The cap, not WAL, is the deadlock**: one connection plus one held `Rows` (or one
-  open transaction) and the next statement waits for a connection the same caller is
-  holding - with **no timeout**, because `busy_timeout` answers lock contention and this
-  is not contention. Two places in the store already work around it, each with a
-  `rows.Close()` whose comment names "the single pool connection" as the reason.
-- And the store's own stance in that same comment is that **N processes may write this
-  database**, handled by WAL, immediate transactions and `busy_timeout`. A second
-  connection in this process is that situation, not a new one.
+It was then raised to four, and reverted. Not because WAL disagreed, but because the
+single connection was quietly supplying an ordering something depends on. **A read cannot
+overtake a write that has already been issued; it can only overtake one that has not been
+issued at all.** With several connections a read that begins during an open write
+transaction runs immediately and answers from the pre-write snapshot. That is exactly the
+gap the job wake path sits in: a monitor records a firing with one autocommit `INSERT`,
+and the loop's step boundary asks `UndeliveredFirings` how many results it owes, on
+another goroutine, with no channel between them. Serialized, the boundary cannot answer
+before an insert that was already issued; concurrent, it can - and a boundary miscounted
+as nothing owed is a run that ends without reporting a job that finished. `agent`'s
+`TestStepBoundaryDeliversAnUnseenEnding`, which asserts exactly one wake, failed twice
+under load in the window when the cap was raised and has not been reproduced since it
+went back - which is not proof, and is not nothing either.
 
-So the cap is `SetMaxOpenConns(4)` now, and `session/pool_test.go` holds the two things
-that make several connections safe rather than merely quicker: the DSN's `_pragma`
-reaches **every** connection the driver opens - `journal_mode` is a property of the file
-but `foreign_keys` and `synchronous` are per-connection, and a connection with FKs off
-would silently stop the cascades `Delete` depends on and leak every result directory -
-and the cascade itself still happens when the deleting statement lands on a different
-connection from the inserting ones. Four rather than unlimited because every connection
-can hold a read snapshot, and a long-lived reader is what makes a checkpoint report busy
-and `-wal` keep growing. Writes still serialize on SQLite's write lock, which is the
-only serialization this schema ever needed.
+So the cap stands, for a reason that survives measurement, and `session/store.go` says
+so. What removing it would actually take is stated there too: the owed-delivery question
+answered by something orderable - a signal from the monitor that carries the firing, or a
+boundary that re-checks rather than exits. Until then the cost is reads waiting, and
+§8.27 already moved the ones that mattered off the thread that answers the mouse.
 
-None of this is what made the window unresponsive, and the fix does not depend on it:
-`ViewOf`'s prefix scan was O(file) whoever ran it, and a thread that answers the mouse
-should not be waiting on a disk at all. The cap was the reason the waits were
-unavoidable rather than merely possible.
+`session/pool_test.go` holds all of it down: the pragmas reach every connection the
+driver opens (without `foreign_keys` on each one, the cascades `Delete` depends on stop
+cascading and result directories leak forever), the cascade still fires when the delete
+lands on a different connection from the inserts, a read really does wait for a write
+that was issued first, a committed write is visible on every connection (2000 pairs), and
+the read/write asymmetry against a foreign writer is measured rather than asserted.
+
+### 8.29 Session ▸ Skills was a photograph of the moment the window opened
+
+Reported against the running build: with two sessions open, Session ▸ Skills said
+*No session is open*.
+
+Fyne's `MenuItem` has a `ChildMenu` and no way to ask for one lazily - the submenu is a
+snapshot, taken when `menus()` ran. That happens in `newShell`, before any session
+exists, so the submenu said what was true of a window with nothing in it and stayed
+there. `refreshSkillsMenu` did rebuild the bar, but only when the *selected* session's
+loaded-skill set changed, so a window whose sessions read no skills never rebuilt at all
+- and attaching a tab does not select it, so even arriving at a session with a catalog
+left the answer alone. §8.25's note that "a readout that only updates when you switch
+tabs is one that lies about the present" was the right instinct about the wrong thing:
+this readout did not update when you switched tabs either.
+
+`shell.refreshMenus` now reinstalls the bar whenever the submenu's answer would differ,
+compared against the installed one rather than against a guess at what could have moved
+it - so a tab attached, closed or selected, a switch to a pane, and a skill read
+mid-turn all land in the same place, and none of them has to be enumerated. It is called
+from `OnSelected` (deferred, because the pane branch returns early), `selectTab`,
+`attach`, `removeTab`, and `refreshSkillsMenu`, whose per-session `skillsSig` it
+replaces: comparing the answer is exact where per-session bookkeeping was merely
+probable, and it stops a background session's tool row from rebuilding a menu bar that
+describes somebody else.
+
+The message was also wrong in a second, smaller way. `selected() == nil` covers two
+different facts - nothing is open, and something is open but is not what you are looking
+at - and the menu claimed the first for both. A pane tab in front now says so: *"No
+session is showing / The tab in front is not a conversation."*
+
+The tests in this file previously called `skillItems()` and asserted on its result, which
+is why none of them saw any of this: that function recomputes the answer, so it is never
+stale. `installedSkillsSubmenu` reads the bar the window was actually given, and every
+assertion here is against that. All three new tests fail against the old code with the
+reported string, `[No session is open]`.
 
 
 ## 9. Open questions
