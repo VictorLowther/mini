@@ -16,15 +16,14 @@ import (
 	"github.com/VictorLowther/mini/model"
 )
 
-// The store's pool holds more than one connection. Two things make that safe rather
-// than merely faster, and both are easy to lose by accident:
-//
-//   - journal_mode is a property of the *file*, but foreign_keys and synchronous are
-//     per-connection. If the DSN's _pragma only reached the first connection, a later
-//     one would run with FK enforcement off and the cascades Delete relies on would
-//     quietly stop cascading - leaving result directories behind forever.
-//   - a read must not queue behind whatever the runs are writing, which is the thing
-//     a one-connection pool guarantees it will do.
+// The store's pool holds exactly one connection. Two properties matter here and both are
+// easy to lose by accident: the DSN's _pragma reaches **every** connection the driver
+// opens (journal_mode is a property of the file, but foreign_keys and synchronous are
+// per-connection, and a connection with FKs off would silently stop the cascades Delete
+// relies on and leak every result directory forever), and the single connection
+// serializes a read against a write that has already been issued - which is the only
+// ordering the job wake path has. Widening the pool is a correctness change, not a
+// tuning one; see the comment on SetMaxOpenConns in store.go.
 
 func TestEveryConnectionGetsItsPragmas(t *testing.T) {
 	s, _ := openStore(t)
@@ -100,11 +99,17 @@ func TestCascadeHoldsAcrossThePool(t *testing.T) {
 	}
 }
 
-// What the cap was actually costing: WAL readers do not wait for a writer, but a
-// one-connection pool makes them do it anyway - in Go, waiting for a connection, where
-// busy_timeout cannot help because no lock is being contended for. This is the shape
-// the window's paint path hit once a second per live card.
-func TestReadDoesNotWaitForAWriteTransaction(t *testing.T) {
+// The property the single connection buys, and the reason it is not simply a
+// throughput loss: a read cannot overtake a write that has already been issued, only
+// one that has committed. The job wake path depends on this - a monitor records a
+// firing with one autocommit INSERT and the loop's boundary then asks how many results
+// it owes, on another goroutine, with no channel between the two. A wider pool answers
+// that read from the pre-write snapshot and returns immediately, and a boundary
+// miscounted as nothing owed is a run that ends without reporting a job that finished.
+//
+// The cost is what ui/shell.go's tick exists to avoid: reads that would have run
+// concurrently have to wait for the pool.
+func TestReadIsSerializedBehindAnIssuedWrite(t *testing.T) {
 	s, _ := openStore(t)
 	sess := newSession(t, s)
 	tx, err := s.db.Begin()
@@ -118,26 +123,47 @@ func TestReadDoesNotWaitForAWriteTransaction(t *testing.T) {
 	}
 
 	const held = 300 * time.Millisecond
-	done := make(chan time.Duration, 1)
+	release := make(chan struct{})
 	go func() {
-		begin := time.Now()
-		var n int
-		if err := s.db.QueryRow(`SELECT count(*) FROM sessions`).Scan(&n); err != nil {
-			t.Errorf("read while a write transaction was open: %v", err)
-		}
-		done <- time.Since(begin)
+		time.Sleep(held)
+		_ = tx.Commit()
+		close(release)
 	}()
-	select {
-	case wait := <-done:
-		if wait >= held {
-			t.Errorf("the read took %s for a transaction held %s: it queued behind the writer",
-				wait.Round(time.Millisecond), held)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("the read never returned")
-	}
-	if err := tx.Commit(); err != nil {
+
+	begin := time.Now()
+	var n int
+	if err := s.db.QueryRow(`SELECT count(*) FROM sessions`).Scan(&n); err != nil {
 		t.Fatal(err)
+	}
+	wait := time.Since(begin)
+	<-release
+
+	if wait < held {
+		t.Errorf("the read returned in %s, before the write it raced had even committed: "+
+			"it ran on the pre-write snapshot, which is what the wake path cannot tolerate",
+			wait.Round(time.Millisecond))
+	}
+}
+
+// And the guarantee that holds at any pool size, recorded because it is the one the
+// wake ordering could be rebuilt on instead: once a write has returned from Exec, no
+// read on any connection misses it.
+func TestCommittedWriteIsVisibleOnEveryConnection(t *testing.T) {
+	s, _ := openStore(t)
+	if _, err := s.db.Exec(`CREATE TABLE vis (k INTEGER PRIMARY KEY)`); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 2000 {
+		if _, err := s.db.Exec(`INSERT INTO vis (k) VALUES (?)`, i); err != nil {
+			t.Fatal(err)
+		}
+		var n int
+		if err := s.db.QueryRow(`SELECT count(*) FROM vis`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		if n != i+1 {
+			t.Fatalf("read %d saw %d rows after the insert returned", i+1, n)
+		}
 	}
 }
 
