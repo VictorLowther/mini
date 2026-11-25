@@ -244,13 +244,47 @@ func Open(path, tcrBase string) (*Store, error) {
 	if err != nil {
 		return nil, fmt.Errorf("session store: open: %w", err)
 	}
-	// Multiple pool connections interleaving writes/checkpoints desync the
-	// WAL header (crush's scar, internal/db/connect.go:137-141). Concurrency
-	// stance: N processes may write this database — WAL, busy_timeout and
-	// immediate transactions handle that — but two processes driving the
-	// *same session* at once is unsupported and only produces interleaved
-	// turns. No flock/lease machinery.
-	db.SetMaxOpenConns(1)
+	// A pool of several connections, not one. Concurrency stance: N processes
+	// may write this database — WAL, busy_timeout and immediate transactions
+	// handle that — but two processes driving the *same session* at once is
+	// unsupported and only produces interleaved turns. No flock/lease machinery.
+	//
+	// A second connection in this process is that same situation, not a new one,
+	// and the schema is already written for it. The pragmas travel in the DSN, so
+	// every connection the driver opens sets journal_mode, busy_timeout and
+	// foreign_keys for itself (they are per-connection settings, which is why they
+	// are _pragma and not one Exec after Open) — without that, a later connection
+	// would run with foreign_keys off and the cascades Delete depends on would stop
+	// cascading and leak result directories forever (TestEveryConnectionGetsItsPragmas).
+	// The read-modify-write paths are single statements — `UPDATE ... RETURNING
+	// next_tcno`, `UPDATE jobs ... WHERE state = 'running' RETURNING ...` — and the
+	// multi-statement ones hold a transaction, which owns its connection outright.
+	// The one place that reads then writes without a transaction is OpenToolCall,
+	// which selects a call's slot before allocating one; PRIMARY KEY
+	// (session_id, turn, idx) and UNIQUE (session_id, tcno) make a concurrent
+	// second allocator fail loudly rather than duplicate a slot, which is the same
+	// answer two processes would have got.
+	//
+	// Capping it at one instead measured as a cost with no compensating safety.
+	// A read issued while a write transaction was open waited for the pool rather
+	// than for SQLite: 402ms behind a transaction held 400ms, against ~1ms with a
+	// pool of 2 or more, because WAL readers do not wait for a writer - not even a
+	// writer in *another* process, where a read returns in 0ms while a write waits
+	// the whole 30s and fails (TestReadWaitsForNothingButItsOwnWriteLock). The cap
+	// was therefore inventing contention the storage layer does not have. And a
+	// caller holding an open Rows was worse than slow — the next statement on the
+	// same DB waits for a connection that the same caller is holding, with no
+	// timeout, since busy_timeout answers lock contention and this is not
+	// contention. Delete and the gc sweep each carry a `rows.Close()` whose
+	// comment names the single connection as the reason; that is the cap being
+	// worked around rather than relied upon.
+	//
+	// Four, rather than unlimited: every connection can hold a WAL snapshot, and a
+	// long-lived reader is what makes a checkpoint report busy and the -wal file
+	// keep growing, so the pool is bounded at about the number of sessions a
+	// window holds. Writes still serialize on SQLite's write lock, which is the
+	// only serialization this schema needs.
+	db.SetMaxOpenConns(4)
 	// WAL siblings are created by the driver on the first write, so they cannot be
 	// mode-controlled at creation; and an existing store from before this change is
 	// 0644 on disk no matter what we do about new ones. Both get corrected here,
@@ -989,7 +1023,7 @@ func (s *Store) Delete(id uuid.UUID) error {
 		kids.Close()
 		return fmt.Errorf("session store: collect subtree: %w", err)
 	}
-	kids.Close() // the single pool connection must be back before we write
+	kids.Close() // done reading: hold no snapshot over the writes below
 
 	res, err := s.db.Exec(`DELETE FROM sessions WHERE id = ?`, id.String())
 	if err != nil {

@@ -222,7 +222,7 @@ func (s *Store) PlanGC(cfg GCConfig, liveOwner func(pid int) bool) (GCPlan, erro
 		rows.Close()
 		return plan, fmt.Errorf("session store: gc candidates: %w", err)
 	}
-	rows.Close() // the single pool connection must be back before we write or walk
+	rows.Close() // drop the read snapshot before writing, or walking the whole disk
 
 	// Which trees a live process is holding, by any member's owner stamp.
 	busy := map[string][]int{}
