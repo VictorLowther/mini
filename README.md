@@ -113,7 +113,7 @@ area's header uses the body's own font and names its kind plus the message's
 generated token count, generation time, and cost when non-zero (`LLM output ·
 254 tok · 3.1s · $0.02`). The input box stays live whenever the harness is
 waiting — including at the "Agent is ready" prompt, where the next thing typed
-continues the conversation. The window has **no command line**: the slash words print mode still accepts are menu items and chords here, so a line beginning `/` is a sentence about a path and nothing else. The ways to leave are Session ▸ *End this session* (agree the run is over at the ready prompt), Session ▸ *Close session* (⌘W, or the tab's ×), and the native quit hotkey (⌘Q / Ctrl+Q, or Run ▸ Quit). Enter sends, Shift+Enter (or ⌥Enter on macOS) adds a newline — multi-line input is a keystroke, not a mode.
+continues the conversation. The window has **no command line**: the slash words print mode still accepts are menu items and chords here, so a line beginning `/` is a sentence about a path and nothing else. The ways to leave are Session ▸ *End this session* (agree the run is over at the ready prompt), Session ▸ *Close session* (⌘W, or the × on the tab in front — a × on a tab behind it brings that one forward instead of ending a session you were not reading), and the native quit hotkey (⌘Q / Ctrl+Q, or Run ▸ Quit). Enter sends, Shift+Enter (or ⌥Enter on macOS) adds a newline — multi-line input is a keystroke, not a mode.
 Thinking toggles with ⌃⌘T on macOS (plain ⌘T stays free for future tabs) and
 Ctrl+T elsewhere.
 

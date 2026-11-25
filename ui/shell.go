@@ -45,8 +45,9 @@ type shell struct {
 	// sessions is the tab order, and tabs is its mirror in the strip. They are
 	// kept in step by addTab alone - DocTabs has no way to reorder, so insertion
 	// order is the tab order (decision 15, consequence 3) - and both belong to the
-	// toolkit goroutine like the widget tree they mirror. sh.mu guards only the
-	// two preferences below, which a background goroutine may read.
+	// toolkit goroutine like the widget tree they mirror. sh.mu guards the
+	// preferences below and the tab order waiting for the store, both of which a
+	// background goroutine may read or write.
 	sessions []*GUI
 	tabs     *container.DocTabs
 	// cancelItem and the menu closures resolve against the *selected* session at
@@ -116,19 +117,29 @@ type shell struct {
 	// quitArmed is when quit() last refused to tear down a window with work in
 	// flight; a second press inside closeArmWindow is allowed to.
 	quitArmed time.Time
-	// picker is the strip's one non-session tab: the "+" form awaiting a
-	// directory, or a session list awaiting a choice. It is not a session, so it
-	// lives outside sh.sessions and is the only thing removeItem may take out of the
-	// strip on its own - and it is a pane rather than a bare TabItem because
-	// closing one has to let the *view* go as well as the tab. See pickerPane.
+	// picker is the pane a dismiss button most plausibly means: the most recently
+	// opened one that is not the guide. Every pane lives in `panes`; this is a
+	// convenience, recomputed by rememberPicker rather than tracked, and it is what
+	// a pane's Cancel reaches for when the front tab is not a pane at all.
 	picker *pickerPane
-	// helpPane is the guide's tab, in a slot of its own rather than sharing
-	// `picker`, because the two are different kinds of thing to have open. The
-	// picker slot is one-at-a-time on purpose — three verbs competing for one
-	// list — while a reference is something you keep open *beside* the settings
-	// editor you are reading it to use. Reusing that slot would let Help ▸ "Using
-	// mini…" silently re-select whatever pane was already there and show nothing.
+	// helpPane is the guide's tab, kept beside `picker` rather than in front of
+	// it because a reference is something you keep open next to the settings
+	// editor you are reading it to use. It is the same entry in `panes` under the
+	// guide's kind; the field stays because "is the guide open" is asked on its
+	// own, and because the guide is the one pane that is never displaced.
 	helpPane *pickerPane
+	// panes is every pane tab the strip is holding, oldest first, each found by its
+	// kind (see pickerPane.kind). It replaced one slot that every pane shared.
+	// One slot was enforced by *ignoring the second request*: `showPane` re-selected
+	// whatever was already there and said nothing, so a strip whose
+	// settings editor was open answered a press of the "+" by showing the
+	// settings editor, and Session ▸ Settings answered a press when the reopen
+	// list was open by showing the reopen list. A door in the tab bar that opens
+	// a different room is exactly what "clicking it does not always work" means,
+	// so the kinds are registered side by side and each one is still
+	// one-at-a-time: pressing the same door twice raises its tab instead of
+	// stacking a second copy of the same thing.
+	panes []*pickerPane
 
 	// lastTitle is the window title last applied. It lives on the shell because
 	// it describes the window: a tab that is not visible may not mark its own
@@ -140,6 +151,19 @@ type shell struct {
 	// callbacks the canvas thread starts afterwards, so the post queue orders the
 	// two - like sessions and tabs, it needs no lock.
 	baseCtx context.Context
+
+	// ticking says a tick's reads are still in flight. Like sessions and tabs it
+	// is canvas-thread state - set inside a posted closure, cleared inside the
+	// posted closure that ends the pass - and the goroutine it gates never reads it.
+	ticking bool
+	// shown is the strip's order waiting to reach the store, and shownBusy says a
+	// writer goroutine is already on its way. Both under mu: written on the canvas,
+	// read on the writer.
+	shown     *displayedQueue
+	shownBusy bool
+	// shownDone is closed by the writer when it finds nothing left to write, which
+	// is what quit() waits for. Rewritten with each writer it starts.
+	shownDone chan struct{}
 
 	mu       sync.Mutex
 	thinking bool
@@ -188,7 +212,7 @@ func newShell(o GUIOptions) *shell {
 	// *instead of* removing the item (decision 15, consequence 1). So the intercept
 	// owns the whole of closing - the guard, the removal and the cascade - and
 	// nothing else in this file may remove a tab.
-	sh.tabs.CloseIntercept = sh.closeTab
+	sh.tabs.CloseIntercept = sh.closeTabFromStrip
 	// The "+" is a trigger, not a factory: createTab returns nil, so DocTabs
 	// appends nothing, and the tab appears when the session behind it does.
 	sh.tabs.CreateTab = sh.createTab
@@ -235,13 +259,17 @@ func (sh *shell) selectTab(g *GUI) {
 	if g == nil {
 		return
 	}
-	// Selecting a tab is a window-level event with two per-session consequences:
-	// the keyboard goes to the input now visible, and that session's status - which
-	// its own ticks were not allowed to publish - finally reaches the title. The
-	// strip's OnSelected callback does both on a change, and a DocTabs select is a
-	// no-op when the item is already current, so this is done here as well rather
-	// than relied on.
+	// Selecting a tab is a window-level event with three per-session consequences:
+	// the attention marker comes off, the keyboard goes to the input now visible,
+	// and that session's status - which its own ticks were not allowed to publish -
+	// finally reaches the title. The strip's OnSelected callback does all three on a
+	// *change*, and a DocTabs select is a silent no-op when the item is already
+	// current - which is the ordinary case after a removal, because DocTabs moves
+	// `current` itself without firing anything. So the work is done here as well,
+	// rather than relied on: a marker that outlives the look is a marker that lies,
+	// and a tab whose × raised it must answer the click like any other click.
 	sh.tabs.Select(g.item)
+	g.setAttention(false)
 	g.v.focusEditor()
 	g.v.refreshStatus()
 }
@@ -276,12 +304,38 @@ func (sh *shell) isCurrent(g *GUI) bool { return sh.selected() == g }
 
 // ---------------------------------------------------------------- displayed --
 
-// recordDisplayed writes the strip's contents to the store so the next window can
-// restore them in this order. It runs on attach and on close - the only two things
+// shownPlace is one tab's place in the strip, as the store records it: 1-based, and
+// 0 meaning "no window is showing this".
+type shownPlace struct {
+	id    string
+	order int
+}
+
+// displayedQueue is the strip's order waiting to be written, and it is one slot
+// rather than a queue of snapshots on purpose: every write restates the whole strip,
+// so an older snapshot is not an earlier fact, it is a wrong one. The ids to clear
+// are kept apart because they name tabs that are already gone from the snapshot.
+type displayedQueue struct {
+	clear  []string
+	places []shownPlace
+}
+
+// recordDisplayed hands the strip's contents to a writer goroutine so the next window
+// can restore them in this order. It runs on attach and on close - the only two things
 // that can change the answer - and renumbers every tab rather than writing the one
-// that moved: the write is a handful of UPDATEs against a handful of tabs, and it
-// is what keeps the column a true record instead of a pile of positions no window
-// ever held.
+// that moved: the write is a handful of UPDATEs against a handful of tabs, and it is
+// what keeps the column a true record instead of a pile of positions no window ever
+// held.
+//
+// The writing does not happen here, because a write is the one statement WAL cannot
+// let through: measured against another process holding the write lock, a read on
+// this store returned in 0ms while a write waited the full busy_timeout - thirty
+// seconds (session.Open) - and then failed with "database is locked". And this runs
+// where a click is answered - on attach, which
+// is what a startup restore does once per tab while those sessions are also starting,
+// and on close. A canvas that waits on the store is a window whose "+" does not
+// answer, so the strip is snapshotted here and the write happens on a goroutine, one
+// writer at a time, always given the newest snapshot.
 //
 // A session with no id is skipped, not zeroed. Its row may not exist yet, and
 // writing 0 would be a positive claim that no window holds it - the opposite of
@@ -291,30 +345,94 @@ func (sh *shell) recordDisplayed() {
 	if sh.display == nil {
 		return
 	}
-	for i, g := range sh.sessions {
-		if g.sessionID == "" {
-			continue
-		}
-		if err := sh.display.SetShownOrder(g.sessionID, i+1); err != nil {
-			// Losing the memory is not worth interrupting a session for: the
-			// transcript, the jobs and the run are all unaffected, and the next
-			// write restates the whole strip.
-			slog.Warn("session store: could not record the open tab",
-				"session", g.sessionID, "err", err)
-		}
-	}
+	sh.queueDisplayed("", sh.placesNow())
 }
 
-// forgetDisplayed says this session is no longer in the strip, so closing the last
-// tab of a conversation genuinely ends its restore rather than leaving a row that
-// resurrects a session the human deliberately shut.
+// forgetDisplayed marks one session as no longer displayed, which is what "closed"
+// means, and restates the rest of the strip around it. Cleared before the renumber,
+// and before quit()'s last-tab path, so a window shut by its final tab leaves no tab
+// to resurrect.
 func (sh *shell) forgetDisplayed(g *GUI) {
 	if sh.display == nil || g == nil || g.sessionID == "" {
 		return
 	}
-	if err := sh.display.SetShownOrder(g.sessionID, 0); err != nil {
-		slog.Warn("session store: could not clear the closed tab",
-			"session", g.sessionID, "err", err)
+	sh.queueDisplayed(g.sessionID, sh.placesNow())
+}
+
+// placesNow is the strip as a write, taken on the canvas, where only the canvas may
+// read the tab order.
+func (sh *shell) placesNow() []shownPlace {
+	places := make([]shownPlace, 0, len(sh.sessions))
+	for i, g := range sh.sessions {
+		if g.sessionID == "" {
+			continue
+		}
+		places = append(places, shownPlace{id: g.sessionID, order: i + 1})
+	}
+	return places
+}
+
+// displayFlushWait is how long quit() waits for a pending tab-order write. Leaving is
+// the human's last command, so a store that will not answer must not be able to hold
+// the window open - and a lost write costs the next launch its tab positions, which
+// is a bad outcome but not a reason to be stuck.
+const displayFlushWait = 2 * time.Second
+
+// queueDisplayed folds one more strip snapshot into the pending write and starts the
+// writer if nobody is running. It is called on the canvas and does no I/O itself.
+func (sh *shell) queueDisplayed(clear string, places []shownPlace) {
+	sh.mu.Lock()
+	if sh.shown == nil {
+		sh.shown = &displayedQueue{}
+	}
+	if clear != "" {
+		sh.shown.clear = append(sh.shown.clear, clear)
+	}
+	sh.shown.places = places
+	var done chan struct{}
+	if !sh.shownBusy {
+		// Nobody is writing, so this pass owns the channel quit() waits on. A
+		// writer that is already running will find this snapshot when it loops.
+		done = make(chan struct{})
+		sh.shownDone = done
+		sh.shownBusy = true
+	}
+	sh.mu.Unlock()
+	if done != nil {
+		go sh.writeDisplayed(done)
+	}
+}
+
+// writeDisplayed drains the strip's order to the store until nothing is waiting.
+// Clears go first: an id closed and then reopened - a restore, a reopen picker - is
+// named by both, and the strip's order is the answer that has to survive.
+func (sh *shell) writeDisplayed(done chan struct{}) {
+	for {
+		sh.mu.Lock()
+		q := sh.shown
+		sh.shown = nil
+		sh.mu.Unlock()
+		if q == nil {
+			sh.mu.Lock()
+			sh.shownBusy = false
+			sh.mu.Unlock()
+			close(done)
+			return
+		}
+		for _, id := range q.clear {
+			if err := sh.display.SetShownOrder(id, 0); err != nil {
+				slog.Warn("session store: could not clear the closed tab", "session", id, "err", err)
+			}
+		}
+		for _, p := range q.places {
+			if err := sh.display.SetShownOrder(p.id, p.order); err != nil {
+				// Losing the memory is not worth interrupting a session for: the
+				// transcript, the jobs and the run are all unaffected, and the
+				// next write restates the whole strip.
+				slog.Warn("session store: could not record the open tab",
+					"session", p.id, "err", err)
+			}
+		}
 	}
 }
 
@@ -455,21 +573,85 @@ func (sh *shell) tickAll(stop <-chan struct{}) {
 			return
 		case <-t.C:
 		}
-		sh.post(func() {
-			for _, g := range sh.sessions {
-				live := g.liveJobs()
-				if !g.loopRunning() && live == 0 {
-					continue // nothing can have changed: no turn, no work
-				}
-				g.v.refreshStatus()
-				if g.jobs != nil {
-					g.v.refreshJobCards()
-				}
-				g.refreshLabel(live)
-			}
-		})
+		sh.post(sh.tick)
 	}
 }
+
+// tick is one pass of that refresh, and it is why the strip answers the mouse while
+// a run is going. Everything the pass needs is a read: the registry's live count,
+// one job row per card, and the tail of every log a command is still writing. The
+// reads queue behind the runs' writes whenever the store has only the one connection
+// in use, and a result file is as large as the command has made it, so a pass that
+// ran where the clicks are answered was a window that stopped answering clicks.
+//
+// The canvas therefore only says what needs reading and paints what comes back; the
+// reading happens on a goroutine. One pass is in flight at a time, because a second
+// queued behind a slow disk would only arrive later still, and the pile-up is how a
+// lagging store turns into a window that never catches up.
+func (sh *shell) tick() {
+	if sh.ticking {
+		return
+	}
+	type pass struct {
+		g    *GUI
+		asks []cardAsk
+		live int
+	}
+	var want []pass
+	for _, g := range sh.sessions {
+		asks := g.v.cardAsks()
+		if !g.loopRunning() && len(asks) == 0 && g.liveJobs() == 0 {
+			continue // nothing can have changed: no turn, no work
+		}
+		want = append(want, pass{g: g, asks: asks})
+	}
+	if len(want) == 0 {
+		return
+	}
+	sh.ticking = true
+	go func() {
+		done := make([]pass, 0, len(want))
+		for _, p := range want {
+			// Both reads block, which is the whole reason they are here.
+			p.asks, p.live = readCards(p.g, p.asks), p.g.refreshLiveJobs()
+			done = append(done, p)
+		}
+		sh.post(func() {
+			sh.ticking = false
+			for _, p := range done {
+				if !sh.has(p.g) {
+					continue // the tab was closed while its reads were in flight
+				}
+				p.g.v.applyCards(p.asks)
+				p.g.v.refreshStatus()
+				p.g.refreshLabel(p.live)
+			}
+		})
+	}()
+}
+
+// flushDisplayed waits for the strip's order to reach the store. Quit is the only
+// caller: the whole point of writing off the canvas is that the canvas never waits,
+// but a window that leaves while its writer is still running would forget the tabs it
+// just closed.
+func (sh *shell) flushDisplayed() {
+	sh.mu.Lock()
+	done := sh.shownDone
+	sh.mu.Unlock()
+	if done == nil {
+		return
+	}
+	select {
+	case <-done:
+	case <-time.After(displayFlushWait):
+		slog.Warn("session store: the tab order did not reach the store before the window closed")
+	}
+}
+
+// has reports whether this session still has a tab. A read started on the tick's
+// goroutine can finish after the human closed the tab, and the answers it brings
+// back belong to a transcript nobody is looking at.
+func (sh *shell) has(g *GUI) bool { return slices.Contains(sh.sessions, g) }
 
 // busySessions is the batched cancel's input and the quit guard's whole world:
 // sessions with something in flight. A session at a prompt is not in it, and neither
@@ -525,6 +707,10 @@ func (sh *shell) quit() {
 	sessions := append([]*GUI(nil), sh.sessions...)
 	sh.mu.Unlock()
 
+	// The tab order is the last thing a window owns that outlives it, and it now
+	// reaches the store on a goroutine: wait for that write, or the tabs the human
+	// just closed come back on the next launch.
+	sh.flushDisplayed()
 	for _, g := range sessions {
 		g.cancelRunTurn()
 	}
@@ -586,6 +772,18 @@ func (sh *shell) toggleThinking() bool {
 // that started later.
 const closeArmWindow = 10 * time.Second
 
+// The pane kinds, each named for the door that opens it. They are the registry keys
+// *and* the tab titles - newPane takes the title as the kind, and a pane is worth one
+// tab, so the words the human reads are enough to tell one from another. They are
+// constants because a guard that asks for "settings" and a pane titled "Settings" are
+// two panes that never meet.
+const (
+	newSessionKind = "new session"
+	guideKind      = "Help"
+	settingsKind   = "settings"
+	setupKind      = "set up mini"
+)
+
 // createTab is the strip's "+", and it returns a *picker* tab rather than a
 // session: opening one writes to the session store and asks the server for its
 // context window, none of which belongs on the canvas thread inside a widget
@@ -603,12 +801,15 @@ func (sh *shell) createTab() *container.TabItem {
 		}
 		return nil
 	}
-	if sh.picker != nil {
-		sh.tabs.Select(sh.picker.item) // one picker at a time; show the one already open
+	// One form at a time - but *this* form. Asking for a new session when the
+	// settings editor is open used to show the settings editor, which is how a
+	// press of the "+" came to look like a dead button.
+	if open := sh.pane(newSessionKind); open != nil {
+		sh.raisePane(open)
 		return nil
 	}
 	// The item goes back to DocTabs and it appends: that is the CreateTab contract.
-	return sh.takePicker(newPane("new session", sh.newSessionForm())).item
+	return sh.registerPane(newPane(newSessionKind, sh.newSessionForm())).item
 }
 
 // newSessionPane opens the same form as a tab the shell itself appended - the way a
@@ -620,7 +821,7 @@ func (sh *shell) newSessionPane() {
 		}
 		return
 	}
-	sh.showPicker(newPane("new session", sh.newSessionForm()))
+	sh.showPane(newPane(newSessionKind, sh.newSessionForm()))
 }
 
 // newSessionForm builds the pane that starts a conversation: one entry for the
@@ -717,21 +918,45 @@ func (sh *shell) startSession(g *GUI) {
 	go g.drive(runCtx, "")
 }
 
-// closeTab is a tab's ×, and it owns the teardown: the guard, the removal, and the
-// session's own ending. × on a session that is still working needs a second press,
-// because closing cascades - the session's turn, its background jobs and its
-// children all go with it (decision 11) - and a stray click must not end a run
-// twenty minutes into a training job. The transcript survives either way: it is in
-// the store, and the tab is only a view of it.
+// closeTabFromStrip is the tab's own × - the CloseIntercept, so it sees only presses
+// on the strip - and it is the only place that refuses to destroy a session the human
+// is not looking at.
+//
+// DocTabs draws the close icon *inside* the tab button: it occupies the right-hand
+// 28 pixels of a tab whose label is clipped to twenty runes, so it is between a third
+// and a half of the tab, and it becomes live the moment the pointer enters - which is
+// the state a pointer is always in when it clicks. A press meant for a background
+// session therefore lands on that session's × often enough to matter, and closing
+// cascades: the turn, its jobs, its children, and the tab's place in the next
+// window's restore. A tab you are reading can be closed with its ×, exactly as
+// before; a tab you are not reading is raised by the press, so the click always does
+// the thing the human was looking at the tab for, and the note that explains a
+// refused close lands in a transcript they can see.
+func (sh *shell) closeTabFromStrip(item *container.TabItem) {
+	if g := sh.sessionOf(item); g != nil && sh.tabs.Selected() != item {
+		sh.selectTab(g)
+		return
+	}
+	sh.closeTab(item)
+}
+
+// closeTab owns a teardown: the guard, the removal, and the session's own ending. ×
+// on a session that is still working needs a second press, because closing cascades -
+// the session's turn, its background jobs and its children all go with it (decision 11)
+// - and a stray click must not end a run twenty minutes into a training job. The
+// transcript survives either way: it is in the store, and the tab is only a view of it.
+//
+// It is also what the menu's ⌘W reaches for, which is why it closes any session, in
+// front or not: a keystroke naming a session is not the mis-click this whole change is
+// about, and "close the tab I am not looking at" is a legitimate thing to want to do on
+// purpose - it is only wrong as a side effect of wanting to *read* it.
 func (sh *shell) closeTab(item *container.TabItem) {
 	g := sh.sessionOf(item)
 	if g == nil {
-		if sh.picker != nil && item == sh.picker.item { // an abandoned picker closes like the form it is
-			sh.closePicker()
-		}
-		if sh.helpPane != nil && item == sh.helpPane.item {
-			sh.closeGuide()
-		}
+		// An abandoned pane closes like the form it is. Every pane is registered,
+		// so none of them can outlive the thing that would release it - a tab that
+		// answered its own × with nothing was the other way this failed.
+		sh.closePane(sh.paneOf(item))
 		return
 	}
 	if g.working() && time.Since(g.closeArmed) > closeArmWindow {
@@ -875,7 +1100,7 @@ func shortenPath(p string) string {
 // Both panes the window can open - take sessions back up, and collect them for good -
 // are one of these, which is what keeps the second from being a copy of the first
 // with the nouns changed. Everything that was learned about session lists is in
-// openList once: one picker slot, a fetch off the canvas, rows filled by the same
+// openList once: one tab per verb, a fetch off the canvas, rows filled by the same
 // naming rules, and a Cancel that works when nothing is checked.
 type listPane struct {
 	// title names the tab.
@@ -893,10 +1118,11 @@ type listPane struct {
 	actions func(*sessionPicker) []pickerAction
 }
 
-// openList puts a session list in the strip's one picker slot and fills it.
+// openList puts a session list in the strip and fills it - or raises the list of that
+// verb that is already open, because one door presses twice.
 func (sh *shell) openList(p listPane) {
-	if sh.picker != nil {
-		sh.tabs.Select(sh.picker.item) // one picker at a time; show the one already open
+	if open := sh.pane(p.title); open != nil {
+		sh.raisePane(open) // one list per verb; a second press shows the one already open
 		return
 	}
 	view := newSessionPicker(pickerSpec{
@@ -907,20 +1133,21 @@ func (sh *shell) openList(p listPane) {
 	})
 	view.setActions(p.actions(view)...)
 	// The view travels on the pane so closing it can be released, which is the whole
-	// reason the slot holds a pane rather than a tab.
+	// reason the registry holds a pane rather than a tab.
 	pane := newPane(p.title, view.content())
 	pane.view = view
-	sh.showPicker(pane)
+	sh.showPane(pane)
 
 	// The candidate list is a database read, so it is fetched off the canvas and
 	// posted back - the same shape as the opener and the exporter.
 	go func() {
 		found := p.fetch()
 		sh.post(func() {
-			if sh.picker != pane {
-				// Cancelled, or replaced by another picker, while the read was in
-				// flight. Filling it would repaint a pane the human has left and,
-				// for a list of two hundred, cost the work of building it.
+			if !sh.stillOpen(pane) {
+				// Cancelled, or replaced by another list of the same kind, while
+				// the read was in flight. Filling it would repaint a pane the human
+				// has left and, for a list of two hundred, cost the work of building
+				// it.
 				return
 			}
 			view.setRows(sessionRows(found))
@@ -941,17 +1168,17 @@ func (sh *shell) openSetup() {
 		}
 		return
 	}
-	if sh.picker != nil {
-		sh.tabs.Select(sh.picker.item)
+	if open := sh.pane(setupKind); open != nil {
+		sh.raisePane(open)
 		return
 	}
 	view := sh.newSetupPane(sh.setupCurrent)
-	pane := newPane("set up mini", view.root)
+	pane := newPane(setupKind, view.root)
 	pane.setup = view
-	sh.showPicker(pane)
+	sh.showPane(pane)
 }
 
-// openSettings is Session > Settings: the editor, in the window's one picker slot.
+// openSettings is Session > Settings: the editor, in a tab of its own.
 //
 // It is a tab rather than a dialog for the reason it was asked for: a setting worth
 // changing is usually worth changing while something is running, and a modal would
@@ -960,9 +1187,10 @@ func (sh *shell) openSetup() {
 // collection list -- and the editor belongs beside them: reachable from any session,
 // editable while none of them is idle, and closable like any other tab.
 //
-// One at a time, like every other pane in the slot: re-opening shows the one already
-// open, so a second set of reads is not started and the human is not asked to choose
-// between two forms editing the same scope.
+// One tab per kind, like every other pane: re-opening shows the one already open, so
+// a second set of reads is not started and the human is not asked to choose between
+// two forms editing the same scope - and a press of this door cannot be answered by
+// somebody else's pane.
 func (sh *shell) openSettings() {
 	if sh.settingsEdits == nil || len(sh.settingsForm) == 0 {
 		if g := sh.selected(); g != nil {
@@ -970,8 +1198,8 @@ func (sh *shell) openSettings() {
 		}
 		return
 	}
-	if sh.picker != nil && sh.picker.settings != nil {
-		sh.tabs.Select(sh.picker.item)
+	if open := sh.pane(settingsKind); open != nil {
+		sh.raisePane(open)
 		return
 	}
 	view := sh.newSettingsPane()
@@ -988,9 +1216,9 @@ func (sh *shell) openSettings() {
 			}
 		})
 	}()
-	pane := newPane("settings", view.root)
+	pane := newPane(settingsKind, view.root)
 	pane.settings = view
-	sh.showPicker(pane)
+	sh.showPane(pane)
 	view.reload()
 }
 
@@ -1003,12 +1231,12 @@ func (sh *shell) cancelAction() pickerAction {
 	}}
 }
 
-// reopenPicker is Session > Reopen: the strip's one picker slot, filled with the
+// reopenPicker is Session > Reopen: a tab in the strip, filled with the
 // sessions this window could take back up, filtered as you type, each with a box to
 // check and a Restore button pinned to the bottom of the pane.
 //
 // It reuses sh.picker rather than opening a dialog because that is what the "+"
-// established - one picker at a time, in the tab list, dismissible like any tab -
+// established - one tab of each kind, in the tab list, dismissible like any tab -
 // and because the list can be long: a dialog that covers the transcript is the
 // wrong shape for choosing among the things in the transcript.
 //
@@ -1041,29 +1269,35 @@ func (sh *shell) reopenPicker() {
 	})
 }
 
-// pickerPane is one slot in the strip that is not a session: the tab DocTabs holds,
-// the view inside it when there is one, and the moment it closes.
+// pickerPane is one tab in the strip that is not a session: what it is, the tab
+// DocTabs holds, the view inside it when there is one, and what to do when it closes.
 //
-// The three travel together on purpose. A bare TabItem cannot be released, because
-// nothing can tell what was built inside it; a bare view has no tab to remove. And
-// an in-flight fetch needs to know whether the pane it was reading for is *still*
-// the pane in the slot - a candidate list that arrives after the human cancelled and
-// opened another must not populate the dead one, which is exactly what comparing the
-// pane's identity gives you for free.
+// These travel together on purpose. A bare TabItem cannot be released, because nothing
+// can tell what was built inside it; a bare view has no tab to remove. And an in-flight
+// fetch needs to know whether the pane it was reading for is *still* the pane of its
+// kind - a candidate list that arrives after the human cancelled and opened another must
+// not populate the dead one, which is exactly what comparing the pane's identity gives
+// you for free (see stillOpen).
+//
+// kind is the registry key, and the rule it carries is one tab per kind: two panes of
+// one kind are the same door pressed twice, and two panes of different kinds are two
+// doors that both have to open. It is the tab's title, because each door already words
+// its tab differently.
 type pickerPane struct {
+	kind string
 	item *container.TabItem
 	view *sessionPicker // nil for a form that has no list, like the "+"
-	// settings is the settings editor, when this pane is one. It shares the slot for
-	// the same reason the wizard does: it is a pane the human can walk away from with
-	// a read in flight, and the read has to notice.
+	// settings is the settings editor, when this pane is one. It is registered the
+	// same way as every other pane because it is one the human can walk away from
+	// with a read in flight, and the read has to notice.
 	settings *settingsPane
-	// setup is the wizard, when this pane is one. It is a third kind of thing in
-	// the same slot because a wizard is a pane the human can walk away from mid-
-	// flight, and the network requests it started have to notice.
+	// setup is the wizard, when this pane is one - a third kind of thing with the
+	// same reason attached, since a wizard is walked away from mid-flight and the
+	// network requests it started have to notice too.
 	setup *setupPane
-	// help is the guide, when this pane is one. It belongs in the same slot for
-	// the same reason: it is something the human opens, leaves open while reading
-	// a card, and closes with the tab.
+	// help is the guide, when this pane is one. It is in the registry for the same
+	// reason: something the human opens, leaves open while reading a card, and
+	// closes with the tab.
 	help *helpPane
 }
 
@@ -1214,15 +1448,111 @@ func sameIDs(a, b []string) bool {
 // plural is the English the status lines and confirmations all need.
 func plural(n int) string { return map[bool]string{true: "", false: "s"}[n == 1] }
 
-// closePicker takes the picker out of the strip. Everything that ends one - the
-// Cancel button, a restore that started from it, the tab's own × - goes through
-// here, so the slot is cleared the same way whoever left it did.
-func (sh *shell) closePicker() {
-	pane := sh.picker
+// ------------------------------------------------------------------- panes --
+//
+// A pane is a tab that is not a conversation: the "+" form, the reopen list, the
+// collection list, the wizard, the settings editor, the guide. They are registered
+// in sh.panes by kind, which is what makes every door in the strip open the room it
+// advertises - and each kind is still one-at-a-time, because pressing the same door
+// twice raises its tab instead of stacking a second copy of the same form.
+
+// pane returns the open pane of this kind, or nil when none is showing.
+func (sh *shell) pane(kind string) *pickerPane {
+	return sh.paneAt(sh.panes, func(p *pickerPane) bool { return p.kind == kind })
+}
+
+// paneOf maps a tab back to the pane it holds, or nil for a session tab.
+func (sh *shell) paneOf(item *container.TabItem) *pickerPane {
+	if item == nil {
+		return nil
+	}
+	return sh.paneAt(sh.panes, func(p *pickerPane) bool { return p.item == item })
+}
+
+func (sh *shell) paneAt(list []*pickerPane, match func(*pickerPane) bool) *pickerPane {
+	for _, p := range list {
+		if match(p) {
+			return p
+		}
+	}
+	return nil
+}
+
+// stillOpen reports whether this pane is still the registered pane of its kind. An
+// in-flight read asks exactly this question: a candidate list that lands after the
+// human closed the pane it was read for - or after a second one of the same kind
+// replaced it - must not paint over a tab nobody asked to refill.
+func (sh *shell) stillOpen(pane *pickerPane) bool {
+	return sh.pane(pane.kind) == pane
+}
+
+// registerPane puts a pane in the registry without touching the strip. It is the
+// "+" door's path: CreateTab hands its item back to DocTabs, which appends it, and
+// appending here as well leaves two copies that one removal cannot clear.
+func (sh *shell) registerPane(pane *pickerPane) *pickerPane {
+	if old := sh.pane(pane.kind); old != nil {
+		// One of each: the previous copy goes away with its view released, so a
+		// reopened list is a fresh read rather than the stale one you left.
+		sh.closePane(old)
+	}
+	sh.panes = append(sh.panes, pane)
+	sh.rememberPicker()
+	return pane
+}
+
+// rememberPicker keeps `picker` pointing at the pane a dismiss button most plausibly
+// means: the most recently opened one that is not the guide, which is read beside
+// the others rather than instead of them. It is recomputed rather than tracked so it
+// cannot disagree with the registry.
+func (sh *shell) rememberPicker() {
+	sh.picker, sh.helpPane = nil, nil
+	for _, p := range sh.panes {
+		if p.kind == guideKind {
+			sh.helpPane = p
+		} else {
+			sh.picker = p
+		}
+	}
+}
+
+// raisePane brings a pane's tab to the front. A DocTabs Select on an item the strip
+// does not hold is a silent no-op, and a silent no-op in a tab bar is a dead button,
+// so a pane that somehow lost its tab gets it back here rather than doing nothing.
+func (sh *shell) raisePane(pane *pickerPane) {
 	if pane == nil {
 		return
 	}
-	sh.picker = nil
+	if slices.Index(sh.tabs.Items, pane.item) < 0 {
+		sh.tabs.Append(pane.item)
+	}
+	sh.tabs.Select(pane.item)
+}
+
+// showPane puts a pane in the strip and in front of the human, or raises the one of
+// its kind that is already open. Every door that opens a pane comes through here or
+// through registerPane, so "one of each kind, always reachable" is a property of the
+// shell rather than something each caller has to remember.
+func (sh *shell) showPane(pane *pickerPane) *pickerPane {
+	if open := sh.pane(pane.kind); open != nil {
+		sh.raisePane(open)
+		return open
+	}
+	sh.registerPane(pane)
+	sh.tabs.Append(pane.item)
+	sh.tabs.Select(pane.item)
+	return pane
+}
+
+// closePane takes a pane out of the strip and lets go of what was built inside it.
+// Everything that ends one - the Cancel button, a restore that started from it, the
+// tab's own × - goes through here, so a pane is released the same way whoever left it
+// did.
+func (sh *shell) closePane(pane *pickerPane) {
+	if pane == nil {
+		return
+	}
+	sh.panes = slices.DeleteFunc(sh.panes, func(p *pickerPane) bool { return p == pane })
+	sh.rememberPicker()
 	// Whatever was built inside the tab gets told it ended - not in removeItem,
 	// which knows only about tabs. A list releases its rows; a wizard retires its
 	// in-flight probes.
@@ -1239,35 +1569,22 @@ func (sh *shell) closePicker() {
 	sh.restoreFocus()
 }
 
-// takePicker puts a pane in the strip's one picker slot WITHOUT appending it. It
-// exists because the two ways a picker appears differ in exactly that: the "+" hands
-// its tab back to DocTabs, which appends whatever CreateTab returns (appending here
-// as well leaves two copies, and one removal cannot clear them), while a menu command
-// has to append the tab itself.
-func (sh *shell) takePicker(pane *pickerPane) *pickerPane {
-	sh.picker = pane
-	return pane
+// closePicker takes away the pane the human is looking at, and the most recently
+// opened one when the front tab is a session. It is what a pane's own dismiss button
+// calls.
+func (sh *shell) closePicker() {
+	pane := sh.paneOf(sh.tabs.Selected())
+	if pane == nil || pane.kind == guideKind {
+		pane = sh.picker
+	}
+	sh.closePane(pane)
 }
 
 // newPane is the ordinary case: a title, a widget, and whoever built it holding the
-// view for release and re-filling.
+// view for release and re-filling. The title is also the pane's kind, so each door's
+// own words are what keep its tab unique.
 func newPane(title string, content fyne.CanvasObject) *pickerPane {
-	return &pickerPane{item: container.NewTabItem(title, content)}
-}
-
-// showPicker takes the slot and puts the tab in front of the human, or shows the one
-// already there. Every picker - "+", restore, collection - comes through one of these
-// two, so "one at a time" is a property of the shell rather than something each caller
-// remembers.
-func (sh *shell) showPicker(pane *pickerPane) *pickerPane {
-	if sh.picker != nil {
-		sh.tabs.Select(sh.picker.item) // one picker at a time; show the one already open
-		return sh.picker
-	}
-	sh.takePicker(pane)
-	sh.tabs.Append(pane.item)
-	sh.tabs.Select(pane.item)
-	return pane
+	return &pickerPane{kind: title, item: container.NewTabItem(title, content)}
 }
 
 // restorePicked is the Restore button. The rows leave the picker and the picker
@@ -1841,14 +2158,14 @@ func modifierGlyphs(m fyne.KeyModifier) string {
 // you have to read is the one thing that should not be sized to fit over the thing you
 // were doing. The tab is closable with the rest, and Help ▸ anything reopens it.
 func (sh *shell) openGuide(topic string) {
-	if pane := sh.helpPane; pane != nil {
+	if pane := sh.pane(guideKind); pane != nil {
 		// Already open: move it to the requested topic and bring it forward,
 		// rather than stacking a second copy of the same document. The two Help
 		// items are two doors to one tab.
 		if topic != "" {
 			pane.help.radio.SetSelected(topic)
 		}
-		sh.tabs.Select(pane.item)
+		sh.raisePane(pane)
 		return
 	}
 	names, bodies := sh.guideTopics()
@@ -1859,24 +2176,10 @@ func (sh *shell) openGuide(topic string) {
 	// the transcript it was meant to replace.
 	left := container.NewVScroll(radio)
 	left.SetMinSize(fyne.NewSize(180, 0))
-	pane := newPane("Help", container.NewBorder(nil, nil, left, nil,
+	pane := newPane(guideKind, container.NewBorder(nil, nil, left, nil,
 		container.NewScroll(body)))
 	pane.help = &helpPane{radio: radio}
-	sh.helpPane = pane
-	sh.tabs.Append(pane.item)
-	sh.tabs.Select(pane.item)
-}
-
-// closeGuide takes the guide tab away and forgets it, so the next Help click builds
-// a fresh reader instead of selecting a tab that is no longer in the strip.
-func (sh *shell) closeGuide() {
-	pane := sh.helpPane
-	if pane == nil {
-		return
-	}
-	sh.helpPane = nil
-	sh.removeItem(pane.item)
-	sh.restoreFocus()
+	sh.showPane(pane)
 }
 
 // guideReader builds the chooser and its pane. It is a function rather than five lines

@@ -215,6 +215,10 @@ type GUI struct {
 	runDone  chan struct{}
 	// cancelRun stops this session's run (quit, esc).
 	cancelRun context.CancelFunc
+	// liveCount is how many runs the registry said were burning when liveCountAt
+	// says it was asked, and it is what the paint path reads. See liveJobs.
+	liveCount   int
+	liveCountAt time.Time
 	// task is the run's task text, shown on one line in place of the rendered
 	// instance template.
 	task string
@@ -981,8 +985,12 @@ func (g *GUI) export(path string) {
 // pause switch. Work handed off to the registry is never idle, on either reading.
 func (g *GUI) working() bool {
 	// Work handed off and not yet reported - a training job, a subagent - is
-	// never idle, whatever the loop itself is doing.
-	if g.liveJobs() > 0 {
+	// never idle, whatever the loop itself is doing. This one asks the registry
+	// rather than reading the painted count: working() is the answer that decides
+	// whether a keystroke ends a run, and a count that is a second stale is fine in
+	// a footer and not fine in a guard. Every caller of it is a deliberate act -
+	// quit, a tab's × - and none of them is a paint.
+	if g.refreshLiveJobs() > 0 {
 		return true
 	}
 	if !g.loopRunning() {
@@ -1040,18 +1048,55 @@ func (g *GUI) RunStats() string {
 	return text
 }
 
-// liveJobs asks the registry how many runs are still burning. An unreadable or
-// unattached registry reports 0: a footer that silently dropped the count is a
-// worse outcome than one that never showed it, but never a count that lies the
-// other way, so a reader of the footer can trust "no jobs" only when a registry
-// is wired up - which is why this reports through the same reader the cards use.
+// liveJobs is the count the window paints: the registry's answer as the last read
+// left it. It never blocks, and that is the whole point - it is read on the paint
+// path, once per streaming flush and once per label refresh, and it used to wait:
+// not on SQLite's write lock - a WAL read never waits for a writer, measured at 0ms
+// against a foreign writer - but on the store's single pooled connection, which an
+// in-flight write occupies. A footer that asked the store on every flush was a window
+// that stopped answering the mouse while a turn was talking, which is what this used
+// to be.
+//
+// shell.tick keeps it current once a second, on a goroutine, and a card gaining a
+// job asks immediately (refreshLiveJobsSoon) - which is the only transition that can
+// turn "no jobs" into "a job" without this window having caused it. So a count can be
+// a second late; it cannot be silently absent, which is the failure the footer's own
+// wording warns about. An unreadable or unattached registry reports 0.
 func (g *GUI) liveJobs() int {
-	lister, ok := g.jobs.(jobCounter)
-	if !ok {
-		return 0
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.liveCount
+}
+
+// refreshLiveJobs reads the registry and publishes the answer. It blocks on the
+// store, so the canvas does not call it: the tick and a card that just gained a job
+// do, off-thread. A test that has just changed what the registry would say calls it
+// directly, which is the same thing the tick does one second later.
+func (g *GUI) refreshLiveJobs() int {
+	n := 0
+	if lister, ok := g.jobs.(jobCounter); ok {
+		n, _ = lister.LiveJobs()
 	}
-	n, _ := lister.LiveJobs()
+	g.mu.Lock()
+	g.liveCount = n
+	g.mu.Unlock()
 	return n
+}
+
+// refreshLiveJobsSoon asks off-thread and repaints what comes back. It is called when
+// this window itself changes the answer - a call that handed off to the registry puts
+// a job on the count that no paint would otherwise learn about for a second.
+func (g *GUI) refreshLiveJobsSoon() {
+	if _, ok := g.jobs.(jobCounter); !ok {
+		return
+	}
+	go func() {
+		n := g.refreshLiveJobs()
+		g.post(func() {
+			g.v.refreshStatus()
+			g.refreshLabel(n)
+		})
+	}()
 }
 
 // jobCounter is the second half of what the footer needs. JobReader answers one

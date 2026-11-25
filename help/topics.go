@@ -309,7 +309,10 @@ Leaving is always deliberate and there are three different claims:
 Session ▸ End this session agrees the conversation is over; Close (⌘W or the tab's ×)
 takes the tab away; ⌘Q leaves the program. The last two ask again while work is
 running, because a session that is holding a running command is not the same thing as
-one that is idle. Pressing enter at the ready prompt does none of them — it re-asks.
+one that is idle. The tab's × closes the tab you are looking at — on any other tab it
+brings that one forward instead, because the × is drawn inside the tab and a click meant
+to read a session should never end one. Pressing enter at the ready prompt does none of
+them — it re-asks.
 
 The window mutes the process logger while a run is in flight, since nobody reads a
 terminal the window has superseded; logs go back to the terminal when it closes.`,

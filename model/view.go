@@ -112,6 +112,44 @@ func ViewOf(path string) (view string, offset int64, elidedLines int, err error)
 	return view, offset, elidedLines, nil
 }
 
+// LiveView is the view of a file that may still be growing, for a reader that
+// shows the tail and needs nothing else. It is deliberately not ViewOf: the two
+// passes that make ViewOf's numbers exact are both functions of the *whole* file -
+// it doubles its read until 100 lines fit the window, then counts every newline in
+// front of it - so a card watching a command that has written a gigabyte would scan
+// a gigabyte, once a second, forever. ViewOf's contract is that the loop calls it
+// once for a closed file and no later reader repeats that arithmetic, and this is
+// the one place a later reader has to re-read at all.
+//
+// The answer is the same because a view is never longer than MaxViewBytes: once the
+// window holds 100 newlines ViewStart lands on the same byte either way, and when it
+// holds fewer, the rune bound starts the view less than MaxViewBytes from the end -
+// inside the window. A fixed tail window therefore cannot cut anything the model
+// would have shown, and it never looks at the bytes before it.
+func LiveView(path string) (string, error) {
+	if path == "" {
+		return "", nil
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return "", err
+	}
+	size := info.Size()
+	data := make([]byte, min(size, int64(tailWindowBytes)))
+	if len(data) > 0 {
+		if _, err := f.ReadAt(data, size-int64(len(data))); err != nil && !errors.Is(err, io.EOF) {
+			return "", err
+		}
+	}
+	off, _ := ViewStart(data)
+	return string(data[off:]), nil
+}
+
 // countNewlines is a 32 KiB buffered pass over [0, base) that keeps nothing.
 func countNewlines(f *os.File, base int64) (int, error) {
 	buf := make([]byte, 32*1024)

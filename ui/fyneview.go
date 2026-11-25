@@ -373,12 +373,15 @@ func (v *guiView) newRow(i int) *fyne.Container {
 // button that cannot reach the registry is the lying affordance §8.6 says not to
 // ship. It is attached here rather than built in blockCards because that function
 // is a pure mapping from a block to its widgets, and the registry is neither.
+//
+// Whether the job is running comes from the block, not from a query. This runs every
+// time a row is materialized - which is every time the visible range moves, so on
+// every scroll and every recompute - and the store answers one statement at a time,
+// behind whatever the runs are writing: a scroll that waits on the registry is a
+// window that stops answering the mouse. The tick keeps the answer a second at most
+// out of date, and applyCards rebuilds the row when it changes.
 func (v *guiView) attachCardActions(b block, cards []fyne.CanvasObject) {
-	if b.job == "" || v.gui.jobEnd == nil || v.gui.jobs == nil {
-		return
-	}
-	card, found := v.gui.jobs.JobCard(b.job)
-	if !found || !card.Running {
+	if b.job == "" || v.gui.jobEnd == nil || !b.isRunning() {
 		return
 	}
 	for _, c := range cards {
@@ -705,7 +708,17 @@ func (v *guiView) markCardRunning(action model.Action, path string) {
 	}
 	v.committed[i].state = "running"
 	v.committed[i].log = path
-	lines := v.liveCardLines(i)
+	head := "$ " + action.Command
+	if t := v.committed[i].transcript; len(t) > 0 && strings.HasPrefix(t[0], "$ ") {
+		head = t[0]
+	}
+	// The one read the canvas path does, and the only moment it can be: the loop
+	// has just opened this file, so it is empty and the read is an open and a stat.
+	// Seeding the tail here is what lets the next refresh answer "unchanged" from
+	// the cache instead of reading the log again.
+	t, _ := logTail{path: path}.refresh()
+	v.committed[i].tail = t
+	lines := liveCardLines(head, path, t.text)
 	v.committed[i].transcript = lines
 	if !v.rewriteCardLines(i, lines) {
 		v.refreshCommitted()
@@ -716,19 +729,15 @@ func (v *guiView) markCardRunning(action model.Action, path string) {
 
 // liveCardLines is what a running card can truthfully say right now: the command,
 // then the tail of the file it is still appending to. The tail is the same bounded
-// window the model is given for the same path (see tailFile), so the card and the
-// conversation cannot grow two different ideas about what a command printed.
-func (v *guiView) liveCardLines(i int) []string {
-	b := v.committed[i]
-	head := "$ " + b.cmd
-	if len(b.transcript) > 0 && strings.HasPrefix(b.transcript[0], "$ ") {
-		head = b.transcript[0]
-	}
-	if b.log == "" {
+// window the model is given for the same path (see model.LiveView), so the card and
+// the conversation cannot grow two different ideas about what a command printed - and
+// the tail is handed in rather than read here, because the read belongs off the
+// canvas thread and this only renders what came back.
+func liveCardLines(head, log, body string) []string {
+	if log == "" {
 		return []string{head, "running"}
 	}
-	body, err := tailFile(b.log, model.MaxViewLines)
-	if err != nil || strings.TrimSpace(body) == "" {
+	if strings.TrimSpace(body) == "" {
 		return []string{head, "running - no output yet"}
 	}
 	return append([]string{head}, strings.Split(strings.TrimRight(body, "\n"), "\n")...)
@@ -931,51 +940,167 @@ func (v *guiView) appendBlock(b block) {
 	v.afterContentChange()
 }
 
-// refreshJobCards re-renders every card that tracks live work and reports whether
-// any of it is still burning. A card is rebuilt from what the registry (or, for a
-// foreground call, the result file the loop pointed us at) says right now, so the
-// view holds nothing that can go stale: the elapsed time, the state, the tail of the
-// output, and the fact that a handed-off call has ended but not yet been reported.
-func (v *guiView) refreshJobCards() (stillRunning bool) {
-	if v.gui == nil || len(v.committed) == 0 {
-		return false
+// A card that tracks live work has to ask something outside the window about it: the
+// registry for a job row, the disk for the log a command is still writing. That is
+// split in three, because none of it belongs on the thread that paints and answers
+// the mouse: each query used to queue behind whatever the runs were writing on the
+// store's single pooled connection (WAL readers do not wait for a writer, but a
+// one-connection Go pool makes them), and a result file is as large as the command
+// has made it - see model.LiveView for what that cost per second.
+//
+//	cardAsks   on the canvas: which cards are live, and what each will have to read
+//	readCards  on any goroutine: the only I/O
+//	applyCards on the canvas: paint the answers, matched to the card each belongs to
+type cardAsk struct {
+	// tcid and job say which card this is. A read is answered some time after it
+	// was asked, and the transcript can have grown, been re-painted, or had the
+	// card settle in between, so an answer is matched by identity and never by the
+	// index the ask came from.
+	tcid, job string
+	// head is the card's first line as it stands; log is the file a foreground
+	// call writes; tail is the last read's identity, so an unchanged log is not
+	// read again.
+	head, log string
+	tail      logTail
+	// lines and running are the answer, and answered says the read ran - which is
+	// how applyCards tells "nothing to show" from "never asked".
+	lines    []string
+	running  bool
+	answered bool
+}
+
+// cardAsks is the canvas half of a refresh: the live cards and what each needs read.
+// It does no I/O of its own, which is what lets the ticker ask before deciding
+// whether the work is worth starting at all.
+func (v *guiView) cardAsks() []cardAsk {
+	if v.gui == nil {
+		return nil
 	}
-	rebuilt := false
+	var asks []cardAsk
 	for i := range v.committed {
-		var lines []string
-		switch id := v.committed[i].job; {
+		b := &v.committed[i]
+		var a cardAsk
+		switch id := b.job; {
 		case id != "" && v.gui.jobs != nil:
-			card, found := v.gui.jobs.JobCard(id)
-			if card.ID == "" {
-				card.ID = id
+			a = cardAsk{tcid: b.tcid, job: id, tail: b.tail}
+			if len(b.transcript) > 0 {
+				a.head = b.transcript[0]
 			}
-			lines = jobCardLines(card, found)
-			if found && card.Running {
-				stillRunning = true
+		case id == "" && b.live():
+			// A foreground call, following the file the loop opened for it before
+			// executing: the card tracks the command instead of appearing only
+			// when it ends.
+			head := "$ " + b.cmd
+			if len(b.transcript) > 0 && strings.HasPrefix(b.transcript[0], "$ ") {
+				head = b.transcript[0]
 			}
-		case id == "" && v.committed[i].live():
-			// A foreground call, streaming from the file the loop opened for it
-			// before executing: the card follows the command instead of appearing
-			// only when it ends.
-			lines = v.liveCardLines(i)
-			stillRunning = true
+			a = cardAsk{tcid: b.tcid, head: head, log: b.log, tail: b.tail}
 		default:
 			continue
 		}
-		if !equalLines(lines, v.committed[i].transcript) {
-			v.committed[i].transcript = lines
-			// In place when the card is on screen. Evicting every row here is what
-			// made the transcript lurch once a second: the rebuild moved the
-			// scroll offset under a reader who had not touched it.
-			if !v.rewriteCardLines(i, lines) {
-				rebuilt = true
+		asks = append(asks, a)
+	}
+	return asks
+}
+
+// readCards asks the registry and the disk the questions the asks were built from.
+// Any goroutine - that is the entire reason for the split. A card that settled while
+// its read was in flight is not special here: applyCards finds no card to put the
+// answer on and drops it.
+func readCards(g *GUI, asks []cardAsk) []cardAsk {
+	for k := range asks {
+		a := &asks[k]
+		if a.job != "" {
+			card, found := g.jobs.JobCard(a.job)
+			if card.ID == "" {
+				card.ID = a.job
 			}
+			// The log is named by the row, not by the card, so a row that moved -
+			// or arrived without one - starts a fresh read rather than reusing the
+			// tail of somebody else's file.
+			t := a.tail
+			if t.path != card.OutputPath {
+				t = logTail{path: card.OutputPath}
+			}
+			t, _ = t.refresh()
+			*a = cardAsk{tcid: a.tcid, job: a.job, head: a.head, log: a.log, tail: t,
+				lines: jobCardBody(card, found, t.text), running: found && card.Running, answered: true}
+			continue
+		}
+		t, _ := a.tail.refresh()
+		a.lines, a.tail, a.running, a.answered = liveCardLines(a.head, a.log, t.text), t, true, true
+	}
+	return asks
+}
+
+// applyCards paints the answers and reports whether any card still has work behind
+// it, which is how the ticker learns it can stop watching this session.
+func (v *guiView) applyCards(asks []cardAsk) (stillRunning bool) {
+	rebuilt := false
+	for _, a := range asks {
+		if !a.answered {
+			continue
+		}
+		i := v.cardIndex(a)
+		if i < 0 {
+			continue // the card settled, or the transcript it lived in is gone
+		}
+		if a.running {
+			stillRunning = true
+		}
+		v.committed[i].tail = a.tail
+		// The control this card carries depends on whether its job is live, so a
+		// refresh that changes that answer rebuilds the row rather than rewriting
+		// its text. Compared against what the row shows now - which is why the
+		// first answer agrees with the default and rebuilds nothing, while a first
+		// answer that contradicts it (the job is already gone) rebuilds at once.
+		was := v.committed[i].isRunning()
+		v.committed[i].asked, v.committed[i].running = true, a.running
+		if was != v.committed[i].isRunning() {
+			rebuilt = true
+		}
+		if equalLines(a.lines, v.committed[i].transcript) {
+			continue
+		}
+		v.committed[i].transcript = a.lines
+		// In place when the card is on screen. Evicting every row here is what
+		// made the transcript lurch once a second: the rebuild moved the
+		// scroll offset under a reader who had not touched it.
+		if !v.rewriteCardLines(i, a.lines) {
+			rebuilt = true
 		}
 	}
 	if rebuilt {
 		v.refreshCommitted()
 	}
 	return stillRunning
+}
+
+// cardIndex finds the card an answer belongs to: by tool call where there is an id
+// to match on, and by the file it follows otherwise. The search runs from the tail
+// because the live work is the newest thing in the transcript.
+func (v *guiView) cardIndex(a cardAsk) int {
+	for i := len(v.committed) - 1; i >= 0; i-- {
+		b := &v.committed[i]
+		switch {
+		case a.job != "" && b.job == a.job && (a.tcid == "" || b.tcid == a.tcid):
+			return i
+		case a.job == "" && a.log != "" && b.job == "" && b.log == a.log && b.live():
+			return i
+		}
+	}
+	return -1
+}
+
+// refreshJobCards re-renders every card that tracks live work and reports whether any
+// of them still is. It is the synchronous form - ask, read and paint in one call -
+// for the callers that are already off the canvas or that need the answer before they
+// can answer a press. The ticker does not use it: see shell.tick.
+func (v *guiView) refreshJobCards() (stillRunning bool) {
+	if v.gui == nil || len(v.committed) == 0 {
+		return false
+	}
+	return v.applyCards(readCards(v.gui, v.cardAsks()))
 }
 
 // refreshCommitted re-materializes the visible rows after committed content
@@ -1026,6 +1151,12 @@ func (v *guiView) commitBlock(b block) {
 		// transition happens once per handoff, so the row is rebuilt for it;
 		// everything quieter - a result landing in a card that already existed -
 		// is rewritten in place.
+		if b.job != "" {
+			// A handoff is the one change to the live-job count this window
+			// causes itself, and the footer should not wait for the next tick to
+			// say so: ask off-thread and repaint when the answer lands.
+			v.gui.refreshLiveJobsSoon()
+		}
 		if b.job != "" || !v.rewriteCardLines(i, b.transcript) {
 			v.refreshCommitted()
 			return

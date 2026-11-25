@@ -205,7 +205,7 @@ func TestGuideReaderSwapsThePane(t *testing.T) {
 func TestHelpCoexistsWithThePickerSlot(t *testing.T) {
 	sh := shellForTest(t)
 	pk := newPane("Picker", widget.NewLabel("rows"))
-	sh.showPicker(pk)
+	sh.showPane(pk)
 	before := len(sh.tabs.Items)
 
 	shellItem := findItem(sh.menus(), "Using mini…")
@@ -220,17 +220,17 @@ func TestHelpCoexistsWithThePickerSlot(t *testing.T) {
 		t.Errorf("the guide did not add a tab (%d, was %d)", len(sh.tabs.Items), before)
 	}
 
-	// And the other way round: the picker slot keeps its one-at-a-time rule
-	// (showPicker re-selects what is already there), which must not reach into the
+	// And the other way round: a pane is still one-at-a-time *within its kind*
+	// (showPane re-selects the one already open), which must not reach into the
 	// guide's tab.
-	if got := sh.showPicker(pk); got != pk {
-		t.Error("showPicker replaced the picker it was asked to re-show")
+	if got := sh.showPane(pk); got != pk {
+		t.Error("showPane replaced the pane it was asked to re-show")
 	}
 	if sh.helpPane == nil {
 		t.Error("the guide was displaced by a picker being re-shown")
 	}
 
-	sh.closeGuide()
+	sh.closeTabFromStrip(sh.helpPane.item)
 	if sh.helpPane != nil || sh.picker != pk {
 		t.Error("closing the guide disturbed the picker")
 	}

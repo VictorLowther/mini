@@ -54,6 +54,27 @@ type JobReader interface {
 // still appending to, and the tail is bounded by the same window the model is
 // given so the card cannot grow without limit while a training run writes.
 func jobCardLines(c JobCard, found bool) []string {
+	return jobCardBody(c, found, tailText(c.OutputPath))
+}
+
+// jobCardBody renders a job card from a tail that has already been read. It is the
+// same render either way; what the split buys is that the refresh loop can read the
+// log off the canvas thread and hand the bytes back to be painted, instead of the
+// paint path touching the disk at all.
+func jobCardBody(c JobCard, found bool, body string) []string {
+	out := jobCardHead(c, found)
+	out = append(out, "  output: "+c.OutputPath)
+	if body != "" {
+		return append(out, strings.Split(strings.TrimRight(body, "\n"), "\n")...)
+	}
+	if c.Running {
+		return append(out, "  (no output yet)")
+	}
+	return out
+}
+
+// jobCardHead is the part of the card that comes from the row rather than the log.
+func jobCardHead(c JobCard, found bool) []string {
 	var out []string
 	if !found {
 		// The row is gone or was swept at a restart. Say that rather than
@@ -88,14 +109,6 @@ func jobCardLines(c JobCard, found bool) []string {
 	if c.Reason != "" && c.Running {
 		out = append(out, "  why: "+c.Reason)
 	}
-	out = append(out, "  output: "+c.OutputPath)
-	// The live tail. Read on every rebuild, so the card follows the job without
-	// the front end holding any state of its own.
-	if body, err := tailFile(c.OutputPath, model.MaxViewLines); err == nil && body != "" {
-		out = append(out, strings.Split(strings.TrimRight(body, "\n"), "\n")...)
-	} else if c.Running {
-		out = append(out, "  (no output yet)")
-	}
 	return out
 }
 
@@ -124,13 +137,55 @@ func pendingCardLines(obs observation, jobs JobReader) []string {
 	return out
 }
 
-// tailFile returns the last n lines of a file that may still be being written.
-// model.ViewOf already computes exactly this bounded tail, so the card shows the
-// same text the model would get for the same path - one window, one arithmetic.
-func tailFile(path string, n int) (string, error) {
-	if _, err := os.Stat(path); err != nil {
-		return "", err
+// tailText returns the tail of a file that may still be being written: the same
+// window the model would be given for the same path, through the same arithmetic,
+// and read once.
+func tailText(path string) string {
+	if path == "" {
+		return ""
 	}
-	view, _, _, err := model.ViewOf(path)
-	return view, err
+	body, err := model.LiveView(path)
+	if err != nil {
+		return ""
+	}
+	return body
+}
+
+// logTail is one card's memory of the log it follows: the identity of the bytes it
+// rendered last time, plus the text itself. It exists because the refresh loop runs
+// once a second for every live card in every session of the window, and a job that
+// prints nothing for a minute should cost a stat per refresh rather than a read of
+// whatever it has written so far - which for a training run is a lot.
+type logTail struct {
+	path string
+	size int64
+	mod  time.Time
+	text string
+}
+
+// refresh re-reads the tail only when the file says it has moved, and reports
+// whether the text the card shows changed with it. Both answers matter: the second
+// is what lets a card that is simply still sit there unpainted, and a repaint of the
+// transcript is what makes a window feel busy when nothing is happening.
+//
+// Size and mtime together are as close to "these bytes are those bytes" as an
+// appending log gets; a rewrite that kept both would be caught by the next tick
+// anyway, since the card is re-read every second regardless.
+func (t logTail) refresh() (logTail, bool) {
+	if t.path == "" {
+		return t, false
+	}
+	info, err := os.Stat(t.path)
+	if err != nil {
+		// Gone - swept, or never created. Only say so if the card had text.
+		if t.text == "" && t.size == 0 {
+			return t, false
+		}
+		return logTail{path: t.path}, true
+	}
+	if t.size == info.Size() && t.mod.Equal(info.ModTime()) {
+		return t, false
+	}
+	body := tailText(t.path)
+	return logTail{path: t.path, size: info.Size(), mod: info.ModTime(), text: body}, body != t.text
 }

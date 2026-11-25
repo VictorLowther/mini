@@ -680,12 +680,12 @@ func TestGUITabLabelCarriesWorkInFlight(t *testing.T) {
 	}
 
 	jobs.live = 2
-	b.refreshLabel(b.liveJobs())
+	b.refreshLabel(b.refreshLiveJobs())
 	if got := b.item.Text; got != "worker · 2 jobs" {
 		t.Errorf("label = %q, want the work in flight", got)
 	}
 	jobs.live = 1
-	b.refreshLabel(b.liveJobs())
+	b.refreshLabel(b.refreshLiveJobs())
 	if got := b.item.Text; got != "worker · 1 job" {
 		t.Errorf("label = %q, want the singular", got)
 	}
@@ -765,6 +765,7 @@ func TestGUITabNameFallsBackWhenClippedToNothing(t *testing.T) {
 func TestGUITabDecorationsOutsideTheClip(t *testing.T) {
 	a := newTestWindow(t, "yolo", "alpha")
 	b := openWithOptions(t, a, GUIOptions{TabLabel: strings.Repeat("task ", 20), Jobs: &busyJobs{live: 2}})
+	b.refreshLiveJobs()
 	b.setAttention(true)
 
 	got := b.item.Text
@@ -995,13 +996,15 @@ func TestGUIJobCardEndsItsOwnJob(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("the second press never reached the registry")
 	}
-	drainPosts()
-
 	// A job that is no longer running gets no control, so the card cannot offer an
-	// action that would do nothing.
-	if got := findArea(b.newRowForTest(0)); len(got.actions.Objects) != 0 {
-		t.Errorf("a finished job's card still carries %d controls", len(got.actions.Objects))
-	}
+	// action that would do nothing. The card learns the job ended from the refresh
+	// the End press asks for once the registry has answered - which is off the
+	// canvas, so the test waits for it rather than for a sleep.
+	var card *area
+	waitFor(t, "the ended job's card to lose its control", func() bool {
+		card = findArea(b.newRowForTest(0))
+		return card != nil && len(card.actions.Objects) == 0
+	})
 }
 
 // TestGUIExportWritesEachSessionsOwnTrajectory is the export surface: /export acts
@@ -1214,6 +1217,7 @@ func TestGUITabStateIsRecordedAndCleared(t *testing.T) {
 	a.sessionID = "sess-primary"
 	first := openWithOptions(t, a, GUIOptions{TabLabel: "one", SessionID: "sess-one"})
 	second := openWithOptions(t, a, GUIOptions{TabLabel: "two", SessionID: "sess-two"})
+	a.sh.flushDisplayed() // the write happens off the canvas, which is the point
 
 	for id, want := range map[string]int{"sess-primary": 1, "sess-one": 2, "sess-two": 3} {
 		if got, ok := d.get(id); !ok || got != want {
@@ -1225,6 +1229,7 @@ func TestGUITabStateIsRecordedAndCleared(t *testing.T) {
 	// record never holds two tabs at position 2 or resurrects the one that was
 	// shut.
 	a.sh.closeTab(first.item)
+	a.sh.flushDisplayed()
 	if got, ok := d.get("sess-one"); !ok || got != 0 {
 		t.Errorf("closed session kept shown_order %v (%v), want 0", got, ok)
 	}
@@ -1238,6 +1243,7 @@ func TestGUISessionWithoutAnIDIsNotWritten(t *testing.T) {
 	a := newTestWindow(t, "yolo", "alpha")
 	a.sh.display = d
 	openWithOptions(t, a, GUIOptions{TabLabel: "anonymous"})
+	a.sh.flushDisplayed()
 	// A session with no row yet has no position to remember. Writing 0 would be a
 	// claim that no window holds it, which is the wrong answer and the kind that
 	// silently deletes a session from the next launch.

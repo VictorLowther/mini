@@ -188,7 +188,10 @@ func TestJobCardRefreshesUntilTheJobEnds(t *testing.T) {
 		}, true)})
 	})
 	// The footer counts what is live, which is the part that stays true even
-	// when the transcript is scrolled away from the card itself.
+	// when the transcript is scrolled away from the card itself. The count is the
+	// one the registry last gave - the tick reads it off the canvas once a second,
+	// and a test reads it here instead of waiting for a tick.
+	p.GUI.refreshLiveJobs()
 	if stats := p.GUI.RunStats(); !strings.Contains(stats, "1 job") {
 		t.Errorf("footer = %q", stats)
 	}
@@ -214,6 +217,7 @@ func TestJobCardRefreshesUntilTheJobEnds(t *testing.T) {
 	p.do(func() {
 		stub.set("j1", JobCard{ID: "j1", State: "completed", ExitCode: &code, OutputPath: path, Elapsed: 9 * time.Second}, true)
 		stub.live = 0
+		p.GUI.refreshLiveJobs()
 		if p.v.refreshJobCards() {
 			t.Error("refresh kept ticking after the only job ended")
 		}
@@ -264,5 +268,44 @@ func TestJobCardLinesBoundsTheTail(t *testing.T) {
 	}
 	if !strings.Contains(strings.Join(lines, "\n"), fmt.Sprintf("progress line %d", model.MaxViewLines*3-1)) {
 		t.Error("the card shows the head of the log instead of where the job is now")
+	}
+}
+
+// TestLogTailIsNotReReadWhenUnchanged is the card refresh's steady state: a job that
+// prints nothing for a minute costs a stat per second rather than a read of every
+// byte it has written so far. The proof is the file mode - a read of a 000 file fails
+// for its own owner, a stat does not.
+func TestLogTailIsNotReReadWhenUnchanged(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "j.log")
+	if err := os.WriteFile(path, []byte("step 1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tail, changed := logTail{path: path}.refresh()
+	if !changed || tail.text != "step 1\n" {
+		t.Fatalf("the first read said changed=%v text=%q", changed, tail.text)
+	}
+	if err := os.Chmod(path, 0o000); err != nil {
+		t.Skipf("cannot make a file unreadable here: %v", err)
+	}
+	if next, changed := tail.refresh(); changed || next.text != tail.text {
+		t.Errorf("an unchanged log was read again: changed=%v text=%q", changed, next.text)
+	}
+	// New output is still noticed, mode and all.
+	if err := os.Chmod(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("step 1\nstep 2\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if next, changed := tail.refresh(); !changed || !strings.Contains(next.text, "step 2") {
+		t.Errorf("new output went unnoticed: changed=%v text=%q", changed, next.text)
+	}
+	// A log that vanishes (swept under a finished run) is reported as a change, so
+	// the card stops claiming it has text.
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if next, changed := tail.refresh(); !changed || next.text != "" {
+		t.Errorf("a removed log left the card showing %q (changed=%v)", next.text, changed)
 	}
 }

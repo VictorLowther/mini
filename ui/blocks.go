@@ -91,9 +91,23 @@ type block struct {
 	// the only moment a foreground command has a live path to show - after the
 	// call there is only the result.
 	log string
+	// tail is what the card was last drawn from: the identity of the log's bytes,
+	// kept on the card so a refresh can tell "nothing new" from "new lines" with a
+	// stat instead of a read. It is written by the read - which happens off the
+	// canvas - and stored back here when the answer is applied.
+	tail logTail
 	// job is the id this card is tracking for a call that handed off, and ""
 	// for every other block. The view refreshes cards that carry one.
 	job string
+	// running and asked together are the registry's answer about the job behind a
+	// card: what it said last, and whether it ever said anything. A materialized row
+	// needs the answer to decide whether to carry an End button, and a row is rebuilt
+	// every time the visible range moves - so asking the store there would put a
+	// serialized query on the scroll path. The tick answers off the canvas once a
+	// second, and before it has, a card tracking a job is treated as running because
+	// that is the only reason the card exists: a call handed off to one.
+	running bool
+	asked   bool
 	// queued says this card is a message the loop has been given but has not
 	// taken yet - steering typed mid-turn, or a parent's message to a running
 	// child. It is what puts the card in the transcript's waiting region, below
@@ -108,6 +122,10 @@ type block struct {
 	// short, and the human has to guess which of the two they are looking at.
 	interrupted bool
 }
+
+// isRunning is whether a card's job was live the last time anyone asked, defaulting
+// to yes for a card that has tracked a job since it was created. See block.running.
+func (b block) isRunning() bool { return b.job != "" && (!b.asked || b.running) }
 
 // messageBlock is the message→block mapping every frontend shares (GUI live,
 // GUI resume, replay): prompt plumbing never shows, the user row without a
@@ -190,6 +208,7 @@ func messageBlock(m model.Message, header, task string, clearStream func(), jobs
 				// A call that handed off is not finished, so the card tracks
 				// the job instead of printing an exit status it never got.
 				b.job = obs.JobID
+				b.running = true
 				b.transcript = pendingCardLines(obs, jobs)
 			} else {
 				b.transcript = obs.lines()

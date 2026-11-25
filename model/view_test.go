@@ -169,3 +169,61 @@ func itoa(i int) string {
 	}
 	return string(b[pos:])
 }
+
+// TestLiveViewMatchesViewOf is the guarantee the live cards rest on: a reader that
+// cannot afford ViewOf's two whole-file passes still shows exactly what ViewOf would
+// have shown. A window of the last tailWindowBytes is enough because a view is never
+// longer than MaxViewBytes, so the bound ViewStart applies from the end of the data
+// lands on the same byte either way - and the elided line count, which is the only
+// thing the short path drops, is a number the caller is not allowed to need yet.
+func TestLiveViewMatchesViewOf(t *testing.T) {
+	long := strings.Repeat("x", 300_000) // over MaxViewBytes, so the rune bound decides
+	cases := []struct {
+		name string
+		text string
+	}{
+		{"empty", ""},
+		{"no trailing newline", "one\ntwo\nthree"},
+		{"under the line bound", strings.Repeat("line\n", 40)},
+		{"over the line bound", strings.Repeat("line\n", 5000)},
+		{"over the char bound", strings.Repeat("abcdefghij\n", 20000)},
+		{"one long line", long},
+		{"long lines", strings.Repeat(long, 3)},
+		{"long lines with a tail", strings.Repeat(long, 4) + "short tail\n"},
+		{"multibyte", strings.Repeat("héllo wörld 日本語\n", 40000)},
+		{"many then one huge", strings.Repeat("a\n", 200000) + long},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "out.log")
+			if err := os.WriteFile(path, []byte(tc.text), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			want, _, _, err := ViewOf(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := LiveView(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got != want {
+				t.Errorf("LiveView gave %d of ViewOf's %d bytes:\nLiveView: %q\nViewOf:   %q",
+					len(got), len(want), lastLines(got, 2), lastLines(want, 2))
+			}
+			if len(got) > MaxViewBytes {
+				t.Errorf("the view is %d bytes, over the %d bound", len(got), MaxViewBytes)
+			}
+		})
+	}
+}
+
+// lastLines is the tail of a view, which is where a difference between two views
+// shows up: both are suffixes of the same file, so the heads differ only by length.
+func lastLines(s string, n int) string {
+	out := strings.Split(strings.TrimRight(s, "\n"), "\n")
+	if len(out) > n {
+		out = out[len(out)-n:]
+	}
+	return strings.Join(out, "\n")
+}
