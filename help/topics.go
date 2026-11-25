@@ -123,6 +123,13 @@ The working directory, this program's own state directory (where command output
 files live, which the jobs listing tells the model to read) and every skill
 directory are readable without being listed.
 
+When a read is what a prompt is about, two extra keys answer it: /a allows that
+directory and /f that one file, for the rest of this session only. They are not
+offered on a command confirmation, because there is nothing to grant, and they do not
+write any file — a grant that survived the window closing without saying so would be
+a setting the human believes they removed by quitting. To make one stand, put the
+path in agent.read_allow.
+
 WHAT THIS DOES NOT COVER: the shell. ` + "`read`" + ` obeys these lists and ` + "`cat`" + ` does not,
 because mini has no OS sandbox to put the same lists into yet — the way zero and
 codex make a deny mean cannot rather than should-not. Until that exists, treat

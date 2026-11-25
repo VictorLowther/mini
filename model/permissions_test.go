@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -190,5 +191,80 @@ func TestCoversIsSegmentAware(t *testing.T) {
 		if got := covers(tt.root, tt.path); got != tt.want {
 			t.Errorf("covers(%q, %q) = %v, want %v", tt.root, tt.path, got, tt.want)
 		}
+	}
+}
+
+// Grant is what the confirmation prompt does when the human answers /a or /f, so it
+// has to be safe while reads are being checked: a batch runs its calls concurrently
+// and a human can answer a prompt while one of them is in flight. That is the whole
+// reason PathPolicy carries a lock, and -race only sees it if something drives both
+// sides at once.
+func TestPathPolicyGrantIsSafeUnderReads(t *testing.T) {
+	root, outside := tree(t)
+	p, err := NewPathPolicy(root, nil, nil, nil, "ask")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v, _ := p.Check(outside); v != PathAsk {
+		t.Fatalf("precondition: %v, want ask", v)
+	}
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 200; j++ {
+				p.Check(outside)
+			}
+		}()
+	}
+	for i := 0; i < 50; i++ {
+		p.Grant(outside)
+	}
+	wg.Wait()
+	if v, _ := p.Check(outside); v != PathAllow {
+		t.Errorf("after Grant, verdict = %v, want allow", v)
+	}
+}
+
+func TestPathPolicyGrantDetails(t *testing.T) {
+	root, outside := tree(t)
+	p, err := NewPathPolicy(root, nil, nil, nil, "deny")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v, _ := p.Check(outside); v != PathDeny {
+		t.Fatalf("precondition: %v, want deny", v)
+	}
+	// Grant returns the canonical form, so the prompt can tell the human what
+	// they agreed to instead of echoing their keystroke back. A trailing
+	// separator is not a different answer.
+	got := p.Grant(outside + "/")
+	if strings.HasSuffix(got, string(filepath.Separator)) {
+		t.Errorf("Grant returned %q with a trailing separator", got)
+	}
+	// The returned form is the canonical one the matcher stores, so on macOS it
+	// is /private/var/... where the caller wrote /var/... - comparing against the
+	// caller's spelling would assert the bug away. What must hold is that the
+	// returned value is a fixed point: granting what was returned changes nothing.
+	if again := p.Grant(got); again != got || len(p.Allow) != 1 {
+		t.Errorf("Grant is not a fixed point: %q then %q, %d entries", got, again, len(p.Allow))
+	}
+	if v, why := p.Check(outside); v != PathAllow {
+		t.Errorf("after Grant, verdict = %v (%s), want allow", v, why)
+	}
+	// And it does not accumulate: the reason is not tidiness but the dump, where
+	// one entry repeated 200 times would outlive whatever it was explaining.
+	before := len(p.Allow)
+	p.Grant(got)
+	if len(p.Allow) != before {
+		t.Errorf("Grant duplicated an entry: %d -> %d", before, len(p.Allow))
+	}
+	var nilPolicy *PathPolicy
+	if nilPolicy.Grant("/x") != "" {
+		t.Error("Grant on a nil policy should be a no-op, not a panic")
+	}
+	if p.Grant("   ") != "" {
+		t.Error("a blank grant was accepted")
 	}
 }

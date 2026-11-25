@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 )
 
 // The read path policy: which files the `read` tool may open.
@@ -58,7 +60,14 @@ func (v PathVerdict) String() string {
 }
 
 // PathPolicy is the compiled form of the three read settings.
+//
+// Allow is mutable during a run, because the confirmation prompt can grant a path
+// for the rest of the session; everything else is fixed at construction. The lock
+// is not paranoia: tool calls in one batch run concurrently (runCallsConcurrently),
+// so a grant answered on the human's goroutine is written while a read on an agent
+// goroutine is being checked.
 type PathPolicy struct {
+	mu sync.RWMutex
 	// Workspace is the directory reads are free in. Empty means "no base
 	// permission", which is what a session with no working directory has.
 	Workspace string
@@ -180,6 +189,8 @@ func (p *PathPolicy) Check(path string) (PathVerdict, string) {
 	if p == nil {
 		return PathAllow, ""
 	}
+	p.mu.RLock()
+	defer p.mu.RUnlock()
 	target := canonical(path, p.Workspace)
 
 	// Deny first, unconditionally. zero's grants.go:309 returns the moment a
@@ -256,4 +267,30 @@ func covers(root, path string) bool {
 		return true
 	}
 	return strings.HasPrefix(path, root+string(filepath.Separator))
+}
+
+// Grant adds a directory or file to the allow list for the rest of this session and
+// returns the canonical form that was recorded, so the caller can tell the human
+// what they just agreed to rather than echoing their own words back.
+//
+// It is deliberately session-scoped. Making it stand across runs means writing a
+// list into the settings table, and the settings layer stores one string per key
+// while config.StringSlice reads a bare string as ONE element (config/get.go:131) -
+// so a persisted grant needs an encoding decision of its own, not a json.Marshal
+// slipped into the prompt handler. The refusal text therefore names the config key
+// as the way to make it permanent.
+func (p *PathPolicy) Grant(pattern string) string {
+	if p == nil {
+		return ""
+	}
+	v := canonical(pattern, p.Workspace)
+	if v == "" {
+		return ""
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !slices.Contains(p.Allow, v) {
+		p.Allow = append(p.Allow, v)
+	}
+	return v
 }

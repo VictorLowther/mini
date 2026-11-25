@@ -1544,9 +1544,15 @@ are now pinned by tests (`session.TestPreallocatedRowNamesThePathOfARead`,
 - **A seen-range record for read-before-edit** (§8, item 5) - waits for an `edit` tool
   worth gating.
 - **Anything that is not a file** (§8, item 6) - no `Resource` type, no URI scheme.
-- **An "always allow" affordance in the prompt.** `project_settings` is the right
-  store for it and the persistence path exists (`Store.SetProjectSettingValues`), but
-  no UI offers the button yet, so the lists are configured rather than clicked.
+- **Persistence of a prompt grant.** `/a` and `/f` at the confirm prompt now grant a
+  directory or a file for the rest of the session (`PathPolicy.Grant`, §10.6), but they
+  write nothing, and the prompt says so and names `agent.read_allow` as the way to make
+  it stand. It stopped there for a specific reason: the settings table stores one string
+  per key and `config.StringSlice` reads a bare string as ONE element
+  (`config/get.go:131`), so persisting a *list* of grants needs an encoding decision -
+  its own small design, not a `json.Marshal` slipped into a prompt handler. That is also
+  the unresolved problem `docs/config-inventory.md` §6 already flags for
+  `whitelist_actions`, and the two should be decided together.
 
 **10.3 The engine as actually built, and why it differs from §6.2's sketch.**
 
@@ -1635,3 +1641,35 @@ of every turn (`Set.Loaded`, `skills/skills.go:557`), and a read's `command` *is
 path - so reading a `SKILL.md` the recommended way still counts as engaging it. That
 holds by accident of the parser's choice to put the path there (§6.1), which is exactly
 the sort of thing worth a test rather than a comment.
+
+**10.6 `/a` and `/f` at the prompt.**
+
+A read that asks can now be answered with a grant instead of a yes: `/a` allows the
+directory, `/f` the file, for the rest of the session. Three things about it are
+deliberate.
+
+The keys appear **only when the prompt is about a read** - the title is built after the
+loop finds the asking action, and a command confirmation still offers nothing but Enter
+or a comment. An affordance that cannot be honoured is worse in a prompt than in a menu,
+because the human presses it once and then stops trusting the text beside it.
+
+They are **session-scoped, and say so in the prompt line itself**
+("for the rest of this session; Enter runs once. To make it stand, put the path in
+`agent.read_allow`"). A grant that silently persisted would be a permission the human
+believes they deleted by closing the window; a grant that silently vanished next run is
+at least visible while it is in force.
+
+Scope is **the human's choice, not an inference**. qwen-code widens an allowed file to
+`Read(<dir>/**)` without asking (§7, item 1); here `/a` and `/f` are two different keys
+with two different effects, mirroring zero's `ScopeKind: file | dir` and omp's "the
+immediate folder, never subfolders". Tested both ways: after `/f`, a sibling in the same
+directory is still refused.
+
+`PathPolicy.Grant` returns the canonical path it stored, so the message names what was
+agreed to rather than echoing the caller's spelling - which on macOS is a different
+string (`/var/...` vs `/private/var/...`), and an assertion written the lazy way would
+have caught that as a bug in the grant rather than in the test.
+
+The lock that guards `Allow` is not decorative: tool calls in a batch run concurrently,
+so the grant arrives on the human's goroutine while an agent goroutine is mid-`Check`.
+`TestPathPolicyGrantIsSafeUnderReads` drives both under `-race`.

@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"path/filepath"
 	"regexp"
 	"strings"
 
@@ -124,18 +125,35 @@ func (h *Interactive) BeforeExecute(ctx context.Context, actions []model.Action,
 	}
 	ask := false
 	why := ""
-	for _, a := range actions {
-		if need, reason := h.shouldAsk(a); need {
-			ask, why = true, reason
-			break
+	// The read that triggered the prompt, if a read is what triggered it. `/a`
+	// and `/f` mean something for a path and nothing for a command, and offering
+	// them on a `rm -rf` confirmation would be an affordance for something that
+	// cannot be granted.
+	var grantTarget *model.Action
+	for i, a := range actions {
+		need, reason := h.shouldAsk(a)
+		if !need {
+			continue
 		}
+		ask, why = true, reason
+		if a.ToolName() == model.ToolRead && h.slash && h.Loop != nil && h.Loop.Paths != nil {
+			grantTarget = &actions[i]
+		}
+		break
 	}
 	if !ask {
 		return nil
 	}
+	title := confirmationTitle(len(actions), why, h.commandHint())
+	if grantTarget != nil {
+		// Say what the keys do AND what they do not: a grant that outlived the
+		// session silently would be a setting the human believes they removed by
+		// closing the window.
+		title += "\n/a allows this directory and /f this file for the rest of this session; Enter runs once. To keep it, put the path in agent.read_allow."
+	}
 	ans, err := h.UI.Ask(ctx, Question{
 		Kind:    AskConfirm,
-		Title:   confirmationTitle(len(actions), why, h.commandHint()),
+		Title:   title,
 		Actions: actions,
 		Cfg:     h.Cfg,
 		// Whose commands these are. The child's loop puts its own name in the
@@ -149,6 +167,23 @@ func (h *Interactive) BeforeExecute(ctx context.Context, actions []model.Action,
 	}
 	if !ans.Reject {
 		return nil
+	}
+	if grantTarget != nil {
+		// The answer arrives as a rejection carrying the typed line, which is how
+		// `/u` already works: anything other than Enter is the human speaking, and
+		// a grant is the human speaking in a direction that happens to let the
+		// batch run.
+		key := strings.TrimSpace(ans.Text)
+		if ans.Reject && (key == "/a" || key == "/f") {
+			target, err := h.Loop.ResolvePath(grantTarget.Command)
+			if err == nil {
+				if key == "/a" {
+					target = filepath.Dir(target)
+				}
+				h.Loop.Paths.Grant(target)
+				return nil
+			}
+		}
 	}
 	if h.slash && ans.Text == "/u" {
 		// /u: skip the batch and hand control back to the user. Nothing was
