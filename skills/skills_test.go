@@ -378,6 +378,12 @@ func TestLoadedMatchesTheWaysASkillGetsEngaged(t *testing.T) {
 		{"cd " + skill + " && ./scripts/check.sh", true, "a bundled script"},
 		{"ls " + skill + "/references/", true, "a support file"},
 		{"cat '" + skill + "' ", true, "the bare directory, quoted"},
+		// The catalog tells the model to read a skill with `read` now, and the
+		// loop hands Loaded the call's `command` column, which for a read is the
+		// tool name plus the path. If that stopped matching, every skill read the
+		// intended way would show as unread in the Session menu.
+		{"read " + skill + "/SKILL.md", true, "the read tool"},
+		{"read " + skill, true, "the read tool on the directory"},
 		{"echo nothing to see", false, "an unrelated command"},
 		{"", false, "an empty command"},
 	}

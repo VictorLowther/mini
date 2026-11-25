@@ -94,9 +94,11 @@ func TestDeliveryCarriesCountsAndPathNotBody(t *testing.T) {
 	}
 	// A report leads with its answer, so the guidance heads the file rather than
 	// tailing it. That distinction is the excerpt rule the inline body used to
-	// apply, now expressed as a command.
-	if !strings.Contains(text, "sed -n '1,") {
-		t.Errorf("a subagent's guidance should read from the head:\n%s", text)
+	// apply, now expressed as a command - and with `read` advertised it is a read
+	// call, because the whole point of the tool is that the harness stops
+	// producing one result file per look at a file.
+	if !strings.Contains(text, "read path=") || strings.Contains(text, "tail:true") {
+		t.Errorf("a subagent's guidance should head the file with a read call:\n%s", text)
 	}
 	if strings.Contains(text, "tail -n") {
 		t.Errorf("tailing a report reads its least useful end:\n%s", text)
@@ -104,6 +106,25 @@ func TestDeliveryCarriesCountsAndPathNotBody(t *testing.T) {
 	if !strings.Contains(text, "for the first 100 lines") {
 		t.Errorf("the guidance must say which end of a report to read:\n%s", text)
 	}
+	// A session WITHOUT read still gets the bash recipe, because recommending a
+	// tool the request array does not carry is the §5.6 failure in prose form.
+	var noRead model.ToolSet
+	for _, t := range model.TopLevelTools() {
+		if t.Name != model.ToolRead {
+			noRead = append(noRead, t)
+		}
+	}
+	l.Tools = noRead
+	// The same job, described to a session that has no read tool: the guidance
+	// must fall back to the shell recipe, not name a tool that is not in the
+	// request array.
+	bash := l.jobDelivery(&session.JobRow{
+		ID: "j1", Kind: session.KindSubagent, State: session.JobCompleted, OutputPath: path,
+	})
+	if !strings.Contains(bash, "sed -n '1,100p'") || strings.Contains(bash, "read path=") {
+		t.Errorf("a session without read was handed a read command:\n%s", bash)
+	}
+	l.Tools = model.TopLevelTools()
 }
 
 // A bash job's log ends with its answer, so its guidance is the tail - and a
@@ -116,10 +137,15 @@ func TestDeliveryGuidanceFollowsTheCounts(t *testing.T) {
 		body  string
 		wants []string
 	}{
+		// Both forms are the `read` call, since a session with the tool should
+		// not be sent back through bash to look at a log - that is the call that
+		// costs a result file. The distinction the test is about survives: the
+		// small file says one read holds it all, the big one asks for the end.
 		{"tiny bash log is read whole", session.KindBash, "one line\n",
-			[]string{"read it with: cat", "1 line, 9 bytes", "the whole output is 1 line"}},
+			[]string{"read it with: read path=", "count:100", "1 line, 9 bytes",
+				"the whole output is 1 line"}},
 		{"big bash log is tailed", session.KindBash, strings.Repeat("log line\n", 400),
-			[]string{"read it with: tail -n 100", "grep -n PATTERN",
+			[]string{"read it with: read path=", "tail:true count:100", "grep -n PATTERN",
 				"400 lines, 3600 bytes", "for the last 100 lines"}},
 		{"empty output says so", session.KindBash, "",
 			[]string{"0 lines, 0 bytes", "the job wrote nothing"}},
@@ -282,15 +308,15 @@ func TestJobOutputStatCounts(t *testing.T) {
 // nothing to read, and a count that stopped partway is not a size.
 func TestReadGuidanceQualifiesWhatItCannotProve(t *testing.T) {
 	j := &session.JobRow{ID: "j1", Kind: session.KindBash, OutputPath: "/tmp/j1.log"}
-	empty := jobReadGuidance(j, jobOutputInfo{Exists: true, Age: "1s"})
+	empty := (&Loop{}).jobReadGuidance(j, jobOutputInfo{Exists: true, Age: "1s"})
 	if !strings.Contains(empty, "is empty") {
 		t.Errorf("an empty file should be called empty: %q", empty)
 	}
-	missing := jobReadGuidance(j, jobOutputInfo{})
+	missing := (&Loop{}).jobReadGuidance(j, jobOutputInfo{})
 	if !strings.Contains(missing, "nothing to read yet") || strings.Contains(missing, "read it with") {
 		t.Errorf("a missing file must not be offered for reading: %q", missing)
 	}
-	short := jobReadGuidance(j, jobOutputInfo{Exists: true, Short: errors.New("is a directory"), Age: "1s"})
+	short := (&Loop{}).jobReadGuidance(j, jobOutputInfo{Exists: true, Short: errors.New("is a directory"), Age: "1s"})
 	if !strings.Contains(short, "could not be counted") {
 		t.Errorf("a truncated scan must say so: %q", short)
 	}

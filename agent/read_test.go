@@ -241,3 +241,59 @@ func TestReadRejectsContradictoryRanges(t *testing.T) {
 		t.Errorf("observation = %q, want the contradiction named", obs)
 	}
 }
+
+// The loop-breaker. oh-my-pi measured 29 bare re-reads of one file at ~645k tokens
+// and fixed it by naming the repetition (read.ts:1023-1028); the hint is worth its
+// line only if it fires on a genuine repeat and NOT on a file that changed, so both
+// directions are asserted here.
+func TestRepeatReadHintBreaksTheLoop(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "f.txt"), []byte("stable\ncontent\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	l, _ := newRecorderLoop(t, &model.Deterministic{}, &env.Local{CWD: dir, Timeout: 5 * time.Second})
+	a := readAction("f.txt", nil)
+
+	for i := 1; i <= 2; i++ {
+		res := l.readObservation(a)
+		if strings.Contains(res.View, "times") {
+			t.Fatalf("hint appeared on read %d, want it held until the third", i)
+		}
+	}
+	third := l.readObservation(a)
+	if !strings.Contains(third.View, "3 times") || !strings.Contains(third.View, "will not change it") {
+		t.Errorf("third identical read has no loop hint:\n%s", third.View)
+	}
+	if !strings.Contains(third.View, "from=") {
+		t.Error("the hint must name the knob that gets something new, not just forbid the repeat")
+	}
+
+	// A write in between means the next read is genuinely new information, and a
+	// hint claiming otherwise would talk the model out of reading a file it needs.
+	if err := os.WriteFile(filepath.Join(dir, "f.txt"), []byte("stable\nchanged\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fresh := l.readObservation(a)
+	if strings.Contains(fresh.View, "will not change it") {
+		t.Errorf("a changed file was called a repeat:\n%s", fresh.View)
+	}
+	if !strings.Contains(fresh.View, "changed") {
+		t.Errorf("fresh content missing from the result:\n%s", fresh.View)
+	}
+}
+
+// A failure repeated is not an identical output: counting errors would tell a model
+// that a path it has never opened will not change.
+func TestRepeatReadIgnoresFailures(t *testing.T) {
+	l, _ := newRecorderLoop(t, &model.Deterministic{}, &env.Local{CWD: t.TempDir(), Timeout: 5 * time.Second})
+	a := readAction("nope.txt", nil)
+	for i := 1; i <= 4; i++ {
+		res := l.readObservation(a)
+		if res.ReturnCode != -1 {
+			t.Fatalf("read %d of a missing file returned %d, want -1", i, res.ReturnCode)
+		}
+		if strings.Contains(res.View, "times") {
+			t.Errorf("a repeated FAILURE gained the repeat hint: %q", res.View)
+		}
+	}
+}

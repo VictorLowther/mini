@@ -2,7 +2,9 @@ package agent
 
 import (
 	"fmt"
+	"hash/fnv"
 	"path/filepath"
+	"sync"
 
 	"github.com/VictorLowther/mini/env"
 	"github.com/VictorLowther/mini/model"
@@ -52,7 +54,8 @@ func (l *Loop) readObservation(action model.Action) env.Result {
 	// Nothing else is recorded: the header line IS the metadata (window, unit,
 	// total), the ledger row already carries the path under `command`, and an
 	// Extra map nobody renders is a second place for the same fact to go stale.
-	return env.Result{ReturnCode: 0, View: res.Observation()}
+	view := res.Observation()
+	return env.Result{ReturnCode: 0, View: view + l.repeatsOf(path, view)}
 }
 
 // ResolvePath turns a path the model typed into the file it names. It is
@@ -96,4 +99,105 @@ func readFailure(err error) env.Result {
 		ExceptionInfo: err.Error(),
 		Extra:         map[string]any{"exception_type": "ReadRefused"},
 	}
+}
+
+// The repeat-read breaker.
+//
+// oh-my-pi instrumented this on its own sessions and wrote the number into the
+// comment: "Weak models re-issue an unchanged read dozens of times (observed: 29
+// bare re-reads of one file, ~645k tokens); naming the repetition breaks the loop"
+// (coding-agent/src/tools/read.ts:1023-1028). A windowed read is the ideal case for
+// it - the file has not changed, so the second answer is byte-identical to the first
+// and every one of them is a fresh copy of the same bytes in the context, each
+// re-sent on every later turn until compaction takes it.
+//
+// It is keyed on the CONTENT and not just the path, which is what makes it safe: a
+// file that was edited is a different key, so the counter cannot tell a model that
+// its fresh read is a repeat. That is also why the hash is taken over the body the
+// model was actually shown rather than the file's stats - qwen-code's
+// (mtime, size) fingerprint is explicitly "best-effort, not a fingerprint"
+// (services/fileReadCache.ts:311-312), and a stale-file bug here would tell the
+// model to stop reading a file it genuinely needs to re-read.
+const (
+	// repeatReadHintAt is the third identical result, following omp's threshold:
+	// twice is a model checking itself, three times is a loop.
+	repeatReadHintAt = 3
+	// repeatReadCap bounds the tracker. A session that has read 64 distinct
+	// results is not the one this helps, and the map must not grow with history.
+	repeatReadCap = 64
+)
+
+// repeatReads counts identical read results for one session.
+type repeatReads struct {
+	mu    sync.Mutex
+	count map[uint64]int
+	order []uint64
+}
+
+// note records one result and returns how many times this exact body has now been
+// handed to the model.
+func (r *repeatReads) note(sum uint64) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.count == nil {
+		r.count = map[uint64]int{}
+	}
+	n := r.count[sum] + 1
+	r.count[sum] = n
+	if n == 1 {
+		if len(r.order) >= repeatReadCap {
+			// Drop the oldest rather than a random entry: the entries still in
+			// the map are the ones being re-read, and the one about to be
+			// evicted is the one the model touched longest ago.
+			delete(r.count, r.order[0])
+			r.order = r.order[1:]
+		}
+		r.order = append(r.order, sum)
+	}
+	return n
+}
+
+// repeatsOf folds a result body into the tracker and returns the hint to append,
+// or "" when there is nothing to say. Only successful reads are counted: an error
+// repeated three times is a different problem, and telling a model "re-reading will
+// not change it" about a path it has never read would be false.
+func (l *Loop) repeatsOf(path, body string) string {
+	if l.reads == nil {
+		l.mu.Lock()
+		if l.reads == nil {
+			l.reads = &repeatReads{}
+		}
+		l.mu.Unlock()
+	}
+	h := fnv.New64a()
+	// The path is in the key so two files with identical content (empty files,
+	// generated stubs) do not share a counter and accuse each other of repeats.
+	fmt.Fprintf(h, "%s\x00%s", path, body)
+	n := l.reads.note(h.Sum64())
+	if n < repeatReadHintAt {
+		return ""
+	}
+	return fmt.Sprintf("\n[You have been given this exact output %d times. Re-reading %q will not change it: move on with what it says, or ask for a different range with from=/byte_offset=.]", n, path)
+}
+
+// readCommand is how this session should be told to look at a file: the `read`
+// tool when it was given one, and the bash idiom when it was not. Every job note
+// and every truncated-output warning has to pick one, so the choice lives in one
+// function - a prompt that recommends `tail -n` to a session holding a windowed
+// reader is recommending the thing that costs a result file.
+//
+// The arguments are spelled the way the model passes them (path=..., tail:true)
+// rather than as a CLI invocation, because these strings are copied straight into
+// a tool call and a model that reads `read -n 100 /path` will try it.
+func (l *Loop) readCommand(path string, tail bool) string {
+	if !l.tools().Has(model.ToolRead) {
+		if tail {
+			return fmt.Sprintf("tail -n %d %s", model.MaxViewLines, path)
+		}
+		return fmt.Sprintf("sed -n '1,%dp' %s", model.MaxViewLines, path)
+	}
+	if tail {
+		return fmt.Sprintf("read path=%s tail:true count:%d", path, model.MaxViewLines)
+	}
+	return fmt.Sprintf("read path=%s count:%d", path, model.MaxViewLines)
 }

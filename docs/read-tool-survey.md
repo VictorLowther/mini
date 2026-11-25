@@ -1581,3 +1581,57 @@ Two consequences worth stating plainly, both noted at the point they apply:
 - **`byte_offset` reads are O(1)** - one `ReadAt` of ≤ 64 KiB with no scan at all,
   which is what makes byte mode the right answer for files too big to count
   quickly and the reason it is not merely a fallback for long lines.
+
+**10.4 Two follow-ups shipped with it.**
+
+The skills catalog told the model to read a `SKILL.md` with `cat`
+(`config/configs/mini.yaml:143`) because there was nothing else to read with -
+`docs/skills-memory-survey.md:938` records exactly that reason. It now names `read`
+when the session was given one and `cat` when it was not, and the paging sentence
+follows the same branch, because with a header the model can tell a short skill from
+a window onto a long one. This was the survey's stated consumer for the tool, and
+leaving the instruction stale would have meant shipping `read` and then telling the
+model not to use it for the one file type the other doc already argued about.
+
+The skill-change notice also stopped naming a tool at all ("read at the path shown",
+`skills/skills.go:496`). It had said "with the bash tool", which went stale the day
+the tool arrived - a second place holding one fact, the thing `ToolSet.Listing()`
+exists to prevent (`model/tools.go:141-145`).
+
+The repeat-read hint (`agent/read.go`) is omp's mechanism (§4.5) and the cheapest
+thing in this survey to steal: from the third byte-identical result for the same path
+it appends `[You have been given this exact output N times. Re-reading "x" will not
+change it: …]`. It is keyed on a hash of the body the model was shown, not on
+`(mtime, size)` - qwen-code calls its own fingerprint "best-effort, not a hash"
+(`fileReadCache.ts:311-312`), and a false "this will not change" about a file that
+did change talks the model out of the re-read it needs. Failures are not counted for
+the same reason.
+
+**10.5 Every instruction that sent the model to bash for a file now branches.**
+
+Adding the tool is half of it; the harness also *tells* the model how to look at
+files, in five places that had no reason to agree:
+
+- the truncated-output warning in `observation_template` (`config/configs/mini.yaml`),
+  the single most frequent piece of prose in a session - it printed `wc -l <path>` and
+  `sed -n '1,100p' <path>`;
+- the "View file content" example in the system prompt, which was the inherited
+  mini-swe-agent idiom `nl -ba filename.py | sed -n '10,20p'` (§4.6);
+- the job handoff note ("still running after 30s… read it with: tail -n 100");
+- the wake/delivery guidance (`jobReadGuidance`, which distinguishes a log that ends
+  with its answer from a subagent report that leads with it);
+- the jobs listing (§8, item 1).
+
+All five now pick the `read` call when the session was given the tool and keep the
+shell recipe when it was not - which is why `jobReadGuidance` and `jobDelivery` became
+methods on the loop: the answer depends on the advertised set, and a free function
+cannot ask. The tests assert **both** branches, because "recommend a tool the request
+array does not carry" is the §5.6 failure expressed in prose rather than in a parser,
+and it is invisible to any test that only ever runs the default set.
+
+One integration that needed no change and is now pinned anyway: the Session menu's
+"which skills did this conversation actually open" is derived from the `command` column
+of every turn (`Set.Loaded`, `skills/skills.go:557`), and a read's `command` *is* its
+path - so reading a `SKILL.md` the recommended way still counts as engaging it. That
+holds by accident of the parser's choice to put the path there (§6.1), which is exactly
+the sort of thing worth a test rather than a comment.

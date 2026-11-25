@@ -271,6 +271,10 @@ type Loop struct {
 	// has no OS sandbox to put the same list into. See docs/read-tool-survey.md
 	// §6.5.3 before describing it to anyone as a restriction.
 	Paths *model.PathPolicy
+	// reads counts identical `read` results so the third one says so out loud.
+	// Per-session and in-memory: a repeat across two sessions is not a loop, and
+	// persisting it would tell a fresh session its first read is a re-read.
+	reads *repeatReads
 	// Origin names this session to a human when a question about it is asked
 	// somewhere else. It is empty for a top-level session and the subagent's
 	// chosen name for a child, and it reaches prompts through TemplateVars as
@@ -607,10 +611,7 @@ func (l *Loop) jobsObservation(action model.Action, sink io.Writer) env.Result {
 	// wrong one for every session that has it - a job's log is exactly the file
 	// where `read` beats `tail`, because the header it prints names the total and
 	// `tail` never does.
-	how := fmt.Sprintf("Read a log with tail -n %d <path>", model.MaxViewLines)
-	if l.tools().Has(model.ToolRead) {
-		how = fmt.Sprintf("Read a log with read path=<out> tail:true count:%d, or from=N for a known part", model.MaxViewLines)
-	}
+	how := fmt.Sprintf("Read a log with %s, or from=N for a known part", l.readCommand("<out>", true))
 	fmt.Fprintf(&b, "%d job(s), %d running. %s; end one with job_kill.\n",
 		strings.Count(b.String(), "\n    out="), running, how)
 	if sink != nil {
@@ -821,7 +822,7 @@ func (l *Loop) jobWake() []model.Message {
 	for _, f := range fire {
 		row := f.Job
 		b.WriteString(wakeSection(row.ID))
-		b.WriteString(jobDelivery(&row))
+		b.WriteString(l.jobDelivery(&row))
 	}
 	b.WriteString("\n")
 	if still := l.Jobs.StillRunning(); still > 0 {
@@ -1043,7 +1044,7 @@ func taggedField(chunk, tag string) (string, bool) {
 // builder in its signature cannot be joined to anything. A monitor firing will
 // want the same record for the same reason, which is why it is a function at all
 // and not a few lines inside the wake.
-func jobDelivery(j *session.JobRow) string {
+func (l *Loop) jobDelivery(j *session.JobRow) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "job %s ended: %s after %s", j.ID, j.State, jobAge(*j))
 	switch {
@@ -1070,7 +1071,7 @@ func jobDelivery(j *session.JobRow) string {
 	} else {
 		fmt.Fprintf(&b, "  (%s)", info.String())
 	}
-	fmt.Fprintf(&b, "\n%s\n", jobReadGuidance(j, info))
+	fmt.Fprintf(&b, "\n%s\n", l.jobReadGuidance(j, info))
 	return b.String()
 }
 
@@ -1166,7 +1167,7 @@ var jobNewline = []byte{'\n'}
 // command instead of costing a message. And a file small enough for one read is
 // called what it is, because instructing the model to tail twelve lines is worse
 // than telling it the whole output is right there.
-func jobReadGuidance(j *session.JobRow, info jobOutputInfo) string {
+func (l *Loop) jobReadGuidance(j *session.JobRow, info jobOutputInfo) string {
 	if !info.Exists {
 		return "  nothing to read yet: there is no output file at that path."
 	}
@@ -1178,20 +1179,23 @@ func jobReadGuidance(j *session.JobRow, info jobOutputInfo) string {
 		// thing the guidance must not do is promise a clean read of a file the
 		// harness could not count. The model can still try; it should know the
 		// size figures came with an asterisk.
-		return fmt.Sprintf("  the output could not be counted (%v) - read it with: tail -n %d %s",
-			info.Short, model.MaxViewLines, j.OutputPath)
+		return fmt.Sprintf("  the output could not be counted (%v) - read it with: %s",
+			info.Short, l.readCommand(j.OutputPath, true))
 	}
 	if info.Lines <= model.MaxViewLines && info.Bytes <= model.MaxViewChars {
-		return fmt.Sprintf("  read it with: cat %s   (the whole output is %s, so one read holds it all)",
-			j.OutputPath, countOf(info.Lines, "line"))
+		// Small enough that the default call is the whole file, so it is worth
+		// saying: a model that knows the answer is complete stops paging.
+		return fmt.Sprintf("  read it with: %s   (the whole output is %s, so one read holds it all)",
+			l.readCommand(j.OutputPath, false), countOf(info.Lines, "line"))
 	}
-	read, end := fmt.Sprintf("tail -n %d", model.MaxViewLines), "last"
-	if j.Kind == session.KindSubagent {
-		// A report leads with its answer; a log ends with it.
-		read, end = fmt.Sprintf("sed -n '1,%dp'", model.MaxViewLines), "first"
+	// A report leads with its answer; a log ends with it.
+	tail := j.Kind != session.KindSubagent
+	end := "last"
+	if !tail {
+		end = "first"
 	}
-	return fmt.Sprintf("  read it with: %s %s   (or grep -n PATTERN %s for the %s %d lines)",
-		read, j.OutputPath, j.OutputPath, end, model.MaxViewLines)
+	return fmt.Sprintf("  read it with: %s   (or grep -n PATTERN %s for the %s %d lines)",
+		l.readCommand(j.OutputPath, tail), j.OutputPath, end, model.MaxViewLines)
 }
 
 // wakeSection is the seam between two delivered jobs in one message. A boundary
@@ -1336,8 +1340,8 @@ func (l *Loop) handoff(run *job.Run, action model.Action, why string) (env.Resul
 	var b strings.Builder
 	fmt.Fprintf(&b, "%s as job %s and is still running in its own process group.\n", why, run.ID())
 	fmt.Fprintf(&b, "output is appended to %s\n", path)
-	fmt.Fprintf(&b, "read it with: tail -n %d %s   (or grep -n PATTERN %s; prefer narrowing to cat)\n",
-		model.MaxViewLines, path, path)
+	fmt.Fprintf(&b, "read it with: %s   (or grep -n PATTERN %s; prefer narrowing to searching)\n",
+		l.readCommand(path, true), path)
 	fmt.Fprintf(&b, "the job keeps running when this turn ends, and is killed when the session closes.\n")
 	if action.Background {
 		b.WriteString("do not wait on it: continue, and it will be here when you look.")

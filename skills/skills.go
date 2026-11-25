@@ -493,7 +493,13 @@ func Notice(d Delta) string {
 	}
 	var b strings.Builder
 	b.WriteString("<system-notice id=\"skills\">\n")
-	b.WriteString("The skill list changed since this session started. This names only what changed; every skill not listed here is unaffected. A skill you have not read is read with the bash tool at the path shown, before you act on the task it matches.\n")
+	// The notice says "read at the path shown" and names no tool. The system
+	// prompt already says which tool reads a file, and a per-change notice that
+	// repeated it would be a second place to be right - the reason the tool
+	// listing is generated from the advertised set rather than written out
+	// (model/tools.go). Naming `bash` here also went stale the moment `read`
+	// landed, which is the whole argument for not naming it.
+	b.WriteString("The skill list changed since this session started. This names only what changed; every skill not listed here is unaffected. A skill you have not read is read at the path shown, before you act on the task it matches.\n")
 	if len(d.Added) > 0 {
 		b.WriteString("\nNow available:\n")
 		for _, sk := range d.Added {

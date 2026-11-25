@@ -140,9 +140,16 @@ agent:
 
     {{.skill_list}}
 
-    Read a skill with `cat` at the `<location>` shown. If the result comes back
-    truncated, page through the rest before acting on it — a skill read halfway is
-    worse than one not read at all. Resolve any relative path a skill mentions against
+    Read a skill at the `<location>` shown{{- if .has_read}}, with `read`{{- else}}, with `cat`{{- end}}.
+    {{- if .has_read}}
+    Its header names the file's total, so you can tell a short skill from a window
+    onto a long one; page with `from=N` before acting on it either way — a skill read
+    halfway is worse than one not read at all. A skill is exactly the case the default
+    100 lines can miss, since a SKILL.md with long sections is ordinary.
+    {{- else}}
+    If the result comes back truncated, page through the rest before acting on it — a
+    skill read halfway is worse than one not read at all.
+    {{- end}} Resolve any relative path a skill mentions against
     the directory holding its SKILL.md, and run its scripts the way you would run any
     other command: nothing about a skill exempts it from confirmation. The `<origin>`
     field says who wrote it — `project` and `user` are the human's own, `learned` was
@@ -250,11 +257,18 @@ agent:
     ```
 
     ### View file content:
+    {{- if .has_read}}
+
+    Use the `read` tool: {"path": "filename.py", "from": 10, "count": 11}. Prefer it
+    to `nl -ba | sed -n` — it writes no result file and its header names the file's
+    total, so you know whether you have all of it.
+    {{- else}}
 
     ```bash
     # View specific lines with numbers
     nl -ba filename.py | sed -n '10,20p'
     ```
+    {{- end}}
 
     ### Any other command you want to run
 
@@ -399,7 +413,7 @@ model:
       "output_bytes": {{ .output.bytes }},
       "output_path": {{ .output.path | tojson }}
       {{- if .output.path }},
-      "warning": "Output truncated to its last {{ .view_lines }} lines / {{ .view_chars }} characters; a bigger read comes back truncated to the same window. output_path holds the complete, untruncated output: wc -l <path> for the exact line count, sed -n '1,{{ .view_lines }}p' <path> for a window that fits, grep <pattern> <path> to narrow instead of paging."
+      "warning": "Output truncated to its last {{ .view_lines }} lines / {{ .view_chars }} characters; a bigger read comes back truncated to the same window. output_path holds the complete, untruncated output:{{ if .has_read }} `read` it with from=N for a window that fits (the header names the file's total) or tail:true for its end, and grep to narrow instead of paging.{{ else }} wc -l <path> for the exact line count, sed -n '1,{{ .view_lines }}p' <path> for a window that fits, grep <pattern> <path> to narrow instead of paging.{{ end }}"
       {{- end }}
       {{- if .output.output_error }}, "output_error": {{ .output.output_error | tojson }}{{ end }}
       {{- if .output.exception_info }}, "exception_info": {{ .output.exception_info | tojson }}{{ end }}

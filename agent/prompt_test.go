@@ -153,11 +153,37 @@ func TestShippedPromptsStateTheWindow(t *testing.T) {
 	if err != nil {
 		t.Fatalf("render observation: %v", err)
 	}
-	for _, want := range []string{"last 100 lines / 10000 characters", "wc -l <path>", "sed -n '1,100p' <path>"} {
+	// The warning is the highest-frequency prose in the harness - every oversized
+	// command prints it - so the recipe it names has to be one this session can
+	// actually run. With `read` it points at the tool, which writes no file and
+	// names the total; without it, at the sed window.
+	for _, want := range []string{"last 100 lines / 10000 characters", "`read` it with from=N"} {
 		if !strings.Contains(obs, want) {
 			t.Errorf("observation warning missing %q", want)
 		}
 	}
+	if strings.Contains(obs, "sed -n '1,100p' <path>") {
+		t.Error("the warning tells a session holding `read` to page a file with sed")
+	}
+	l.Tools = model.ToolSet{}
+	for _, t := range model.TopLevelTools() {
+		if t.Name != model.ToolRead {
+			l.Tools = append(l.Tools, t)
+		}
+	}
+	obsNoRead, err := tpl.Render("observation_template", obsSrc, l.TemplateVars())
+	if err != nil {
+		t.Fatalf("render observation without read: %v", err)
+	}
+	for _, want := range []string{"wc -l <path>", "sed -n '1,100p' <path>"} {
+		if !strings.Contains(obsNoRead, want) {
+			t.Errorf("a session without read is not told how to page its output: missing %q", want)
+		}
+	}
+	if strings.Contains(obsNoRead, "`read` it with") {
+		t.Error("the warning names a tool this session was not given")
+	}
+	l.Tools = model.TopLevelTools()
 	for _, bad := range []string{"<no value>", "sed -n '1,200p'"} {
 		if strings.Contains(obs, bad) {
 			t.Errorf("observation warning contains %q", bad)

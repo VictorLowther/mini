@@ -118,7 +118,10 @@ func TestBackgroundReturnsAHandoffInsteadOfWaiting(t *testing.T) {
 	}
 
 	last := lastObservation(l)
-	for _, want := range []string{"started in the background as job j1", "out.log", "tail -n 100", "killed when the session closes"} {
+	// The handoff names the read tool, which is what this session was given:
+	// `tail -n` would send it back through bash and buy back the result file the
+	// read tool exists to stop writing.
+	for _, want := range []string{"started in the background as job j1", "out.log", "read path=", "tail:true count:100", "killed when the session closes"} {
 		if !strings.Contains(last, want) {
 			t.Errorf("handoff missing %q:\n%s", want, last)
 		}
@@ -189,7 +192,7 @@ func TestForegroundCommandIsPromotedWhenItOutrunsItsBudget(t *testing.T) {
 	}
 
 	last := lastObservation(l)
-	for _, want := range []string{"still running after 1s as job j1", "tail -n 100",
+	for _, want := range []string{"still running after 1s as job j1", "read path=", "tail:true count:100",
 		"This is not a timeout - nothing was killed"} {
 		if !strings.Contains(last, want) {
 			t.Errorf("promotion note missing %q:\n%s", want, last)
@@ -548,7 +551,7 @@ func TestStepBoundaryDeliversAnUnseenEnding(t *testing.T) {
 	// it, and the body itself stays in the file.
 	for _, want := range []string{"job j1 ended: completed", "exit 0", "while you were working on something else",
 		"-------------------- job j1 --------------------",
-		"1 line, 4 bytes", "read it with: cat", "Nothing else is running"} {
+		"1 line, 4 bytes", "read it with: read path=", "Nothing else is running"} {
 		if !strings.Contains(wakes[0], want) {
 			t.Errorf("wake missing %q:\n%s", want, wakes[0])
 		}
