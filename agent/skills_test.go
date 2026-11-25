@@ -45,23 +45,34 @@ func promptLoop(t *testing.T) *Loop {
 	return l
 }
 
-// TestNoSkillsRendersTheOldPrompt is the byte-identical guarantee: an install with
-// nothing in .agents/skills must not see a different system prompt than a build
-// without the feature, or every trajectory comparison since the change is suspect.
-func TestNoSkillsRendersTheOldPrompt(t *testing.T) {
+// TestNoSkillsStillGetsTheGuidance replaces the old byte-identical guarantee, which
+// suppressed the whole Skills section when nothing was loaded. That guarantee bought
+// trajectory comparability at the cost of the thing the section is for: a session that
+// picked up a skill mid-run had been told nothing about how to use one, and its notice
+// described a capability the prompt had never mentioned. The section is unconditional
+// now and absence is a stated value, so the trade is made deliberately rather than by
+// a template branch.
+func TestNoSkillsStillGetsTheGuidance(t *testing.T) {
 	l := promptLoop(t)
 
 	l.Skills = skills.Discover([]skills.Root{{Dir: filepath.Join(t.TempDir(), "absent"), Origin: skills.OriginUser}})
 
 	vars := l.TemplateVars()
-	if vars["skill_list"] != "" {
-		t.Errorf("skill_list should be empty, got %v", vars["skill_list"])
+	if vars["skill_list"] != skills.NoSkillsLine {
+		t.Errorf("skill_list = %v, want %q", vars["skill_list"], skills.NoSkillsLine)
 	}
 	sys, err := l.render("system_template", l.Cfg.SystemTemplate)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, absent := range []string{"## Skills", "<available_skills>", "SKILL.md"} {
+	for _, want := range []string{"## Skills", "No skills loaded.", "Read a skill with the `read` tool"} {
+		if !strings.Contains(sys, want) {
+			t.Errorf("a skill-less session is not told how to use a skill: missing %q", want)
+		}
+	}
+	// What must NOT appear is a fabricated catalog: the sentence says nothing is
+	// loaded, and a `<location>` in the body would invite the model to go look.
+	for _, absent := range []string{"<available_skills>", "SKILL.md\n"} {
 		if strings.Contains(sys, absent) {
 			t.Errorf("skill-less prompt still contains %q", absent)
 		}
@@ -70,8 +81,8 @@ func TestNoSkillsRendersTheOldPrompt(t *testing.T) {
 	// And a nil set — a loop built by hand, or a run with skills_enabled false —
 	// behaves the same rather than printing "<no value>".
 	l.Skills = nil
-	if vars := l.TemplateVars(); vars["skill_list"] != "" {
-		t.Errorf("nil Skills should read as no skills: %v", vars)
+	if vars := l.TemplateVars(); vars["skill_list"] != skills.NoSkillsLine {
+		t.Errorf("nil Skills should read as no skills: %v", vars["skill_list"])
 	}
 }
 
@@ -309,9 +320,15 @@ func TestRunAnnouncesSkillsAddedMidSession(t *testing.T) {
 	}
 
 	msgs := l.Messages()
-	// It started empty, so the prompt must not have carried a catalog.
-	if sys, _ := msgs[0]["content"].(string); strings.Contains(sys, "## Skills") {
-		t.Error("an empty catalog should render no skills block")
+	// The Skills section is always in the prompt now - but it started with
+	// nothing loaded, so it must say so rather than carry the skill this run
+	// goes on to create.
+	sys, _ := msgs[0]["content"].(string)
+	if !strings.Contains(sys, "## Skills") || !strings.Contains(sys, skills.NoSkillsLine) {
+		t.Error("a skill-less run should still get the Skills guidance, saying nothing is loaded")
+	}
+	if strings.Contains(sys, "lookback") {
+		t.Error("the prompt carried a skill that did not exist when it was rendered")
 	}
 
 	var notices []string

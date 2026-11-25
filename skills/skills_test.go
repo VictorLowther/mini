@@ -426,3 +426,27 @@ func TestLoadedNilSetAndManyCommands(t *testing.T) {
 		t.Errorf("want only alpha loaded, got %v", got)
 	}
 }
+
+// The catalog reaching the prompt as a stated emptiness rather than a missing key
+// is what lets the Skills section be unconditional.
+func TestListingNeverRendersEmpty(t *testing.T) {
+	tests := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{"empty", "", NoSkillsLine},
+		{"whitespace only", "   \n\t", NoSkillsLine},
+		{"a real catalog passes through", "- go: use when writing Go", "- go: use when writing Go"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := Listing(tt.in); got != tt.want {
+				t.Errorf("Listing(%q) = %q, want %q", tt.in, got, tt.want)
+			}
+		})
+	}
+	if strings.TrimSpace(NoSkillsLine) == "" {
+		t.Error("the placeholder must be readable text, not whitespace")
+	}
+}

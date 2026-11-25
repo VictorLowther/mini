@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/VictorLowther/mini/config"
+	"github.com/VictorLowther/mini/skills"
 )
 
 // putSkill writes one skill into a project directory, at the conventional
@@ -110,8 +111,8 @@ func TestOpenWithSkillsDisabled(t *testing.T) {
 	if s.Loop.Skills != nil {
 		t.Errorf("skills_enabled: false still attached %d skills", len(s.Loop.Skills.All()))
 	}
-	if got := s.Loop.TemplateVars()["skill_list"]; got != "" {
-		t.Errorf("a disabled run should render no catalog, got %v", got)
+	if got := s.Loop.TemplateVars()["skill_list"]; got != skills.NoSkillsLine {
+		t.Errorf("a disabled run should say nothing is loaded, got %v", got)
 	}
 }
 

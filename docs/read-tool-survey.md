@@ -1614,7 +1614,7 @@ change it: …]`. It is keyed on a hash of the body the model was shown, not on
 did change talks the model out of the re-read it needs. Failures are not counted for
 the same reason.
 
-**10.5 Every instruction that sent the model to bash for a file now branches.**
+**10.5 Every instruction that sent the model to bash for a file now names `read`.**
 
 Adding the tool is half of it; the harness also *tells* the model how to look at
 files, in five places that had no reason to agree:
@@ -1634,7 +1634,7 @@ shell recipe when it was not - which is why `jobReadGuidance` and `jobDelivery` 
 methods on the loop: the answer depends on the advertised set, and a free function
 cannot ask. The tests assert **both** branches, because "recommend a tool the request
 array does not carry" is the §5.6 failure expressed in prose rather than in a parser,
-and it is invisible to any test that only ever runs the default set.
+and a test that only ever renders the default set cannot see the difference.
 
 **Five more sentences in the system prompt were still bash-only**, and these mattered
 more than the tool descriptions, because they are the ones that decide what the model
@@ -1650,17 +1650,11 @@ does on its next turn rather than what it may call:
   command(s) / you write your next command(s)");
 - the worked example, which showed only a bash call.
 
-The fix is not to name `read` everywhere: every added sentence is behind
-`{{- if .has_read}}`, because a prompt that names a tool the request array does not
-carry is the §5.6 failure in prose form. That conditionality is what the tests check
-in both directions, and one of them caught a genuine violation on the first run - the
-new worked-example line had been added unconditionally, so a session without `read`
-was being shown a call shape it would have been refused for using.
-
-`model.Sushi.Query` now passes `has_read` into the format-error context as well. That
-template previously had no idea what the session was offered, which is how "Call the
-bash tool with your command" survived as the only repair instruction for a model that
-was trying to read a file.
+Each of these first landed behind `{{- if .has_read}}`, on the §5.6 principle that a
+prompt must not name a tool the request array does not carry. **Those conditionals have
+since been removed** - see §10.8 - because `read` is in `TopLevelTools` and survives
+`SubagentTools`, so no session this harness can build lacks it, and every branch was a
+second way to page a file that the model could be shown.
 
 One integration that needed no change and is now pinned anyway: the Session menu's
 "which skills did this conversation actually open" is derived from the `command` column
@@ -1725,3 +1719,37 @@ which was confirmed to fail with the guard removed. `agent/compaction.go:389` tu
 to need no change: its ledger of "outputs you can still go and read" already skips an
 empty path, which is right, since a read's content is inline and there is nothing to
 point at.
+
+**10.8 The conditionals came out, and the Skills section is always there.**
+
+Two rulings after §10.5, both simplifications:
+
+- **No `{{- if .has_read}}` anywhere.** The guard protected against naming a tool a
+  session might not have, but `read` is in `TopLevelTools` and survives
+  `SubagentTools`, so the fallback branch was for a configuration the harness cannot
+  produce - while each one left a second recipe for reading a file still in the prompt.
+  The bash idioms (`wc -l <path>`, `sed -n '1,100p' <path>`, `nl -ba f | sed -n
+  '10,20p'`) are now deleted rather than hidden, and the tests assert their absence: a
+  prompt that starts teaching them again should fail loudly. `has_read` left
+  `TemplateVars` and the format-error context entirely; `has_jobs` and `has_agent`
+  remain, because a session can genuinely lack those two.
+- **No `{{- if .skill_list}}` either.** `skill_list` renders `skills.NoSkillsLine`
+  ("No skills loaded.") when discovery finds nothing, so the Skills section is always in
+  the prompt.
+
+The second change had a real cost and it is recorded rather than glossed:
+`agent/skills_test.go` used to assert a byte-identical guarantee - a skill-less install
+saw exactly the pre-feature prompt, which kept trajectory comparisons across the skills
+change clean. The gate's failure mode was worse. A session that started with an empty
+skills directory and gained a skill mid-run was told about the arrival by a **notice
+describing a capability its system prompt had never mentioned**, and a
+`skills_enabled: false` run or a hand-built loop got no skills guidance at all. Absence
+is now a stated value in the catalog slot instead of the absence of a section, and the
+test asserts the new property: the section is present, says nothing is loaded, and
+carries no fabricated entry.
+
+`tpl`'s fixture keeps `skill_list` as a literal - `tpl` is the lower package and its
+test has no business importing a feature package to spell one string - with
+`agent/skills_test.go` rendering the real catalog end to end. The comment there first
+claimed `tpl` *cannot* import `skills`; it can, and the reason not to is layering, not
+a cycle.

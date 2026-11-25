@@ -116,6 +116,13 @@ func TestShippedTemplatesRender(t *testing.T) {
 		// real ToolSet end to end, which is what keeps these honest.
 		"tool_list": "- `bash` - run a bash command\n- `jobs` - list this session's jobs\n- `job_kill` - end a job",
 		"has_jobs":  true, "has_agent": false, "subagent": false,
+		// The skills catalog, literal like the tool list above: tpl is the lower
+		// package and its fixture has no business importing a feature one.
+		// agent/skills_test.go renders the real catalog end to end. The key can
+		// never be absent in production - an install with nothing loaded supplies
+		// skills.NoSkillsLine so the section can be unconditional - so a
+		// `<no value>` here would mean the template grew a key nothing sets.
+		"skill_list": "No skills loaded.",
 	}
 	for _, spec := range []string{"mini"} {
 		m, err := config.Embedded(spec)

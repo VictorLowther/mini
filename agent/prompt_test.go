@@ -59,28 +59,6 @@ func TestShippedPromptsStateTheWindow(t *testing.T) {
 	if strings.Contains(sys, "sed -n '1,100p'") {
 		t.Error("the prompt still teaches paging a file through bash while it has a read tool")
 	}
-	// Without `read`, the bash idioms must come back. This is the branch a
-	// subagent set or a future trimmed set lands in, and a prompt that names
-	// neither way to page is a prompt that models `cat` the whole repo.
-	l.Tools = model.ToolSet{}
-	for _, tool := range model.TopLevelTools() {
-		if tool.Name != model.ToolRead {
-			l.Tools = append(l.Tools, tool)
-		}
-	}
-	noRead, err := l.render("system_template", l.Cfg.SystemTemplate)
-	if err != nil {
-		t.Fatalf("render system without read: %v", err)
-	}
-	for _, want := range []string{"wc -l <path>", "sed -n '1,100p'", "'101,200p'", "grep -c"} {
-		if !strings.Contains(noRead, want) {
-			t.Errorf("a session WITHOUT read is not told how to page a file in bash: missing %q", want)
-		}
-	}
-	if strings.Contains(noRead, "`read` is how you look at a file") {
-		t.Error("the prompt names a tool this session was not given")
-	}
-	l.Tools = model.TopLevelTools()
 	for _, line := range strings.Split(sys, "\n") {
 		if strings.Contains(line, "output_path") || strings.Contains(line, "capped") {
 			t.Logf("SYS LINE: %.160s", strings.TrimSpace(line))
@@ -181,59 +159,62 @@ func TestShippedPromptsStateTheWindow(t *testing.T) {
 	if strings.Contains(obs, "sed -n '1,100p' <path>") {
 		t.Error("the warning tells a session holding `read` to page a file with sed")
 	}
-	l.Tools = model.ToolSet{}
-	for _, t := range model.TopLevelTools() {
-		if t.Name != model.ToolRead {
-			l.Tools = append(l.Tools, t)
-		}
-	}
-	sysNoRead, err := l.render("system_template", l.Cfg.SystemTemplate)
+	// There is no `read`-conditional text any more, and the point of that is a
+	// promise: the tool is always advertised, so the prompt always guides to it.
+	// Rendering with a set that lacks read still has to read the same way - if it
+	// did not, the guidance would be depending on a set the harness never builds.
+	l.Tools = model.SubagentTools()
+	sysSub, err := l.render("system_template", l.Cfg.SystemTemplate)
 	if err != nil {
-		t.Fatalf("render system without read: %v", err)
+		t.Fatalf("render system for a subagent: %v", err)
 	}
-	// Without the tool the obligation stays generic - "at least one tool call" is
-	// true whether the set has two members or six - and no sentence may name a
-	// tool the request array does not carry (§5.6).
-	if !strings.Contains(sysNoRead, "MUST include at least one tool call") {
-		t.Error("a session without read lost its obligation to call something")
-	}
-	for _, bad := range []string{"or a `read`", "Or a read tool call", "`read` is how you look at a file"} {
-		if strings.Contains(sysNoRead, bad) {
-			t.Errorf("the prompt names a tool this session was not given: %q", bad)
+	for _, want := range []string{
+		"MUST include at least one tool call (a `bash` command or a `read`",
+		"[Or a read tool call with {\"path\": \"src/main.go\"} as arguments]",
+		"Use the `read` tool: {\"path\": \"filename.py\", \"from\": 10, \"count\": 11}",
+	} {
+		if !strings.Contains(sysSub, want) {
+			t.Errorf("the subagent prompt dropped the read guidance %q", want)
 		}
 	}
+	// The bash-only fallbacks are gone rather than hidden behind a branch. They
+	// were the failure this whole change exists to remove, so a prompt that
+	// teaches them again should be a loud one.
+	for _, gone := range []string{"wc -l <path>", "sed -n '1,100p' <path>", "nl -ba filename.py | sed -n '10,20p'"} {
+		if strings.Contains(sysSub, gone) {
+			t.Errorf("the prompt teaches the bash reading idiom %q again", gone)
+		}
+	}
+	l.Tools = model.TopLevelTools()
+
 	errTemplate := config.String(m, "model.format_error_template", "")
-	withRead, err := tpl.Render("format_error_template", errTemplate,
-		map[string]any{"finish_reason": "stop", "error": "x", "has_read": true})
+	errText, err := tpl.Render("format_error_template", errTemplate,
+		map[string]any{"finish_reason": "stop", "error": "x"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(withRead, "Tool: read") {
-		t.Error("the format-error repair does not show the read call shape")
-	}
-	withoutRead, err := tpl.Render("format_error_template", errTemplate,
-		map[string]any{"finish_reason": "stop", "error": "x", "has_read": false})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(withoutRead, "Tool: read") {
-		t.Error("the format-error repair offered a tool the session does not have")
-	}
-	if !strings.Contains(withoutRead, "Tool: bash") {
-		t.Error("the format-error repair lost the bash shape")
+	for _, want := range []string{"Tool: bash", "Tool: read"} {
+		if !strings.Contains(errText, want) {
+			t.Errorf("the format-error repair does not show the %q shape", want)
+		}
 	}
 
-	obsNoRead, err := tpl.Render("observation_template", obsSrc, l.TemplateVars())
+	l.Tools = model.SubagentTools()
+	obsSub, err := tpl.Render("observation_template", obsSrc, l.TemplateVars())
 	if err != nil {
-		t.Fatalf("render observation without read: %v", err)
+		t.Fatalf("render observation: %v", err)
 	}
-	for _, want := range []string{"wc -l <path>", "sed -n '1,100p' <path>"} {
-		if !strings.Contains(obsNoRead, want) {
-			t.Errorf("a session without read is not told how to page its output: missing %q", want)
+	// The warning is one string for every session now. It used to carry a
+	// `wc -l`/`sed -n` fallback branch for a session without `read`; there is no
+	// such session, and a second recipe for the same job is a second thing to
+	// get wrong.
+	if !strings.Contains(obsSub, "`read` it with from=N") {
+		t.Error("the truncated-output warning no longer points at read")
+	}
+	for _, gone := range []string{"wc -l <path>", "sed -n"} {
+		if strings.Contains(obsSub, gone) {
+			t.Errorf("the warning still teaches the bash paging idiom %q", gone)
 		}
-	}
-	if strings.Contains(obsNoRead, "`read` it with") {
-		t.Error("the warning names a tool this session was not given")
 	}
 	l.Tools = model.TopLevelTools()
 	for _, bad := range []string{"<no value>", "sed -n '1,200p'"} {

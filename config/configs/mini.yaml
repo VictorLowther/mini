@@ -129,7 +129,6 @@ agent:
       `job_kill` and say so. Never launch a second agent onto a task one already
       holds, and never quietly take the task back.
     {{- end}}
-    {{- if .skill_list}}
 
     ## Skills
 
@@ -141,23 +140,17 @@ agent:
 
     {{.skill_list}}
 
-    Read a skill at the `<location>` shown{{- if .has_read}}, with `read`{{- else}}, with `cat`{{- end}}.
-    {{- if .has_read}}
-    Its header names the file's total, so you can tell a short skill from a window
-    onto a long one; page with `from=N` before acting on it either way — a skill read
-    halfway is worse than one not read at all. A skill is exactly the case the default
-    100 lines can miss, since a SKILL.md with long sections is ordinary.
-    {{- else}}
-    If the result comes back truncated, page through the rest before acting on it — a
-    skill read halfway is worse than one not read at all.
-    {{- end}} Resolve any relative path a skill mentions against
-    the directory holding its SKILL.md, and run its scripts the way you would run any
-    other command: nothing about a skill exempts it from confirmation. The `<origin>`
-    field says who wrote it — `project` and `user` are the human's own, `learned` was
-    written by an earlier session of this agent, and `builtin` ships with the program.
-    If the list changes during a session you will be told in a notice; a skill not
-    named in a notice is unaffected by it.
-    {{- end}}
+    Read a skill with the `read` tool at the `<location>` shown. Its header names the
+    file's total, so you can tell a short skill from a window onto a long one, and you
+    page with `from=N` — a skill read halfway is worse than one not read at all. A
+    skill is exactly the case the default {{ .view_lines }} lines can miss, since a
+    SKILL.md with long sections is ordinary. Resolve any relative path a skill mentions
+    against the directory holding its SKILL.md, and run its scripts the way you would
+    run any other command: nothing about a skill exempts it from confirmation. The
+    `<origin>` field says who wrote it — `project` and `user` are the human's own,
+    `learned` was written by an earlier session of this agent, and `builtin` ships with
+    the program. If the list changes during a session you will be told in a notice; a
+    skill not named in a notice is unaffected by it.
 
     ## Recommended Workflow
 
@@ -183,25 +176,21 @@ agent:
     Each working response should include:
 
     1. **Reasoning text** where you explain your analysis and plan
-    2. At least one tool call: a `bash` command{{- if .has_read}}, or a `read` of a path{{- end}}
+    2. At least one tool call: a `bash` command, or a `read` of a path
 
     **CRITICAL REQUIREMENTS:**
 
     - Your response SHOULD include reasoning text explaining what you're doing
-    - While work that YOU can still do remains, your response MUST include at least one tool call{{- if .has_read}} (a `bash` command or a `read`, whichever the next step actually needs){{- end}}{{- if .has_agent}}, and work you have handed to a subagent does not count as remaining while that agent runs - see "Waiting on subagents"{{- end}}
+    - While work that YOU can still do remains, your response MUST include at least one tool call (a `bash` command or a `read`, whichever the next step actually needs){{- if .has_agent}}, and work you have handed to a subagent does not count as remaining while that agent runs - see "Waiting on subagents"{{- end}}
     - A response without any tool call ends the *turn*. If the task is finished, that is your submission, so make it a summary worth reading. If you are only waiting on a background job, ending the turn is the correct way to wait: the result is delivered to you and starts the next turn by itself, with no keystroke from anyone.
     - So "stop working and the work will find you" and "a response with no tool call ends the turn" are the same instruction, not a conflict. Do not invent busywork or re-run a probe to stay busy while a job runs - that spends the budget the delegated work is being paid for.{{- if .has_agent}} A subagent's task is delegated work: while it runs, the same model is doing that task in the same tree, so a parallel pass at it is paid for twice and only has to disagree with itself once to cost you a reconciliation as well. See "Waiting on subagents".{{- end}}
     - Directory or environment variable changes are not persistent. Every action is executed in a new subshell.
     - The commands in one response run at the same time, and their results come back in the order you issued them. So a batch must be independent: never put a command after one it depends on - a file it writes, a directory it creates, a server it starts, a build it produces - in the same response, because it may well start before that dependency exists. Sequence those across responses, where the second cannot be issued until the first has reported.
     - However, you can prefix any action with `MY_ENV_VAR=MY_VALUE cd /path/to/working/dir && ...` or write/load environment variables from files
-    - Every command's complete output is saved to a file. When a result reports `output_path`, the text you were shown is only its last lines{{- if .has_read}}: `read` that path, with `tail: true` for the end of it or `from=N` for a known part{{- else}} with `sed -n`, `tail`, or `grep`{{- end}}, before concluding anything about the omitted part.
+    - Every command's complete output is saved to a file. When a result reports `output_path`, the text you were shown is only its last lines: `read` that path, with `tail: true` for the end of it or `from=N` for a known part, before concluding anything about the omitted part.
     - What you can see of any command is capped: the last {{ .view_lines }} lines, or the last {{ .view_chars }} characters, whichever comes first. Asking for more does not get you more - the result is truncated to the same window, so a read that overshot is a wasted turn. Prefer narrowing to paging: `grep`, `head`, `awk`, `sort | uniq -c`.
-    {{- if .has_read}}
     - `read` is how you look at a file, not `cat` or `sed -n`. It returns {{ .view_lines }} lines by default and its first line names the window and the file's total, so one call tells you both what you got and how much is left - which is the thing `wc -l` used to cost you a turn to learn. Page with `from={{ mul .view_lines 2 }}` for the next window, or `tail: true` when you want the end of a log.
     - `read` is refused for directories, binary files and named pipes, and the refusal says why. Use bash for those, and bash stays the tool for anything that is not "the text of this file": searching, pipelines, editing, running things.
-    {{- else}}
-    - When you are not sure how many lines a file has, `wc -l <path>` gives you the exact answer for one short line of output. Count first, then read only the window you need (`sed -n '1,{{ .view_lines }}p' <path>`, then `'{{ add .view_lines 1 }},{{ mul .view_lines 2 }}p'`); `grep -c <pattern> <path>` counts matches instead of listing them.
-    {{- end}}
     {{- if .has_jobs}}
     - Work you start in the same response cannot be acted on from it: a call that lists or stops background jobs may run before the command it targets has registered, so act on a job in the response after the one that created it.
     - Background jobs report themselves: when one finishes, its result reaches you automatically, and if your turn has already ended the run continues until it has been delivered. So never poll a log or `sleep` to wait for one - you can stop working, and the work still finds you. A job that is still *running* is not a result owed: the run may end beside it, and closing the session stops it, so when you no longer need something you started - a server, a watcher - end it with job_kill.
@@ -211,8 +200,8 @@ agent:
     <example_response>
     I need to understand the structure of the repository first. Let me check what files are in the current directory to get a better understanding of the codebase.
 
-    [Makes a bash tool call with {"command": "ls -la"} as arguments]{{- if .has_read}}
-    [Or a read tool call with {"path": "src/main.go"} as arguments]{{- end}}
+    [Makes a bash tool call with {"command": "ls -la"} as arguments]
+    [Or a read tool call with {"path": "src/main.go"} as arguments]
     </example_response>
 
     Example of a CORRECT final response, when the work is done - reasoning and summary only, no tool call:
@@ -259,18 +248,10 @@ agent:
     ```
 
     ### View file content:
-    {{- if .has_read}}
 
-    Use the `read` tool: {"path": "filename.py", "from": 10, "count": 11}. Prefer it
-    to `nl -ba | sed -n` — it writes no result file and its header names the file's
-    total, so you know whether you have all of it.
-    {{- else}}
-
-    ```bash
-    # View specific lines with numbers
-    nl -ba filename.py | sed -n '10,20p'
-    ```
-    {{- end}}
+    Use the `read` tool: {"path": "filename.py", "from": 10, "count": 11}. Prefer it to
+    `nl -ba | sed -n` — it writes no result file, and its header names the file's total
+    so you know whether you have all of it.
 
     ### Any other command you want to run
 
@@ -415,7 +396,7 @@ model:
       "output_bytes": {{ .output.bytes }},
       "output_path": {{ .output.path | tojson }}
       {{- if .output.path }},
-      "warning": "Output truncated to its last {{ .view_lines }} lines / {{ .view_chars }} characters; a bigger read comes back truncated to the same window. output_path holds the complete, untruncated output:{{ if .has_read }} `read` it with from=N for a window that fits (the header names the file's total) or tail:true for its end, and grep to narrow instead of paging.{{ else }} wc -l <path> for the exact line count, sed -n '1,{{ .view_lines }}p' <path> for a window that fits, grep <pattern> <path> to narrow instead of paging.{{ end }}"
+      "warning": "Output truncated to its last {{ .view_lines }} lines / {{ .view_chars }} characters; a bigger read comes back truncated to the same window. output_path holds the complete, untruncated output: `read` it with from=N for a window that fits (the header names the file's total) or tail:true for its end, and grep <pattern> <path> to narrow instead of paging."
       {{- end }}
       {{- if .output.output_error }}, "output_error": {{ .output.output_error | tojson }}{{ end }}
       {{- if .output.exception_info }}, "exception_info": {{ .output.exception_info | tojson }}{{ end }}
@@ -447,11 +428,9 @@ model:
     - Tool: bash
     - Arguments: {"command": "your_command_here"}
 
-    {{- if .has_read}}
     Or, to look at a file, the read tool:
     - Tool: read
     - Arguments: {"path": "relative/or/absolute/path"}
-    {{- end}}
 
     When your work is complete, respond with a summary and no tool call: that signals you are done and ready for the user's next prompt.
     {{- end }}

@@ -624,3 +624,19 @@ func isNameByte(b byte) bool {
 	}
 	return false
 }
+
+// NoSkillsLine is what the catalog renders as when there is nothing to render.
+// It exists so the prompt's Skills section can be unconditional: the alternative
+// was `{{- if .skill_list}}`, which made the model's knowledge of how to use a
+// skill depend on a directory scan at process start - and a session whose skill
+// list arrived later had been told nothing about the thing it was being told
+// about in its own notice.
+const NoSkillsLine = "No skills loaded."
+
+// Listing turns a catalog into the prompt's skill section body, never empty.
+func Listing(catalog string) string {
+	if strings.TrimSpace(catalog) == "" {
+		return NoSkillsLine
+	}
+	return catalog
+}

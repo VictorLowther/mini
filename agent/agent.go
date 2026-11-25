@@ -1703,13 +1703,16 @@ func (l *Loop) TemplateVars(kwargs ...map[string]any) map[string]any {
 			"tool_list": l.tools().Listing(),
 			// The skills catalog, from the same one value the /skills listing
 			// reads, so the two cannot drift (§5.6's discipline applied to a
-			// second capability). Empty string means no skills, and the
-			// system template's `if .skill_list` then renders nothing.
-			// Gated on the listing being non-empty rather than on a second
-			// `has_skills` boolean: the two would be the same fact written
-			// twice, and this file already deleted settings nothing reads.
-			"skill_list": l.skillsCatalog(),
-			"has_read":   l.tools().Has(model.ToolRead),
+			// second capability).
+			//
+			// It is never empty: with nothing loaded it says so, which lets the
+			// Skills section of the prompt be unconditional. The alternative -
+			// an `if .skill_list` that drops the whole section - meant a session
+			// that gained a skill mid-run had already been told nothing about
+			// how to use one, and it left the section's existence depending on a
+			// directory scan. Absence is now a stated value rather than a
+			// missing key.
+			"skill_list": skills.Listing(l.skillsCatalog()),
 			"has_jobs":   l.tools().Has(model.ToolJobs),
 			"has_agent":  l.tools().Has(model.ToolAgent),
 			"asker":      l.Origin,
