@@ -190,6 +190,11 @@ func newShell(o GUIOptions) *shell {
 	}
 	post := o.Post
 	if post == nil {
+		// fyne.Do, and it has to stay the non-waiting one. An open native menu
+		// parks glfw.PollEvents, so nothing drains the queue until it closes
+		// (docs/ux-audit-2026-11.md §14). A post that waited there would stall the
+		// caller behind a menu the human is still reading - including the goroutine
+		// streaming the model's reply, which posts from inside the read loop.
 		post = fyne.Do
 	}
 	sh := &shell{

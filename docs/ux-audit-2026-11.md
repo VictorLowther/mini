@@ -883,3 +883,50 @@ than written; `ui/blocks.go` gained 103 lines below `:89` - two fewer than the c
 because the amendment takes two lines out of `harnessSummary` - and
 `ui/transcript.go` 76 below `:23`, which moves §11's `blocks.go` citations down by
 the same amounts. `:201`, the only line the amendment cites, is unchanged.
+
+## 14. Amendment, 2026-11-25: opening a menu stops the window painting
+
+Reported as a hang - click a menu and the rest of the UI stops until it is
+dismissed. It is not mini's, and there is nothing here to fix. Recorded because the
+wrong fix is nearby, and because the symptom reads exactly like a bug in this
+package's own refresh machinery.
+
+**The mechanism.** On macOS the menu bar is native: `glCanvas.buildMenu`
+(`internal/driver/glfw/canvas.go:196`) takes `if build.HasNativeMenu {
+setupNativeMenu(w, m) }`, and the in-canvas `MenuBar` exists only on other platforms
+or for a build with `-tags no_native_menus`. Tracking an `NSMenu` runs AppKit's own
+modal loop, and the Fyne loop is parked inside the one call that pumps events:
+
+    glfw.PollEvents() // "This call blocks while window is being resized, ..." - loop_desktop.go:39
+
+Nothing after that line runs while the menu is open: `funcQueue` is not drained and
+`drawSingleFrame` is not called. Queued work waits, the canvas does not repaint, and
+on close everything deferred lands at once. The fork's own comment on that line
+already documents the same block for a resize; a menu is the same shape.
+
+**What is stalled, and what is not.** The session keeps running, because
+`shell.post` is `fyne.Do` (`ui/shell.go:198`) and this Fyne defines `Do` as running
+"without waiting" (`thread.go:12-19`). A post from the agent goroutine is an enqueue,
+not a handshake, and that single choice is what confines the stall to painting.
+Making any of it `fyne.DoAndWait` would let a menu held open stall the goroutine
+reading the model's stream - `GUI.Content` posts from inside the HTTP read loop -
+which is a frozen session behind a menu rather than a paused window. That is the
+change this section exists to prevent.
+
+**The suspect that was cleared.** Menus are reinstalled whenever Session ▸ Skills
+would now say something different, and each build walks the whole transcript for the
+skill ticks - twice over, once through `menus()` and once through `skillsSignature()`,
+both calling `Loop.LoadedSkills` (`agent/agent.go:872`), which is the scan carrying a
+`yagni:` note (`shell.go:2007`). Measured rather than assumed: **57µs at 2,000 rows, 5µs at 300**. Not
+the freeze - and since those reinstalls are posted, they land after the menu closes
+regardless.
+
+**The decision.** Native menus stay. The chords, the application menu and the
+platform's own menu behaviour are worth more than painting behind an open menu, which
+is a state bounded by how long a human holds it. `-tags no_native_menus` does remove
+the stall - the bar then lives in Fyne's own loop - and it was considered and
+declined; it also installs a full-canvas `menuBarUnderlay` documented as blocking
+hover and taking every click outside the menu, so the input is not free there
+either. The real fix is upstream: pump GLFW from a run-loop source registered in
+`NSRunLoopCommonModes`, so it survives `NSEventTrackingRunLoopMode`. Nothing in mini
+can reach that.
