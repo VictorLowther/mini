@@ -222,6 +222,14 @@ const (
 	// drift to avoid.
 	KindJobUpdate    = "JobUpdate"
 	KindSkillsUpdate = "SkillsUpdate"
+	// KindLookBack is the one question the harness asks about the work rather
+	// than about running it: the map says the route is closed, so has the result
+	// been examined against the recorded condition (docs/polya-rewrite.md §6).
+	// It fires at most once per session, the flag that consumes it is harness-
+	// owned and never a tool argument, and the stop after it stands whatever the
+	// answer - the survey found no peer with a model-writable `verified` status
+	// for the reason given there.
+	KindLookBack = "LookBack"
 	// KindCancelled is a run whose context ended - the human quit, the window
 	// closed, a parent ended the child. It is not a failure, and it is not the
 	// same event as an interruption of one turn: the run is over, and nothing

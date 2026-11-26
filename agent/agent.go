@@ -280,6 +280,12 @@ type Loop struct {
 	// turns would let a model write overwrite a destination the human set in the
 	// meantime; what is cached here is the copy the status line reads on the
 	// paint path, where a disk query is not allowed.
+	// mutated records that this run performed an action that could change
+	// something: a command, or a delegation that runs commands. It is the
+	// trigger condition for the one look-back question (§6), and it is
+	// deliberately not derived from the map - a plan the model wrote and then
+	// closed without running anything has nothing to examine.
+	mutated     bool
 	ledgerMu    sync.Mutex
 	ledger      model.Ledger
 	ledgerStats session.LedgerStats
@@ -1882,6 +1888,7 @@ func (l *Loop) Run(ctx context.Context, task string, kwargs ...map[string]any) (
 	l.autoCompactOff = false
 	l.overflowBudget = maxOverflowCompactions
 	l.manualCompact = false
+	l.mutated = false
 	l.checkWindowParams()
 	l.loadLedger(task)
 	l.mu.Lock()
@@ -1997,6 +2004,14 @@ func (l *Loop) Run(ctx context.Context, task string, kwargs ...map[string]any) (
 				break
 			}
 			if delivered {
+				continue
+			}
+			if note, ok := l.lookBackNote(); ok {
+				// Asked once, then the stop stands. Resuming forever because
+				// the model did not like the question is the failure every
+				// peer's continuation machinery has to budget for; mini neither
+				// self-continues nor gates a stop, so the budget here is one.
+				l.addMessages(note)
 				continue
 			}
 			if n := l.liveJobCount(); n > 0 {
@@ -2392,6 +2407,16 @@ func exitMessage(kind, submission string) model.Message {
 // in the order the calls were issued, whatever order they finished in.
 func (l *Loop) ExecuteActions(ctx context.Context, msg model.Message) error {
 	actions := model.ActionsOf(msg)
+	for _, a := range actions {
+		// `bash` and `agent` are the two ways a session reaches the world;
+		// `ledger` records a claim and the rest read. See Loop.mutated.
+		if a.ToolName() == model.ToolBash || a.ToolName() == model.ToolAgent {
+			l.mu.Lock()
+			l.mutated = true
+			l.mu.Unlock()
+			break
+		}
+	}
 	var results []env.Result
 
 	if len(actions) == 0 {

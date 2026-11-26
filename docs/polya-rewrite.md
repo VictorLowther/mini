@@ -508,6 +508,16 @@ The episode is gone; the nouns are not.
 
 ## 10. Build order
 
+Status as of 2026-11-26: **1-5, 7 and 8 are built**; 6 is half-built (the card's
+data reaches the transcript through `model.LedgerCardKey`, and the footer shows
+progress, size and `awaiting you`, but there is no `cmd/bubblemock` entry, so the
+card cannot yet be *looked at*); 9 is unbuilt. The window's own set-goal command is
+also unbuilt - `session.SetLedgerObjective` is the whole backend and is tested, and
+`--goal` covers the CLI - so `Session ▸ Set goal…` is the remaining UI gap. Measured
+cost of step 8: the system template went from 17,173 to 19,739 characters (+14.9%)
+after trimming the parts that duplicated `LEDGER_TOOL`'s description, which is the
+"one home" rule applied to the prompt and the schema.
+
 1. **The document type + three columns + tests** — `ledger TEXT`, `ledger_peak INTEGER`,
    `ledger_peak_items INTEGER` (§5). No tool, no UI. Marshal, coerce, render. This is where
    the schema arguments get falsified.
@@ -527,7 +537,13 @@ The episode is gone; the nouns are not.
 6. **The card kind** in `ui/blocks.go` + one entry in `cmd/bubblemock`, which exists so an
    interface change can be looked at.
 7. **`looked` + the one look-back nudge**, transcript-stamped and consumed once.
-8. **The prompt rewrite**, last, in its own pass with the whole toolset on the table.
+8. **The prompt rewrite**, last, in its own pass with the whole toolset on the
+   table. Done: `## Recommended Workflow` is gone, `## How to work` carries the four
+   phases plus the change-of-approach rule, the intro no longer says the job is
+   running bash against tasks, and the repair template lists the real toolset.
+   Pinned by `TestShippedPromptWorksProblemsNotCodebases`, which asserts the bug-fix
+   loop stays gone and that the word "problem" appears at all - the census that
+   opened this doc counted it zero times.
 9. Optional, once the streak machinery earns it: the identical-failed-command nudge over
    `tool_calls`.
 

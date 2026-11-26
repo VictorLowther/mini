@@ -208,6 +208,8 @@ func harnessSummary(subtype string, extra map[string]any) []string {
 		if names := strList(extra[model.SkillsUpdateNamesKey]); len(names) > 0 {
 			return []string{"Skills Updated: " + strings.Join(names, ", ")}
 		}
+	case model.KindLookBack:
+		return []string{"Look-back asked"}
 	case model.KindJobUpdate:
 		if ids := strList(extra[model.JobUpdateIDsKey]); len(ids) > 0 {
 			return []string{"Jobs Finished: " + strings.Join(ids, ", ")}

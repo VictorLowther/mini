@@ -589,3 +589,76 @@ func TestShippedPromptSaysOneConcernPerCall(t *testing.T) {
 		t.Error("the prompt is advertising a batch limit")
 	}
 }
+
+// TestShippedPromptWorksProblemsNotCodebases pins the rewrite.
+//
+// A census of the previous template counted `command` 19 times, `file` 17, `task`
+// 17 and `bash` 9 - and `problem` zero, `goal` zero, `progress` zero, `outline`
+// zero (docs/polya-rewrite.md opening). That was not a stylistic complaint. The
+// prompt had no noun for the thing being solved, so it could only describe the
+// one shape of session its ancestor was built to run: analyze the codebase,
+// reproduce the issue, edit, verify, submit.
+//
+// So this test checks both directions. The four phases and the change-of-approach
+// rule must be present, the bug-fix loop must not come back, and the word
+// "problem" must appear at all - which is the cheapest possible guard on the
+// claim that this is a general problem-solving prompt rather than a coding prompt
+// with new sections bolted on.
+//
+// One assertion here is doing real work beyond the shape: the sentence refusing
+// to "choose for the human and record it as an assumption". That rule was added
+// because the strongest wording in the peer set (codex's plan template: "if
+// unanswered, proceed with the recommended option and record it as an
+// assumption") does the opposite, and a shorter prompt would cut the sentence
+// first. It is the one line the harness cannot enforce anywhere else.
+func TestShippedPromptWorksProblemsNotCodebases(t *testing.T) {
+	m, err := config.Embedded("mini")
+	if err != nil {
+		t.Fatalf("config: %v", err)
+	}
+	l := newLoop(t, &model.Deterministic{}, &env.Local{})
+	l.Cfg = ConfigFromMap(config.Sub(m, "agent"))
+	sys, err := l.render("system_template", l.Cfg.SystemTemplate)
+	if err != nil {
+		t.Fatalf("render system: %v", err)
+	}
+	// Collapsed: the template wraps at ~88 columns for the human reading the
+	// YAML, and a check on a phrase must not depend on where the line broke.
+	sys = strings.Join(strings.Fields(sys), " ")
+
+	for _, want := range []string{
+		"## How to work",
+		"Understand the problem", "Devise a plan", "Carry it out", "Look back",
+		"the condition (what the answer has to satisfy)",
+		"change approach",
+		"abandoned",
+		"Choosing for the human and recording it as an assumption is how a session quietly decides the one thing it was not given to decide",
+		"hands the floor",
+	} {
+		if !strings.Contains(sys, want) {
+			t.Errorf("the system prompt lost %q", want)
+		}
+	}
+	if n := strings.Count(strings.ToLower(sys), "problem"); n < 3 {
+		t.Errorf("a problem-solving prompt that says \"problem\" %d times is a coding prompt wearing its clothes", n)
+	}
+	for _, gone := range []string{
+		"## Recommended Workflow",
+		"Create a script to reproduce the issue",
+		"Edit the source code to resolve the issue",
+		"that is your submission",
+	} {
+		if strings.Contains(sys, gone) {
+			t.Errorf("the bug-fix episode framing is back: %q", gone)
+		}
+	}
+
+	// The repair template used to teach bash-only calling, which stopped being
+	// true when `read` landed and stopped being defensible once a third tool took
+	// an object. Read the way the model package reads it (model/sushi.go:141), so
+	// this checks the shipped text rather than a copy.
+	fe := config.String(config.Sub(m, "model"), "format_error_template", "")
+	if !strings.Contains(fe, "ledger") || !strings.Contains(fe, "listed under") {
+		t.Errorf("the format-error guidance still describes one tool:\n%s", fe)
+	}
+}

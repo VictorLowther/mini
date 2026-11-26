@@ -2,6 +2,7 @@ package agent
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/VictorLowther/mini/env"
@@ -241,4 +242,68 @@ func (l *Loop) MarkLooked() {
 		return
 	}
 	l.ledger, l.ledgerStats = doc, st
+}
+
+// lookBackNote is the session's one look-back question, and it consumes the
+// asking. Polya's fourth phase is "examine the result you have got", and the peer
+// set is nearly unanimous in not modelling it: the closest thing to the real
+// thing anywhere in the survey is zero's `acceptanceVerificationNudge`
+// (guardrails.go:324-336), which is quoted structurally below - the negations are
+// the substance, because "verify your work" without them is satisfied by a
+// successful `go build` of code that does not do what was asked.
+//
+// Two differences from zero. It quotes the map's own `condition` rather than the
+// raw objective, which is the one thing `condition` is for (§12.6) - no peer
+// stores a criterion to check against, which is why their verification text has to
+// be generic prose about tests. And it always leaves an exit ramp: without the
+// "or stop anyway" sentence the note reads as a demand to keep working, which is
+// how a look-back prompt becomes a continuation loop.
+func (l *Loop) lookBackNote() (model.Message, bool) {
+	l.mu.Lock()
+	mutated := l.mutated
+	l.mu.Unlock()
+	if !mutated || l.Sess == nil {
+		return model.Message{}, false
+	}
+	l.ledgerMu.Lock()
+	defer l.ledgerMu.Unlock()
+	doc := l.ledger
+	if doc.Looked || len(doc.Items) == 0 {
+		return model.Message{}, false
+	}
+	done, active, pending, _ := doc.Counts()
+	// Only once the route is actually closed. A model that stops mid-route is
+	// reporting where it got to, or asking something, and neither wants a
+	// "did you check your result" prompt on top of it.
+	if done == 0 || active > 0 || pending > 0 {
+		return model.Message{}, false
+	}
+	doc.Looked = true
+	if st, err := l.Sess.PutLedger(doc); err == nil {
+		l.ledgerStats = st
+	} else {
+		l.logger().Error("ledger: could not record the look-back", "err", err)
+	}
+	l.ledger = doc
+
+	condition := doc.Condition
+	if condition == "" {
+		condition = "(no condition was recorded - say what you took as done, and check that)"
+	}
+	return model.Message{
+		"role": "user",
+		"content": "The map says all " + strconv.Itoa(done) + " closed steps are done, so before this " +
+			"session stops, examine the result rather than the report of it.\n\n" +
+			"Check against the recorded condition: " + condition + "\n\n" +
+			"That is the whole test. Not the shape or wording of your output, not that " +
+			"pre-existing checks already passed, not that a number merely moved in the " +
+			"direction you were asked to move it. Run one concrete check that exercises the " +
+			"condition as written, and keep the scope of the check equal to the scope of the " +
+			"claim - one file passing does not prove the feature works. If the check passes, " +
+			"say so and cite what you ran. If it does not, or you cannot run such a check, " +
+			"say that plainly and leave the condition unmet.\n\n" +
+			"If the work genuinely is finished and examined, or you are stopping to report " +
+			"where it stands, reply and stop; this is asked once per session.",
+		"extra": map[string]any{"interrupt_type": model.KindLookBack},
+	}, true
 }

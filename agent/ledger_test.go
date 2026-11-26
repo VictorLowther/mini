@@ -6,8 +6,10 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/VictorLowther/mini/config"
+	"github.com/VictorLowther/mini/env"
 	"github.com/VictorLowther/mini/model"
 	"github.com/VictorLowther/mini/session"
 	"uuid"
@@ -475,4 +477,151 @@ func TestSessionLifecycleWithoutAGoal(t *testing.T) {
 			t.Errorf("an over-long task was truncated into the destination")
 		}
 	})
+}
+
+// closedMapAction is a `ledger` call that reports the whole route closed.
+func closedMapAction(condition string) model.Action {
+	return model.Action{Tool: model.ToolLedger, Args: map[string]any{
+		"condition": condition,
+		"items":     []any{map[string]any{"content": "print it", "status": "done"}},
+	}}
+}
+
+func lookBackAsks(l *Loop) []string {
+	var out []string
+	for _, m := range l.messages {
+		extra, _ := m["extra"].(map[string]any)
+		if kind, _ := extra["interrupt_type"].(string); kind == model.KindLookBack {
+			if c, _ := m["content"].(string); c != "" {
+				out = append(out, c)
+			}
+		}
+	}
+	return out
+}
+
+// TestLookBackAskedOnceThenTheStopStands is the whole look-back contract in one
+// run: it fires when a session that changed something stops with its route
+// closed, it names the condition that was recorded rather than generic prose, and
+// it asks exactly once - after which the stop is the stop.
+//
+// The "never gates" half is the load-bearing one. Every peer that can block a
+// finish had to budget for it (zero's three nudges, qwen's two attempts,
+// oh-my-pi's reminder cap and its 120-line prose detector), and the failure mode
+// they are all paying for is a model that stops by lying about the bookkeeping.
+// mini's answer is to ask once and let the second stop through whatever the
+// model said.
+func TestLookBackAskedOnceThenTheStopStands(t *testing.T) {
+	m := &model.Deterministic{CostPerCall: 1, Outputs: []model.Message{
+		turnActions("work", model.Action{Command: "echo hi"}),
+		turnActions("close it", closedMapAction("the greeting is printed to stdout")),
+		done("all set"),
+		done("checked: PASS, ran `go run .` and saw the line"),
+	}}
+	l, jm, _ := newJobLoop(t, m, &env.Local{Timeout: 5 * time.Second})
+	l.Sess = jm.Session
+	info, err := run(t, l, "print a greeting")
+	if err != nil {
+		t.Fatal(err)
+	}
+	asks := lookBackAsks(l)
+	if len(asks) != 1 {
+		t.Fatalf("look-back asked %d times, want exactly once", len(asks))
+	}
+	if !strings.Contains(asks[0], "the greeting is printed to stdout") {
+		t.Errorf("the question did not quote the recorded condition:\n%s", asks[0])
+	}
+	for _, want := range []string{"shape or wording of your output", "scope of the claim", "asked once per session"} {
+		if !strings.Contains(asks[0], want) {
+			t.Errorf("look-back lost %q - the negations and the exit ramp are the substance", want)
+		}
+	}
+	if info["exit_status"] != model.KindSubmitted {
+		t.Errorf("exit_status = %v; a look-back must not gate the stop", info["exit_status"])
+	}
+	back, err := jm.Session.GetLedger()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !back.Looked {
+		t.Error("the asking was not recorded on the map, so a resumed session would be asked again")
+	}
+}
+
+// TestLookBackStaysSilentWhenNothingIsClosed: a session that stops mid-route is
+// reporting where it got to or asking something, and neither wants a "did you
+// examine the result" prompt on top of it.
+func TestLookBackStaysSilentWhenNothingIsClosed(t *testing.T) {
+	cases := map[string][]model.Message{
+		"route still open": {
+			turnActions("work", model.Action{Command: "echo hi"}),
+			turnActions("mark it", model.Action{Tool: model.ToolLedger, Args: map[string]any{
+				"condition": "done when the suite passes",
+				"items": []any{
+					map[string]any{"content": "one", "status": "done"},
+					map[string]any{"content": "two", "status": "pending"},
+				},
+			}}),
+			done("stopping here"),
+		},
+	}
+	for name, outputs := range cases {
+		t.Run(name, func(t *testing.T) {
+			m := &model.Deterministic{CostPerCall: 1, Outputs: outputs}
+			l, jm, _ := newJobLoop(t, m, &env.Local{Timeout: 5 * time.Second})
+			l.Sess = jm.Session
+			if _, err := run(t, l, "t"); err != nil {
+				t.Fatal(err)
+			}
+			if n := len(lookBackAsks(l)); n != 0 {
+				t.Errorf("%s: %d look-back questions, want none", name, n)
+			}
+			_ = jm
+		})
+	}
+}
+
+// Any `bash` call counts as mutating, because the loop cannot know what a command
+// wrote; a read-only session is therefore the only one that must never be asked.
+func TestLookBackSilentWhenTheSessionNeverActed(t *testing.T) {
+	m := &model.Deterministic{CostPerCall: 1, Outputs: []model.Message{
+		turnActions("read only", model.Action{Tool: model.ToolRead, Args: map[string]any{"path": "nope"}}),
+		turnActions("close it", closedMapAction("nothing was needed")),
+		done("answered"),
+	}}
+	l, jm, _ := newJobLoop(t, m, &env.Local{Timeout: 5 * time.Second})
+	l.Sess = jm.Session
+	if _, err := run(t, l, "answer a question"); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(lookBackAsks(l)); n != 0 {
+		t.Errorf("a session that changed nothing was asked to examine a result: %d times", n)
+	}
+}
+
+// TestLookBackWithoutAConditionSaysWhichThingIsMissing: the map can close a route
+// with no recorded criterion, and that is exactly when the question is worth
+// asking - the note has to name the gap rather than check against nothing.
+func TestLookBackWithoutAConditionSaysWhichThingIsMissing(t *testing.T) {
+	l, sess := ledgerLoop(t, "fix the flaky test", "")
+	l.mu.Lock()
+	l.mutated = true
+	l.mu.Unlock()
+	l.ledgerObservation(ledgerAction(map[string]any{
+		"items": []any{map[string]any{"content": "fix it", "status": "done"}},
+	}))
+	note, ok := l.lookBackNote()
+	if !ok {
+		t.Fatal("a closed route with a mutating run should be asked")
+	}
+	content, _ := note["content"].(string)
+	if !strings.Contains(content, "no condition was recorded") {
+		t.Errorf("the note invented a criterion instead of naming its absence:\n%s", content)
+	}
+	if back, _ := sess.GetLedger(); !back.Looked {
+		t.Error("asking the question was not recorded on the map")
+	}
+	if _, again := l.lookBackNote(); again {
+		t.Error("the look-back fired twice from the loop alone")
+	}
 }
