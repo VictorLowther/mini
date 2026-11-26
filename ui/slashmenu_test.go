@@ -173,3 +173,58 @@ func TestEndSessionAnswersOnlyAReadyPrompt(t *testing.T) {
 		t.Errorf("ready prompt answered with %+v", ans)
 	}
 }
+
+// TestNewSessionIsACommandNotOnlyAButton pins the item, its chord, and the sheet
+// line. The strip's "+" was the only way to open a session, so this was the one
+// session action with no key - and, because the sheet is generated from these
+// items, also the one action the window's own list of chords could not mention.
+func TestNewSessionIsACommandNotOnlyAButton(t *testing.T) {
+	g := newTestWindow(t, "confirm", "test-model")
+	sh := g.sh
+	it := findItem(menuTree(sh), "New session\u2026")
+	if it == nil {
+		t.Fatal("no New session item in the menu tree")
+	}
+	if it.Action == nil {
+		t.Fatal("the item has no action")
+	}
+	want := primaryGlyph() + "N"
+	if got := chordText(it.Shortcut); got != want {
+		t.Errorf("New session chord = %q, want %q", got, want)
+	}
+	sheet := chordHelp(menuTree(sh))
+	if !strings.Contains(sheet, "New session") || !strings.Contains(sheet, want) {
+		t.Errorf("the generated sheet omits the command or its chord:\n%s", sheet)
+	}
+
+	// It reaches the same pane the "+" opens, rather than a second flavour of the
+	// same question - and through a window that can open one, since the shell this
+	// fixture builds has no opener and correctly says so instead of half-opening.
+	it.Action()
+	settle()
+	if sh.picker != nil {
+		t.Error("a window with no opener opened a pane anyway")
+	}
+}
+
+// TestNewSessionCommandOpensTheSamePaneAsThePlus is the other half: the item's
+// action is the strip's "+" behaviour, reached by the keyboard.
+func TestNewSessionCommandOpensTheSamePaneAsThePlus(t *testing.T) {
+	w, _ := emptyWindow(t, "/src/here")
+	it := findItem(menuTree(w.sh), "New session\u2026")
+	if it == nil {
+		t.Fatal("no New session item in the menu tree")
+	}
+	it.Action()
+	settle()
+	if w.sh.picker == nil {
+		t.Fatal("the menu command opened no new-session pane")
+	}
+	entry := findEntry(t, w.sh.picker.item.Content)
+	if entry == nil {
+		t.Fatal("the pane it opened has no directory entry")
+	}
+	if entry.Text != "/src/here" {
+		t.Errorf("the pane suggested %q, want the directory mini started in", entry.Text)
+	}
+}

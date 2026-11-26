@@ -1893,6 +1893,14 @@ func (sh *shell) menus() *fyne.MainMenu {
 	// scroll out of sight on a narrow window, and closing needs a keyboard path
 	// now that × answers to it (decision 13's "this session only, never a
 	// sibling").
+	// New session had no menu item at all: the strip's "+" was the only way in,
+	// which left two holes at once. The chord is the obvious one - ⌘W closes a
+	// session and ⌥ arrows move between them, so opening one was the single
+	// session action with no key. The other is quieter: this sheet is generated
+	// from these items, so a command that lives only under the mouse is missing
+	// from the list of things the window says it can do.
+	newItem := fyne.NewMenuItem("New session\u2026", sh.newSessionPane)
+	newItem.Shortcut = &desktop.CustomShortcut{KeyName: fyne.KeyN, Modifier: fyne.KeyModifierShortcutDefault}
 	next := fyne.NewMenuItem("Next session", func() { sh.selectOffset(1) })
 	next.Shortcut = &desktop.CustomShortcut{KeyName: fyne.KeyRight, Modifier: fyne.KeyModifierAlt}
 	prev := fyne.NewMenuItem("Previous session", func() { sh.selectOffset(-1) })
@@ -1946,7 +1954,7 @@ func (sh *shell) menus() *fyne.MainMenu {
 	settings := fyne.NewMenuItem("Settings\u2026", func() { sh.openSettings() })
 
 	return fyne.NewMainMenu(run, fyne.NewMenu("Edit", copyItem),
-		fyne.NewMenu("Session", next, prev, pause, export, skillsItem,
+		fyne.NewMenu("Session", newItem, next, prev, pause, export, skillsItem,
 			fyne.NewMenuItemSeparator(), reopen, remove, setup, settings,
 			fyne.NewMenuItemSeparator(), endSession, closeItem),
 		fyne.NewMenu("View", thinking), fyne.NewMenu("Help", guide, commands))
