@@ -363,15 +363,8 @@ type Loop struct {
 	// prompt preview, a parent building a child's variables), and swapping one
 	// exported field under both is the race that split already caused once.
 	skillsLive *skills.Set
-	// goalPending arms the boundary notice that tells the model the human has
-	// just changed the destination. Set from the UI goroutine by Loop.SetGoal and
-	// by loadLedger for --goal, and consumed once at the next step boundary, so
-	// two goal edits inside one turn are one notice - the map already holds the
-	// latest words and the notice quotes nothing. Guarded by ledgerMu, which is
-	// the lock every other piece of map state is under.
-	goalPending bool
-	mu          sync.Mutex
-	cancelTurn  context.CancelFunc
+	mu         sync.Mutex
+	cancelTurn context.CancelFunc
 	// paused is non-nil while the session is held at a step boundary; closing it
 	// releases the wait. pauseMu guards the pointer only - a waiter holds its own
 	// copy, so a Pause racing an Unpause cannot strand a second waiter on a
@@ -382,7 +375,11 @@ type Loop struct {
 	snap    Snapshot
 	pending Snapshot
 	runCtx  context.Context
-	queued  []model.Message
+	// queued is the in-memory half of the pending queue: what the human typed
+	// that the model has not been shown yet. A session with a store writes its
+	// queue to pending_messages instead, so this slice holds only a store-less
+	// loop's messages and any that the store refused - see QueueMessage.
+	queued []model.Message
 	// work is the "the harness has armed a step" signal; see work.go. Lazily
 	// created and mu-guarded, because a Loop is built by struct literal in
 	// several places and a nil channel would silently never fire.
@@ -1457,13 +1454,115 @@ func refusedObservation(err error) env.Result {
 // call. This is the GUI's steering input: the user can always type, even while
 // a command is running, and nothing races with the agent goroutine.
 func (l *Loop) QueueMessage(m model.Message) {
-	l.mu.Lock()
-	l.queued = append(l.queued, m)
-	l.mu.Unlock()
+	// Durable when the session has a store. This used to be a slice append only,
+	// which meant the human's words died with the process: a message typed while
+	// a long command ran was drawn as a waiting card and recorded nowhere, and a
+	// session resumed after a quit showed no gap because there was nothing there
+	// to be missing. A job firing has always been a row for exactly this reason
+	// (session/job_events), so a steering line becomes one too.
+	stored := false
+	if l.Sess != nil {
+		if _, err := l.Sess.QueuePendingMessage(m, pendingSupersede(m)); err != nil {
+			l.logger().Error("queue: could not store the pending message; it lives only in this process",
+				"err", err)
+		} else {
+			stored = true
+		}
+	}
+	if !stored {
+		// The fallback is the old behaviour, chosen deliberately over dropping the
+		// text: losing a human's steering message is the bug this table exists to
+		// fix, so an undurable queue beats no queue. The log says so, because a
+		// message that survives only until the window closes is worth knowing about.
+		l.mu.Lock()
+		l.queued = append(l.queued, m)
+		l.mu.Unlock()
+	}
 	// Queued first, then announced: a front end that reads the queue while
 	// handling the notice must never find a card with no message behind it.
 	if n, ok := l.Hooks.(QueueNotifier); ok {
 		n.OnMessageQueued(m)
+	}
+}
+
+// pendingWakeLimit bounds one drain. It is a message-size guard and not a limit on
+// work: undelivered rows stay in the table and the next boundary takes the rest,
+// which is wakeLimit's rule for firings applied to a different queue.
+const pendingWakeLimit = 64
+
+// QueuedMessages peeks at what the model has not been told yet, claiming nothing.
+//
+// The window rebuilds its waiting region from this. The queue is durable now, so a
+// session reopened in a new process still owes the same messages, and a transcript
+// that showed nothing would read as though the human's words had been dropped -
+// when in fact the next boundary delivers them. Peeking rather than draining is
+// the whole contract: reading for display must not retire a debt.
+func (l *Loop) QueuedMessages() []model.Message {
+	l.mu.Lock()
+	out := append([]model.Message(nil), l.queued...)
+	l.mu.Unlock()
+	if l.Sess == nil {
+		return out
+	}
+	rows, _, err := l.Sess.PendingMessages(pendingWakeLimit)
+	if err != nil {
+		// A queue that cannot be read shows what it can: the in-memory half, and
+		// the log. The rows are untouched, so nothing is lost by not seeing them.
+		l.logger().Error("queue: could not read the pending messages for the transcript", "err", err)
+		return out
+	}
+	return append(out, rows...)
+}
+
+// pendingSupersede names the queue group a message replaces instead of queueing
+// behind. Only the goal notice has one: it says nothing but "the destination
+// changed", and the map already holds the latest words, so two edits inside one
+// turn are one notice. A human's two steering lines are two things to read.
+func pendingSupersede(m model.Message) string {
+	extra, _ := m["extra"].(map[string]any)
+	if kind, _ := extra["interrupt_type"].(string); kind == model.KindGoalUpdate {
+		return "goal"
+	}
+	return ""
+}
+
+// takeQueued returns everything the model is owed, oldest first, plus the row ids
+// behind the durable half. In-memory rows (a loop with no store, or one whose
+// store write failed) come first: they were typed first.
+func (l *Loop) takeQueued() ([]model.Message, []int64) {
+	l.mu.Lock()
+	mem := l.queued
+	l.queued = nil
+	l.mu.Unlock()
+	if l.Sess == nil {
+		return mem, nil
+	}
+	rows, ids, err := l.Sess.PendingMessages(pendingWakeLimit)
+	if err != nil {
+		// Nothing is claimed, so the rows are still owed on the next boundary: a
+		// queue that cannot be read must not end the run. Same rule as jobWake.
+		l.logger().Error("queue: could not read the pending messages", "err", err)
+		return mem, nil
+	}
+	return append(mem, rows...), ids
+}
+
+// deliverQueued hands the model everything it is owed and only then retires the
+// rows. The order is the point: claiming first and recording second loses a
+// human's words to a crash in between, while recording first and claiming second
+// costs at worst a repeated line. For text somebody typed, replay is the cheap
+// direction to fail.
+func (l *Loop) deliverQueued() {
+	msgs, ids := l.takeQueued()
+	if len(msgs) == 0 {
+		return
+	}
+	l.addMessages(msgs...)
+	if len(ids) == 0 {
+		return
+	}
+	if err := l.Sess.MarkPendingDelivered(ids); err != nil {
+		l.logger().Error("queue: delivered but could not claim; the next run may repeat it", "err", err)
 	}
 }
 
@@ -1477,14 +1576,6 @@ func refusedObservations(err error) []env.Result {
 		return in.Observations
 	}
 	return nil
-}
-
-func (l *Loop) drainQueued() []model.Message {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	q := l.queued
-	l.queued = nil
-	return q
 }
 
 // Messages returns a copy of the transcript, safe to read from any goroutine.
@@ -1971,12 +2062,6 @@ func (l *Loop) Run(ctx context.Context, task string, kwargs ...map[string]any) (
 		// rendered is reported the same way — appended, never edited into the
 		// cached prefix — and only when something actually moved.
 		l.addMessages(l.skillsNotice()...)
-		// A destination the human set from the window is the one map write the
-		// model cannot see coming: it lands in the store on another goroutine,
-		// and nothing in the transcript quotes it. So the change asks the model
-		// to go and read the map, appended here like every other notice and
-		// never edited into the cached prefix.
-		l.addMessages(l.goalNotice()...)
 
 		stepCtx, cancel := context.WithCancel(ctx)
 		l.setCancelTurn(cancel)
@@ -2302,7 +2387,7 @@ func (l *Loop) setRunCtx(ctx context.Context) {
 func (l *Loop) Query(ctx context.Context) (model.Message, error) {
 	// Steering typed while the previous turn ran lands here, so the model sees
 	// it on the turn it is about to answer.
-	l.addMessages(l.drainQueued()...)
+	l.deliverQueued()
 	if l.Hooks != nil {
 		// Human mode: the user's command replaces the model's turn, before any
 		// limit check, exactly as InteractiveAgent.query does.

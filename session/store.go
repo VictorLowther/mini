@@ -237,6 +237,33 @@ CREATE TABLE IF NOT EXISTS job_events (
 	FOREIGN KEY (session_id, job_id) REFERENCES jobs (session_id, id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS idx_job_events_pending ON job_events (session_id, delivered_at, id);
+
+-- The messages the loop has been given and has not taken yet: steering typed
+-- during a turn in flight, a parent's message to a running child, and the notice
+-- that the human just changed the destination. They are the same object as a job
+-- firing - a debt owed to the next model call - and they get a table for the same
+-- reason: a firing survives a restart because it is a row, and a human's words
+-- used to survive only as long as the Loop that held the slice. delivered_at is
+-- stamped after the text reaches turns, so a crash in between replays the message
+-- rather than losing it.
+--
+-- supersede groups the rows that replace one another instead of queueing up: the
+-- goal notice says only "the destination changed", so two edits before the next
+-- turn are one notice, and the map already holds the latest words. Empty means
+-- never superseded, which is every human message - two steering lines are two
+-- things the model has to read.
+CREATE TABLE IF NOT EXISTS pending_messages (
+	id             INTEGER NOT NULL PRIMARY KEY,
+	session_id     TEXT    NOT NULL,
+	role           TEXT    NOT NULL DEFAULT 'user',
+	content        TEXT    NOT NULL,
+	extra          TEXT    NOT NULL DEFAULT '',
+	supersede      TEXT    NOT NULL DEFAULT '',
+	queued_at      INTEGER NOT NULL,
+	delivered_at   INTEGER,
+	FOREIGN KEY (session_id) REFERENCES sessions (id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_pending_messages_undelivered ON pending_messages (session_id, delivered_at, id);
 `
 
 // Open prepares the database at path. Result files live under

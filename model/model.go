@@ -233,7 +233,7 @@ const (
 	// KindGoalUpdate is the human naming or clearing this session's destination
 	// while it is running. The map holds their words and nothing in the
 	// conversation does, so the change itself sends the model to read it
-	// (agent/ledger.go, goalNotice) rather than quoting a second copy of the
+	// (agent/ledger.go, armGoalNotice) rather than quoting a second copy of the
 	// destination into the transcript: the objective keeps one home, and a
 	// session that reads the map also learns who set it and what the route is.
 	KindGoalUpdate = "GoalUpdate"

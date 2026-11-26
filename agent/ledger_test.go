@@ -590,7 +590,16 @@ func TestSessionLifecycleWithoutAGoal(t *testing.T) {
 	})
 }
 
-// goalNoticeOf returns the harness messages this loop has been sent about the
+// deliverAndCountNotices runs a real boundary delivery and counts the destination
+// notices now in history. Delivery rather than a peek is what these tests need:
+// reading the queue does not retire a row, claiming does, so a test that drained
+// without claiming would be asserting a thing the loop never does.
+func deliverAndCountNotices(l *Loop) int {
+	l.deliverQueued()
+	return len(goalNoticeOf(l.Messages()))
+}
+
+// goalNoticeOf returns the messages among these that the harness sent about the
 // destination.
 func goalNoticeOf(msgs []model.Message) []model.Message {
 	var out []model.Message
@@ -609,17 +618,16 @@ func goalNoticeOf(msgs []model.Message) []model.Message {
 // model, at a boundary, exactly once.
 func TestSettingAGoalSendsTheModelToReadTheMap(t *testing.T) {
 	l, _ := ledgerLoop(t, "")
-	if got := l.goalNotice(); got != nil {
-		t.Errorf("a session nobody has changed the goal of is owed a notice: %+v", got)
+	if got := deliverAndCountNotices(l); got != 0 {
+		t.Errorf("a session nobody has changed the goal of is owed a notice: %d", got)
 	}
 	if err := l.SetGoal("stop the nightly export from timing out"); err != nil {
 		t.Fatal(err)
 	}
-	msgs := l.goalNotice()
-	if len(msgs) != 1 {
-		t.Fatalf("one change owes exactly one message, got %d", len(msgs))
+	if got := deliverAndCountNotices(l); got != 1 {
+		t.Fatalf("one change owes exactly one notice in history, got %d", got)
 	}
-	content, _ := msgs[0]["content"].(string)
+	content, _ := goalNoticeOf(l.Messages())[0]["content"].(string)
 	for _, want := range []string{
 		"<system-notice id=", "has just set this session", "call `ledger`",
 		"not yours to re-scope",
@@ -633,7 +641,7 @@ func TestSettingAGoalSendsTheModelToReadTheMap(t *testing.T) {
 	if strings.Contains(content, "stop the nightly export") {
 		t.Errorf("the notice copied the destination into the transcript:\n%s", content)
 	}
-	extra, _ := msgs[0]["extra"].(map[string]any)
+	extra, _ := goalNoticeOf(l.Messages())[0]["extra"].(map[string]any)
 	if extra["interrupt_type"] != model.KindGoalUpdate {
 		t.Errorf("notice kind = %v", extra["interrupt_type"])
 	}
@@ -641,8 +649,10 @@ func TestSettingAGoalSendsTheModelToReadTheMap(t *testing.T) {
 		t.Errorf("a set was reported as a clear: %v", extra)
 	}
 	// Consumed once. A run that lasts fifty turns gets one pointer, not a nag.
-	if again := l.goalNotice(); again != nil {
-		t.Errorf("the notice fired twice from one change: %+v", again)
+	for i := 0; i < 5; i++ {
+		if again := deliverAndCountNotices(l); again != 1 {
+			t.Fatalf("the notice repeated itself at redelivery %d: %d copies", i, again)
+		}
 	}
 }
 
@@ -654,19 +664,19 @@ func TestClearingAGoalAlsoSendsTheModelToTheMap(t *testing.T) {
 	if err := l.SetGoal("a goal"); err != nil {
 		t.Fatal(err)
 	}
-	l.goalNotice()
+	deliverAndCountNotices(l)
 	if err := l.SetGoal(""); err != nil {
 		t.Fatal(err)
 	}
-	msgs := l.goalNotice()
-	if len(msgs) != 1 {
-		t.Fatalf("a clear owes one notice, got %d", len(msgs))
+	if got := deliverAndCountNotices(l); got != 2 {
+		t.Fatalf("a clear owes a second notice, got %d in history", got)
 	}
-	content, _ := msgs[0]["content"].(string)
+	msgs := goalNoticeOf(l.Messages())
+	content, _ := msgs[len(msgs)-1]["content"].(string)
 	if !strings.Contains(content, "cleared") || !strings.Contains(content, "`ledger`") {
 		t.Errorf("the clear notice does not say what happened and where to look:\n%s", content)
 	}
-	extra, _ := msgs[0]["extra"].(map[string]any)
+	extra, _ := msgs[len(msgs)-1]["extra"].(map[string]any)
 	if extra[model.GoalUpdateSetKey] != false {
 		t.Errorf("a clear was reported as a set: %v", extra)
 	}
@@ -682,11 +692,8 @@ func TestTwoGoalEditsInOneTurnAreOneNotice(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if got := l.goalNotice(); len(got) != 1 {
-		t.Fatalf("two edits sent %d notices", len(got))
-	}
-	if l.goalNotice() != nil {
-		t.Error("the pair of edits left the notice armed again")
+	if got := deliverAndCountNotices(l); got != 1 {
+		t.Fatalf("two edits sent %d notices, want one", got)
 	}
 }
 
@@ -745,13 +752,13 @@ func TestPlainRunSendsNoGoalNotice(t *testing.T) {
 
 // TestGoalNoticeSurvivesAWindowStorm is the race this feature actually has: the
 // window calls SetGoal on the UI goroutine whenever the human uses the pane, and
-// goalNotice drains it on the agent goroutine at every step boundary. The pending
+// deliverQueued drains it on the agent goroutine at every boundary. The pending
 // flag is shared state, so this is a `go test -race` assertion with two
 // behavioural ones beside it - the notice cannot be swallowed by the storm, and
 // the destination cannot be lost in it.
 func TestGoalNoticeSurvivesAWindowStorm(t *testing.T) {
 	l, sess := ledgerLoop(t, "")
-	fired := 0
+	var fired int
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() {
@@ -766,12 +773,11 @@ func TestGoalNoticeSurvivesAWindowStorm(t *testing.T) {
 	go func() {
 		defer wg.Done()
 		for i := 0; i < 300; i++ {
-			fired += len(l.goalNotice())
+			l.deliverQueued()
 		}
 	}()
 	wg.Wait()
-	// One goroutine wrote `fired` and wg.Wait orders it before the read here.
-	fired += len(l.goalNotice())
+	fired = len(goalNoticeOf(l.Messages()))
 	if fired == 0 {
 		t.Error("600 crossed calls never delivered the notice")
 	}

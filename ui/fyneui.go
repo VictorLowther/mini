@@ -579,6 +579,18 @@ func (g *GUI) prepareTranscript() {
 			g.v.appendBlock(b)
 		}
 	}
+	// What the previous process was still holding has to appear here too. The
+	// queue is durable, so these rows are owed by this window now, and a reopened
+	// session that showed no waiting cards would claim nobody had said anything -
+	// the one thing the transcript is not allowed to do about a human's words.
+	// Peeked, never drained: delivery stays the loop's business at a boundary.
+	if g.loop != nil {
+		for _, msg := range g.loop.QueuedMessages() {
+			if b, ok := messageBlock(msg, g.AssistantHeader(), func() {}, g.jobs); ok {
+				g.v.appendPending(b)
+			}
+		}
+	}
 	if g.resumeNote != "" {
 		// Transient: it names the session that was loaded and where it stopped,
 		// which is worth one read, and then it is in the way.

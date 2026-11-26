@@ -451,10 +451,10 @@ func TestQueueMessageNotifiesAFrontEndThatWantsIt(t *testing.T) {
 	}
 
 	// One delivery, and the notice does not put it in the history twice.
-	if got := l.drainQueued(); len(got) != 1 {
+	if got, _ := l.takeQueued(); len(got) != 1 {
 		t.Errorf("drain returned %d messages, want 1", len(got))
 	}
-	if got := l.drainQueued(); got != nil {
+	if got, _ := l.takeQueued(); got != nil {
 		t.Errorf("the queue re-delivered %d messages", len(got))
 	}
 }
@@ -467,7 +467,7 @@ func TestQueueMessageWorksWithoutANotifier(t *testing.T) {
 	l := newLoop(t, m, &env.Local{Timeout: 5 * time.Second})
 	l.Hooks = &stubHooks{}
 	l.QueueMessage(model.Message{"role": "user", "content": "quiet"})
-	if got := l.drainQueued(); len(got) != 1 {
+	if got, _ := l.takeQueued(); len(got) != 1 {
 		t.Errorf("drain returned %d messages, want the queued one", len(got))
 	}
 }

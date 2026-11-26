@@ -241,10 +241,17 @@ destination the human sets from the window mid-conversation: that write lands in
 another goroutine, and nothing in the live context quotes it or ever mentions it - the
 feature's own author discovered this by failing to answer the goal he had set. So
 `Loop.SetGoal` - and `--goal`, the same act at startup, and a clear, which is the change most
-likely to leave a session working toward something just withdrawn - arms one pending notice.
-At the next step boundary the harness appends a harness-authored message (`KindGoalUpdate`,
-beside `KindSkillsUpdate` and `KindLookBack`) saying the destination changed and that the
-model should call `ledger` to read it.
+likely to leave a session working toward something just withdrawn - queues one notice. At the
+next boundary the harness appends it as a harness-authored message (`KindGoalUpdate`, beside
+`KindSkillsUpdate` and `KindLookBack`) saying the destination changed and that the model
+should call `ledger` to read it.
+
+It is a row in `pending_messages`, the same table that holds steering typed during a turn in
+flight, because it is the same object: something the next model call is owed. The queue used to
+be a slice on the Loop, so quitting between the keystroke and the boundary deleted the human's
+words without a trace in the resumed transcript; a job firing never had that problem because it
+was a row. Rows are claimed after they reach `turns`, never before, so the crash between the
+two costs a repeated line rather than a lost one.
 
 It quotes nothing: the objective has one home, and a model that reads the map learns the
 authorship, the condition and the route in the same call. And it is consumed once per change,

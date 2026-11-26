@@ -36,6 +36,17 @@ func (l *Loop) loadLedger() {
 	if l.Sess == nil {
 		return
 	}
+	if l.loadLedgerLocked() {
+		// Announced after the map lock is released: QueueMessage tells the front
+		// ends, and the window answers by reading the map's status line back
+		// through this same loop.
+		l.armGoalNotice(true)
+	}
+}
+
+// loadLedgerLocked reads and maybe writes the stored map, reporting whether --goal
+// just named a destination. Callers hold nothing.
+func (l *Loop) loadLedgerLocked() bool {
 	l.ledgerMu.Lock()
 	defer l.ledgerMu.Unlock()
 	doc, err := l.Sess.GetLedger()
@@ -54,11 +65,11 @@ func (l *Loop) loadLedger() {
 		// no-op on the one path where it is most likely to be used.
 		doc.Objective = l.Goal
 		doc.SetBy = model.SetByHuman
-		l.goalPending = true
 		l.saveLedgerLocked(doc)
-		return
+		return true
 	}
 	l.ledger = doc
+	return false
 }
 
 // saveLedgerLocked stores the map and refreshes the cached copy the status line
@@ -307,7 +318,6 @@ func (l *Loop) SetGoal(objective string) error {
 			model.LedgerMaxObjective, len(objective))
 	}
 	l.ledgerMu.Lock()
-	defer l.ledgerMu.Unlock()
 	doc := l.ledger
 	if objective == "" {
 		doc.Objective, doc.SetBy = "", ""
@@ -315,46 +325,39 @@ func (l *Loop) SetGoal(objective string) error {
 		doc.Objective, doc.SetBy = objective, model.SetByHuman
 	}
 	l.Goal = objective
-	// Arm the notice: the model has to be sent to read the map, because the
-	// destination it is working toward just changed and nothing in its own
-	// context says so. This is true of a clear as much as of a set - carrying on
-	// toward a destination the human has just withdrawn is the worse failure.
-	l.goalPending = true
 	l.saveLedgerLocked(doc)
+	l.ledgerMu.Unlock()
+
+	// Arm the notice with the map released. The model has to be sent to read it,
+	// because the destination it is working toward just changed and nothing in its
+	// own context says so - and a clear arms the same way as a set, since carrying
+	// on toward a destination the human has just withdrawn is the worse failure.
+	l.armGoalNotice(objective != "")
 	return nil
 }
 
-// goalNotice is the step-boundary message that sends the model to read the map
-// after the human changed its destination. It fires once per change and quotes
-// nothing: the objective has one home, which is the map, so the notice names the
-// event and tells the model where to look. That is also what makes a window-set
-// goal reach the model at all - the live context carries no map block, and §4
-// keeps it that way for the cache prefix, so this is the moment the destination
-// arrives in the conversation rather than only in the store.
-func (l *Loop) goalNotice() []model.Message {
-	l.ledgerMu.Lock()
-	defer l.ledgerMu.Unlock()
-	if !l.goalPending {
-		return nil
-	}
-	l.goalPending = false
-	set := l.ledger.Objective != ""
+// armGoalNotice queues the message that sends the model to read the map.
+//
+// It is a queue row rather than a flag on the loop, which is what makes the change
+// survive a restart: the destination moved, and if this process dies before the
+// model is told, the next one still owes it the same sentence. The row supersedes
+// its own group, so two edits inside one turn arrive as one notice.
+func (l *Loop) armGoalNotice(set bool) {
 	text := goalClearedNotice
 	if set {
 		text = goalSetNotice
 	}
-	return []model.Message{{
+	// Harness-authored, like a job update or a skill refresh, so a front end puts
+	// it on the waiting side where it cannot be mistaken for something the human
+	// typed - and a resumed run can tell the two apart without reading prose.
+	l.QueueMessage(model.Message{
 		"role":    "user",
 		"content": text,
-		// Harness-authored, like a job update or a skill refresh, so a front end
-		// puts it on the feedback side where it cannot be mistaken for something
-		// the human typed - and a resumed run can tell the two apart without
-		// reading prose.
 		"extra": map[string]any{
 			"interrupt_type":       model.KindGoalUpdate,
 			model.GoalUpdateSetKey: set,
 		},
-	}}
+	})
 }
 
 // The two shapes of the notice. They quote nothing from the map on purpose: a
