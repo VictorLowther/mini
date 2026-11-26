@@ -256,7 +256,11 @@ model's prose. So:
 - When the loop is about to `continue` on a delivery and `floor == "human"`, it still
   discharges the obligation — never lose an owed report, that invariant is correct — but
   the delivery says what it is, and the run stops again rather than inviting a turn that
-  answers its own question.
+  answers its own question. The label goes on `jobWake`, not on `deliverOwed`: three
+  paths produce a wake - the step boundary, the exit branch, and an interrupt
+  handover - and draining at the boundary usually beats the exit branch to the
+  firing, so annotating only the exit path labels the delivery that almost never
+  happens. Found by trying to test the exit path.
 - The note is the whole mechanism. In the existing idiom (`repeatedFailureNote`,
   `agent/agent.go:2102-2123`, which is worded for four different readers including a
   child nobody can ask):

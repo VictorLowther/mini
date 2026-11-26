@@ -688,3 +688,65 @@ func TestSetGoalWithoutAStoreSaysSo(t *testing.T) {
 		t.Error("SetGoal on a loop with no store must report it, not pretend")
 	}
 }
+
+// TestDeliveryCarriesTheFloorNote is the test for the collision the floor exists
+// to settle. A turn with no tool call already meant three things - finished,
+// waiting on background work, asking the human - and a delivery resumed the run
+// for the second, so a job finishing could answer the model's own question out
+// from under it. `agent.go:1959-1965` had already separated "the model has
+// nothing to do" from "nothing remains to be done" for jobs; this is the same
+// separation applied to the human.
+//
+// It exercises jobWake directly rather than a whole run, and that is deliberate:
+// the exit branch is only reached when a firing is still unclaimed at the moment
+// the model stops, which is a race with the step boundary that drains first. The
+// drain order was found *by* writing the run-level version of this test, and it
+// is the reason the label lives in the single builder - three paths produce a
+// wake (step boundary, exit branch, interrupt handover), and annotating one of
+// them is annotating two less than needed.
+func TestDeliveryCarriesTheFloorNote(t *testing.T) {
+	for _, tc := range []struct {
+		floor    string
+		wantNote bool
+		why      string
+	}{
+		{model.FloorHuman, true, "a report is not an answer"},
+		{model.FloorWork, false, "the model said it was waiting on this, so say nothing extra"},
+		{"", false, "no floor declared, nothing to correct"},
+	} {
+		t.Run(tc.why, func(t *testing.T) {
+			m := &model.Deterministic{CostPerCall: 1, Outputs: []model.Message{done("idle")}}
+			l, jm, _ := newJobLoop(t, m, &env.Local{Timeout: 5 * time.Second})
+			l.Sess = jm.Session
+			l.ledgerObservation(ledgerAction(map[string]any{
+				"floor": tc.floor,
+				"items": []any{map[string]any{"content": "a step", "status": model.LedgerPending}},
+			}))
+			r, err := jm.Start(jobSpecFor("echo already-done"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-r.Done():
+			case <-time.After(20 * time.Second):
+				t.Fatal("the job never ended")
+			}
+			w := l.jobWake()
+			if len(w) != 1 {
+				t.Fatalf("wake messages = %d, want 1", len(w))
+			}
+			text, _ := w[0]["content"].(string)
+			if !strings.Contains(text, "job "+r.ID()+" ended") {
+				t.Fatalf("the wake does not report the job:\n%s", text)
+			}
+			if got := strings.Contains(text, "not an answer to your question"); got != tc.wantNote {
+				t.Errorf("floor note present = %v, want %v:\n%s", got, tc.wantNote, text)
+			}
+			// Claimed once: a delivery that could be drained twice is a second
+			// interruption for the same ending.
+			if again := l.jobWake(); again != nil {
+				t.Errorf("the same firing was offered twice")
+			}
+		})
+	}
+}

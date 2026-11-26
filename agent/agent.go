@@ -862,6 +862,24 @@ func (l *Loop) jobWake() []model.Message {
 	} else {
 		b.WriteString("Nothing else is running in this session.\n")
 	}
+	// A delivery is the harness reporting, never the human replying. That
+	// distinction only exists now that a turn with no tool call can mean "I have a
+	// question", and then it matters a lot: without this line the model reads a
+	// job's exit as the answer to what it asked, and answers itself. The floor is
+	// what the model itself declared (docs/polya-rewrite.md §5), so the harness can
+	// say which of the two this is without parsing prose - the alternative is
+	// oh-my-pi's ~120 lines of question-shaped regex (todo-tracker.ts:494), which
+	// exists only because it self-continues.
+	//
+	// It lives here rather than in deliverOwed because three paths produce a wake
+	// - the step boundary, the exit branch, and an interrupt handover - and a label
+	// applied at one of them is a label missing from two.
+	if l.LedgerFloor() == model.FloorHuman {
+		b.WriteString("\n(This is the harness reporting work that finished. It is not an answer to " +
+			"your question: the human still has the floor, so do not write as though you had been " +
+			"replied to. Say what the report changes and stop, or set the floor back to `none` with " +
+			"the ledger tool if the question no longer needs asking.)\n")
+	}
 	return []model.Message{{
 		"role":    "user",
 		"content": b.String(),
@@ -2060,24 +2078,6 @@ func (l *Loop) deliverOwed() bool {
 	w := l.jobWake()
 	if len(w) == 0 {
 		return false
-	}
-	// A delivery is the harness reporting, never the human replying. That
-	// distinction only matters once a turn with no tool call can mean "I have a
-	// question", and then it matters a lot: without this line the model reads a
-	// job's exit as the answer to what it asked, and answers itself. The floor is
-	// what the model declared when it stopped (docs/polya-rewrite.md §5), so the
-	// harness can say which of the two this is without parsing any prose - the
-	// alternative is oh-my-pi's ~120 lines of question-shaped regex
-	// (todo-tracker.ts:494), which exists only because it self-continues.
-	if l.LedgerFloor() == model.FloorHuman {
-		last := w[len(w)-1] // a Message is a map, so this mutates the element
-		if c, ok := last["content"].(string); ok {
-			last["content"] = c + "\n\n(This is the harness reporting work that finished. " +
-				"It is not an answer to your question: the human still has the floor, so do not " +
-				"write as though you had been replied to. Say what the report changes and stop, " +
-				"or drop the floor back to `none` with the ledger tool if the question no longer " +
-				"needs asking.)"
-		}
 	}
 	l.addMessages(w...)
 	l.save()
