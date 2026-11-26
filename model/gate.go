@@ -9,12 +9,21 @@ import (
 // DefaultMaxConcurrentRequests is how many chat completions one mini process
 // may have in flight at once, absent any other opinion.
 //
-// The bound exists because mini serves one model from one box: parallel agents
-// divide throughput rather than adding it, and N sessions each streaming a long
-// generation is how every one of them becomes slow at once. Four is the
-// starting value - enough that a subagent fan-out and a human's own turn are not
-// permanently crosswise, low enough that the queue is short and legible when
-// they are (docs/parallel-sessions.md §5.7, §9.1).
+// The bound exists because decoding is memory-bandwidth-bound. Every in-flight
+// request reads the same weights out of the same memory, so N concurrent
+// generations do not produce N times the tokens per second: they divide one
+// fixed stream, and past the point where that bandwidth is saturated the
+// aggregate rate gets worse rather than flat as scheduling overhead and KV-cache
+// pressure grow. Four is where that measures out - a throughput optimum, not a
+// politeness limit - so raising it is a change to make against a measurement and
+// not a knob to turn because a session looks queued. mini serves one model from
+// one box, and N sessions each streaming a long generation is how every one of
+// them becomes slow at once (docs/parallel-sessions.md §5.7, §9.1).
+//
+// Nothing here blocks fan-out. A batch may start more subagents than there are
+// slots and they simply queue for the ones ahead of them, which is why this
+// number can stay put while the number of sessions cannot: the local half of a
+// turn is bounded elsewhere on purpose (agent.DefaultMaxParallelCalls).
 //
 // A slot is held for the whole request *and response*, streaming included, so
 // the number means "answers in progress", not "sockets open". That is the

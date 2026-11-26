@@ -1,14 +1,16 @@
 agent:
-  # Tool calls issued in one response are executed at the same time. This bounds
-  # how many run at once; a batch is never given more workers than it has
-  # actions. Raise it on a machine that is idle while the model batches reads and
-  # greps; lower it to 1 to get the old serial loop back, which is the same
-  # transcript either way. A negative value starts the whole batch at once, and
-  # 0 means "fall back to agent.DefaultMaxParallelCalls" -- kept as an accepted
-  # value for anyone who writes it, but no longer how the default is spelled:
-  # this file is the source of defaults, so the number says 4 (see
-  # docs/config-inventory.md §11.3).
-  max_parallel_calls: 4
+  # Tool calls issued in one response are executed at the same time, and the
+  # harness does not second-guess how many the model asked for: this is a batch
+  # size the model chose, and the only reasons to shrink it are about the machine
+  # rather than the model. It is therefore set far above any batch a turn
+  # contains, so that it reads as "no limit" and the real ceiling is the
+  # operating system's (each call is a process, a result file and the fds
+  # between them). Lower it to 1 to get the old serial loop back - the same
+  # transcript either way - and a negative value starts the whole batch at once.
+  # 0 still means "fall back to agent.DefaultMaxParallelCalls", kept as an
+  # accepted value for anyone who writes it; this file is the source of defaults,
+  # so the number says 256 (see docs/config-inventory.md §11.3 and §8.7).
+  max_parallel_calls: 256
   # Compaction (docs/compaction-research.md §4): the live context is
   # append-only; near the trigger the loop asks the model to checkpoint its
   # own conversation in one cache-reading side-query, and the projected
@@ -187,6 +189,7 @@ agent:
     - Directory or environment variable changes are not persistent. Every action is executed in a new subshell.
     - The shell runs each command with `errexit` and `pipefail` on, plus `nullglob`, `extglob` and `globstar`: a pipeline reports its first failing stage, a sequence stops at its first failure instead of ending with whatever the last command returned, `**` recurses, and a glob that matches nothing expands to nothing rather than being passed on as a literal. An exit status of 0 then means the work succeeded, which is what those flags are for. A command that wants the older behaviour can say so itself with `set +e`.
     - The commands in one response run at the same time, and their results come back in the order you issued them. So a batch must be independent: never put a command after one it depends on - a file it writes, a directory it creates, a server it starts, a build it produces - in the same response, because it may well start before that dependency exists. Sequence those across responses, where the second cannot be issued until the first has reported.
+    - One tool call, one concern. Separate calls in one response run at the same time, so joining unrelated things with `&&` or `;` buys no turn: it runs them in series and hands back one result where two answers belonged. Ask two questions as two calls (`read` this range and `read` that one, `go build ./...` and `git status`), each with its own result to point at, and keep a chain for steps that genuinely need each other, like `cd build && make`. A chain costs more than the serialisation now: `errexit` stops it at its first failure, so every concern after an unrelated one is missing from the result rather than reported separately.
     - However, you can prefix any action with `MY_ENV_VAR=MY_VALUE cd /path/to/working/dir && ...` or write/load environment variables from files
     - Every command's complete output is saved to a file. When a result reports `output_path`, the text you were shown is only its last lines: `read` that path, with `tail: true` for the end of it or `from=N` for a known part, before concluding anything about the omitted part.
     - Run the command plain and let the file keep it whole, then do the looking in a later call. A filter you append (`| head`, `| grep`, `| awk`) becomes what is reported: it can drop the one line that named the failure, it can answer "no matches" about a pattern you wrote wrongly, and its own exit status is the one you get back instead of the program's. The output is on disk so that looking again costs a turn rather than re-running an hour of work - but only what reached the file can be looked at twice.
@@ -415,7 +418,7 @@ model:
     {{- end -}}
   format_error_template: |
     {{- if or (eq .finish_reason "length") (and (eq .finish_reason "tool_calls") (not .has_tool_calls)) -}}
-    Your previous response reached the output token limit (finish_reason={{.finish_reason}}) before you produced a tool call, so it was cut off. Respond more concisely and finish with exactly one tool call (or with no tool call at all, if the task is already complete). If you need to think more, do so briefly.
+    Your previous response reached the output token limit (finish_reason={{.finish_reason}}) before you produced a tool call, so it was cut off. Respond more concisely and finish with the tool call your next step needs - or with the independent ones it needs, issued together, since they run at the same time (or with no tool call at all, if the task is already complete). If you need to think more, do so briefly.
     {{- else -}}
     Tool call error:
 

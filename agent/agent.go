@@ -2557,10 +2557,18 @@ type callRun struct {
 	err error
 }
 
-// DefaultMaxParallelCalls bounds how many of one batch run at once, and matches
-// model.DefaultGate so the two concurrent halves of a turn - commands and
-// subagent requests - are held to the same number.
-const DefaultMaxParallelCalls = 4
+// DefaultMaxParallelCalls is how many of one batch run at once. It is a
+// safety stop rather than a scheduling policy: a batch is what the model asked
+// for, so the default sits far above any turn it could write, and the number
+// that actually binds a large batch is the operating system's.
+//
+// It deliberately no longer tracks model.DefaultGate. That gate bounds
+// concurrent chat completions, whose limit is a measured decode-throughput
+// optimum rather than an arbitrary one - decoding is memory-bandwidth-bound, so
+// concurrent requests divide one stream instead of adding to it. These are local
+// shells, which contend for none of that, and making a model wait behind a GPU
+// semaphore to find out whether a file exists restricts the wrong resource.
+const DefaultMaxParallelCalls = 256
 
 // parallelBound is how many workers a batch of n actions gets: the configured
 // ceiling when there is one, unbounded when the config says so, and never more

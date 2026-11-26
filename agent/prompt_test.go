@@ -529,3 +529,38 @@ func TestShippedPromptTeachesTheLogNotTheFilter(t *testing.T) {
 		t.Error("the bash tool still recommends paging a log with sed")
 	}
 }
+
+// TestShippedPromptSaysOneConcernPerCall pins the batching rule the parallel runner
+// exists to make cheap: independent questions are separate calls in one response,
+// not one chained command. Chaining was the default habit because it looked
+// economical; it serialises, merges two answers into one blob, and since the shell
+// runs with errexit it now also drops everything after the first unrelated failure.
+func TestShippedPromptSaysOneConcernPerCall(t *testing.T) {
+	m, err := config.Embedded("mini")
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := newLoop(t, &model.Deterministic{}, &env.Local{})
+	l.Cfg = ConfigFromMap(config.Sub(m, "agent"))
+	sys, err := l.render("system_template", l.Cfg.SystemTemplate)
+	if err != nil {
+		t.Fatalf("render system: %v", err)
+	}
+	for _, want := range []string{
+		"One tool call, one concern",
+		"run at the same time",
+	} {
+		if !strings.Contains(sys, want) {
+			t.Errorf("system prompt missing %q", want)
+		}
+	}
+	if strings.Contains(sys, "<no value>") {
+		t.Error("the prompt renders a key nothing supplies")
+	}
+	// The batch bound is not in the prompt. Quoting it - however high it is -
+	// turns a safety stop into a number the model plans around, which is the
+	// harness-side restriction it was never there to be.
+	if strings.Contains(sys, "max_parallel_calls") {
+		t.Error("the prompt is advertising a batch limit")
+	}
+}

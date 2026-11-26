@@ -103,7 +103,7 @@ var settingsForm = []settingsFieldSpec{
 	{section: sectionProvider, key: "model.max_tokens", label: "Max tokens per reply", hint: "0 lets the server decide"},
 	{section: sectionProvider, key: "model.retry_stop_after_attempt", label: "Retries per request"},
 	{section: sectionProvider, key: "model.max_concurrent_requests", label: "Concurrent requests",
-		hint: "one GPU behind one server; applies from the next session, since the bound is shared by the process"},
+		hint: "a measured optimum: concurrent decodes divide one memory bandwidth, they do not add it; applies from the next session, since the bound is shared by the process"},
 	{section: sectionBehaviour, key: "agent.mode", label: "Confirmation", hint: "yolo runs commands without asking",
 		choices: []string{"confirm", "yolo", "human"}},
 	{section: sectionBehaviour, key: "agent.max_parallel_calls", label: "Parallel tool calls",

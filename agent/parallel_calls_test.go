@@ -324,7 +324,9 @@ func (h *interruptRecorder) count() int {
 }
 
 // TestParallelBoundSizesTheFanOut covers the one number that limits the batch,
-// including the two settings that mean "no limit" and "one at a time".
+// including the two settings that mean "no limit" and "one at a time". The default
+// sits above any batch a turn writes, so the case that reaches it asks for more
+// than it - the cap is a safety stop, and a batch below it is simply all work.
 func TestParallelBoundSizesTheFanOut(t *testing.T) {
 	l := &Loop{}
 	cases := []struct {
@@ -333,7 +335,8 @@ func TestParallelBoundSizesTheFanOut(t *testing.T) {
 		batch int
 		want  int
 	}{
-		{"unset uses the default", 0, 32, DefaultMaxParallelCalls},
+		{"a batch under the default is all work", 0, 32, 32},
+		{"unset still falls back to the default", 0, DefaultMaxParallelCalls + 1, DefaultMaxParallelCalls},
 		{"never more workers than work", 0, 2, 2},
 		{"configured below the batch", 2, 8, 2},
 		{"configured above the batch", 16, 5, 5},

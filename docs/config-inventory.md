@@ -765,6 +765,33 @@ asks about the rest. A personal overlay that set `agent.instance_template` will 
 nothing at all, and say nothing. Emitting that warning at load is the right fix and
 this amendment records it rather than inventing it.
 
+### 8.7 `agent.max_parallel_calls` stopped being a policy
+
+§3 and §11.3 both record the shipped value as `4`, and §11.3's recommendation was
+to ship the number rather than keep the two-layer `0`-then-constant encoding. That
+much still holds - the file states `256` and `0` remains accepted - but the
+number's job changed. Four was a scheduling decision imposed on a batch the model
+chose, so eight independent questions ran in two waves for no reason to do with the
+work. It is now a safety stop set far above any batch a turn contains, with the
+operating system's own limits (each call is a process, a result file, and the fds
+between them; `kern.maxfilesperproc` is 245,760 on the development box) as the real
+ceiling. `1` still restores the serial loop and `max_parallel_calls: -1` still
+starts the whole batch at once.
+
+It also no longer tracks `model.DefaultGate`, which is what `DefaultMaxParallelCalls`
+used to claim - and the gate is **not** the other half of the same argument. That one
+bounds concurrent chat completions, and its `model.max_concurrent_requests` is a
+measured throughput optimum rather than a convenience: decoding is
+memory-bandwidth-bound, so concurrent requests divide one stream instead of adding to
+it, and past the saturation point the aggregate rate falls. Starting more subagents
+than there are slots was never blocked - they queue - which is what lets that number
+stay fixed while the session count does not. Making a local `grep` wait behind that
+semaphore restricts the wrong resource, which is the whole reason the two numbers
+separated (model/gate.go).
+
+And the prompt no longer quotes either number, because a figure the model can see is
+a figure it plans around; `agent/prompt_test.go` asserts the batch bound is absent.
+
 ## 9. Every setting reachable from the environment
 
 §3 is keyed by config *key*, because it is an inventory of the YAML. This section is keyed
