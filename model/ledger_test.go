@@ -324,6 +324,32 @@ func TestNoteIsFlattenedToText(t *testing.T) {
 	}
 }
 
+// TestLongNotesAreStoredWhole is the rule the truncating Coerce used to break:
+// ledger text belongs to the session, and a note trimmed to fit a target is the
+// fact lost - section 4.2 exists because the note is what makes a done line worth
+// carrying through a rebuild.
+func TestLongNotesAreStoredWhole(t *testing.T) {
+	long := strings.Repeat("offsets are per-partition, not shared across the broker. ", 19) +
+		"And the ones already committed cannot be replayed"
+	l := Ledger{Items: []LedgerItem{{Content: "rule out the offset store",
+		Status: LedgerAbandoned, Note: long}}}
+	notes := l.Coerce()
+	if got := l.Items[0].Note; got != long {
+		t.Errorf("the tool trimmed a note from %d to %d characters; ledger text is not the harness's to cut",
+			len(long), len(got))
+	}
+	// The target still earns its keep as a warning, which is the difference
+	// between a soft cap and a silent one.
+	if len(notes) == 0 || !strings.Contains(notes[0], "stored whole") {
+		t.Errorf("an over-long note was stored without a word to the model: %v", notes)
+	}
+	// A note inside the target is not noise.
+	quiet := Ledger{Items: []LedgerItem{{Content: "x", Status: LedgerDone, Note: "kept"}}}
+	if got := quiet.Coerce(); len(got) != 0 {
+		t.Errorf("a note inside the target was reported as a repair: %v", got)
+	}
+}
+
 func TestRemainingExcludesAbandoned(t *testing.T) {
 	l := Ledger{Items: []LedgerItem{
 		{Content: "a", Status: LedgerDone},

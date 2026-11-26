@@ -63,8 +63,12 @@ const (
 // hard cap should be picked from the recorded peaks rather than from this number
 // (docs/polya-rewrite.md §2.8, §13).
 const (
-	LedgerMaxItems     = 24
-	LedgerMaxBytes     = 8 * 1024
+	LedgerMaxItems = 24
+	LedgerMaxBytes = 8 * 1024
+	// LedgerMaxNote is a warning threshold, never a cut. Ledger text is the
+	// session's own words and the harness does not get to decide which of them
+	// are wasted space: an over-long note is stored whole and reported, which is
+	// §2.8's rule applied to a field instead of the map as a whole.
 	LedgerMaxNote      = 240
 	LedgerMaxContent   = 200
 	LedgerMaxCondition = 2000
@@ -200,7 +204,18 @@ func (l *Ledger) Coerce() []string {
 			notes = append(notes, fmt.Sprintf(
 				"item %q had status %q, treated as %s", shorten(content, 40), repaired, status))
 		}
-		note := oneLine(it.Note, LedgerMaxNote)
+		// Folded to one line so the map still renders as a table, and then left
+		// alone. The cap above is a target the model is told about, not a limit
+		// the harness enforces: §4.2 makes the note the whole reason a `done`
+		// line carries information into a rebuilt context, so trimming one is
+		// how a map loses the fact it exists to hold. §4.3 says auto-trimming is
+		// off the table permanently, and this was auto-trimming.
+		note := strings.Join(strings.Fields(it.Note), " ")
+		if len(note) > LedgerMaxNote {
+			notes = append(notes, fmt.Sprintf(
+				"the note on item %q is %d characters, over the %d it is meant to stay under; it is stored whole, so condense it yourself if the map has outgrown its value - the whole map is re-injected at every compaction",
+				shorten(content, 40), len(note), LedgerMaxNote))
+		}
 		kept = append(kept, LedgerItem{Content: content, Status: status, Note: note})
 	}
 	l.Items = kept
