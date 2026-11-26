@@ -477,3 +477,55 @@ func TestPromptTellsAParentToWait(t *testing.T) {
 		t.Error("the trimmed listing lost bash, which it still has")
 	}
 }
+
+// TestShippedPromptTeachesTheLogNotTheFilter is the other half of the shell
+// defaults (env/local.go). The prompt used to end its truncation rule with "Prefer
+// narrowing to paging: `grep`, `head`, `awk`, `sort | uniq -c`", which is a standing
+// instruction to trim a command's output inside the call that produced it - and a
+// filter that trims also replaces the exit status, which is how a failing test suite
+// came back as success. The rule now sends the model to the file, in a later call.
+func TestShippedPromptTeachesTheLogNotTheFilter(t *testing.T) {
+	m, err := config.Embedded("mini")
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := newLoop(t, &model.Deterministic{}, &env.Local{})
+	l.Cfg = ConfigFromMap(config.Sub(m, "agent"))
+	sys, err := l.render("system_template", l.Cfg.SystemTemplate)
+	if err != nil {
+		t.Fatalf("render system: %v", err)
+	}
+
+	for _, gone := range []string{"Prefer narrowing to paging", "sort | uniq -c"} {
+		if strings.Contains(sys, gone) {
+			t.Errorf("the prompt teaches filtering the command again: %q", gone)
+		}
+	}
+	for _, want := range []string{
+		"Run the command plain",
+		"its own exit status is the one you get back",
+		"`errexit` and `pipefail`",
+		"a glob that matches nothing expands to nothing",
+	} {
+		if !strings.Contains(sys, want) {
+			t.Errorf("system prompt missing %q", want)
+		}
+	}
+
+	// The tool description carries the same contract, since it is what is in front
+	// of the model when it decides how to write the command.
+	bash, err := json.Marshal(model.BASH_TOOL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"errexit", "first failure in the line", "filter the file in a later call"} {
+		if !strings.Contains(string(bash), want) {
+			t.Errorf("the bash description is missing %q", want)
+		}
+	}
+	// The background parameter used to say `sed -n` a few lines from the prompt
+	// that says read is how you look at a file and not `sed -n`.
+	if strings.Contains(string(bash), "sed -n") {
+		t.Error("the bash tool still recommends paging a log with sed")
+	}
+}

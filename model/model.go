@@ -427,7 +427,11 @@ var BASH_TOOL = map[string]any{
 			"reported, so never poll a log or sleep to wait for one. A job still " +
 			"*running* is not a result owed - the run can end beside it, and " +
 			"closing the session stops it, so end it yourself with job_kill when " +
-			"you are done with it. A job outlives a turn, never a session.",
+			"you are done with it. A job outlives a turn, never a session. The shell runs " +
+			"each command with `errexit` and `pipefail` set, so the status you get is the " +
+			"first failure in the line and not the last command's, and the whole output " +
+			"is logged: write the command plain and filter the file in a later call, since " +
+			"a pipe that trims it also replaces its exit status.",
 		"parameters": map[string]any{
 			"type": "object",
 			"properties": map[string]any{
@@ -445,7 +449,7 @@ var BASH_TOOL = map[string]any{
 				},
 				"background": map[string]any{
 					"type":        "boolean",
-					"description": "Start the command as a job and return immediately with its job id and output path, instead of waiting for it. Use for anything that outlives a few minutes: training, quantising, servers, soak tests, long builds. The job keeps its own output file; read it with tail, sed -n, or grep.",
+					"description": "Start the command as a job and return immediately with its job id and output path, instead of waiting for it. Use for anything that outlives a few minutes: training, quantising, servers, soak tests, long builds. The job keeps its own output file; read it with the `read` tool (`tail: true` for its end), or grep that file in its own call.",
 				},
 			},
 			"required": []string{"command"},

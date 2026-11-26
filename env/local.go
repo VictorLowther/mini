@@ -181,6 +181,37 @@ func (l *Local) Execute(ctx context.Context, command, cwd string, out io.Writer)
 		// always appends DefaultExecHandler, which signals only the child PID
 		// and would orphan grandchildren.
 		interp.ExecHandler(processGroupExecHandler(KillGrace, guard)),
+		// Every command runs as if it had begun with `set -e -o pipefail` and
+		// `shopt -s nullglob extglob globstar`.
+		//
+		// The reason is the result file. A command's whole output is kept on disk so
+		// a later call can look again without re-running an expensive one, and a
+		// filter appended to the command destroys exactly that, three ways: the
+		// trimmed line can be the one that named the failure; "no matches" reads as
+		// success when the pattern was wrong; and the status reported is the
+		// filter's, so `make test | head -20` on a failing suite exits 0. errexit and
+		// pipefail make the status mean what the model is told it means - the first
+		// failure in the line, not whatever ran last - and the two glob options
+		// remove the reasons a filter gets written: an unmatched pattern expands to
+		// nothing instead of being handed to the command as a literal, and `**`
+		// recurses instead of needing `find`.
+		//
+		// Set on the runner rather than prepended to the string: the gate matches the
+		// text the model wrote (Program.Steps) and the human approves and reads back
+		// that same text, so a `set` nobody asked for would sit in front of every
+		// whitelist pattern and every card. `-o errexit` is `-e` (interp's own table
+		// maps 'e' to "errexit"), so the flags below are the full list.
+		//
+		// extglob is partial upstream: mvdan.cc/sh v3.14.1 matches `?(…)` against
+		// paths and `@()/+/!()` inside [[ ]] and case, but not `@()/+/!()` as pathname
+		// patterns the way bash does. Setting it is still worth it, because without
+		// the option those words are an interpreter error rather than a literal.
+		//
+		// Each Execute builds a fresh runner, so none of this persists between
+		// commands and a command that wants the looser behaviour can say so itself
+		// (`set +e`), which the tests pin both halves of.
+		interp.Params("-e", "-o", "pipefail"),
+		interp.BashOpts("-s", "nullglob", "extglob", "globstar"),
 	)
 	if rerr != nil {
 		return Result{ReturnCode: -1, ExceptionInfo: fmt.Sprintf("An error occurred while executing the command: %v", rerr)}, nil

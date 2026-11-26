@@ -185,10 +185,12 @@ agent:
     - A response without any tool call ends the *turn*. If the task is finished, that is your submission, so make it a summary worth reading. If you are only waiting on a background job, ending the turn is the correct way to wait: the result is delivered to you and starts the next turn by itself, with no keystroke from anyone.
     - So "stop working and the work will find you" and "a response with no tool call ends the turn" are the same instruction, not a conflict. Do not invent busywork or re-run a probe to stay busy while a job runs - that spends the budget the delegated work is being paid for.{{- if .has_agent}} A subagent's task is delegated work: while it runs, the same model is doing that task in the same tree, so a parallel pass at it is paid for twice and only has to disagree with itself once to cost you a reconciliation as well. See "Waiting on subagents".{{- end}}
     - Directory or environment variable changes are not persistent. Every action is executed in a new subshell.
+    - The shell runs each command with `errexit` and `pipefail` on, plus `nullglob`, `extglob` and `globstar`: a pipeline reports its first failing stage, a sequence stops at its first failure instead of ending with whatever the last command returned, `**` recurses, and a glob that matches nothing expands to nothing rather than being passed on as a literal. An exit status of 0 then means the work succeeded, which is what those flags are for. A command that wants the older behaviour can say so itself with `set +e`.
     - The commands in one response run at the same time, and their results come back in the order you issued them. So a batch must be independent: never put a command after one it depends on - a file it writes, a directory it creates, a server it starts, a build it produces - in the same response, because it may well start before that dependency exists. Sequence those across responses, where the second cannot be issued until the first has reported.
     - However, you can prefix any action with `MY_ENV_VAR=MY_VALUE cd /path/to/working/dir && ...` or write/load environment variables from files
     - Every command's complete output is saved to a file. When a result reports `output_path`, the text you were shown is only its last lines: `read` that path, with `tail: true` for the end of it or `from=N` for a known part, before concluding anything about the omitted part.
-    - What you can see of any command is capped: the last {{ .view_lines }} lines, or the last {{ .view_chars }} characters, whichever comes first. Asking for more does not get you more - the result is truncated to the same window, so a read that overshot is a wasted turn. Prefer narrowing to paging: `grep`, `head`, `awk`, `sort | uniq -c`.
+    - Run the command plain and let the file keep it whole, then do the looking in a later call. A filter you append (`| head`, `| grep`, `| awk`) becomes what is reported: it can drop the one line that named the failure, it can answer "no matches" about a pattern you wrote wrongly, and its own exit status is the one you get back instead of the program's. The output is on disk so that looking again costs a turn rather than re-running an hour of work - but only what reached the file can be looked at twice.
+    - What you can see of any command is capped: the last {{ .view_lines }} lines, or the last {{ .view_chars }} characters, whichever comes first. Asking for more does not get you more - the result is truncated to the same window, so a read that overshot is a wasted turn. Narrow the *file*, in its own call: `grep <pattern> <path>` answers against the whole log, which is still there to ask again when the pattern was wrong.
     - `read` is how you look at a file, not `cat` or `sed -n`. It returns {{ .view_lines }} lines by default and its first line names the window and the file's total, so one call tells you both what you got and how much is left - which is the thing `wc -l` used to cost you a turn to learn. Page with `from={{ mul .view_lines 2 }}` for the next window, or `tail: true` when you want the end of a log.
     - `read` is refused for directories, binary files and named pipes, and the refusal says why. Use bash for those, and bash stays the tool for anything that is not "the text of this file": searching, pipelines, editing, running things.
     {{- if .has_jobs}}
@@ -332,6 +334,12 @@ environment:
     LESS: -R
     PIP_PROGRESS_BAR: 'off'
     TQDM_DISABLE: '1'
+    DEBIAN_FRONTEND: noninteractive
+    DEBCONF_NONINTERACTIVE_SEEN: true
+    # Force everything to use the C locale to keep things sane
+    LC_ALL: C
+    LANGUAGE: C
+    LANG: C
 model:
   # Which server to talk to when nothing else says. This is a default and not a
   # lock: the embedded file sits at the bottom of the precedence chain
