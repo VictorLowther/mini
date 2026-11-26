@@ -51,9 +51,22 @@ func TestShippedPromptsStateTheWindow(t *testing.T) {
 	// the answer - which is the whole reason the sentence below replaced the one
 	// that used to teach `wc -l` first and `sed -n` second (docs/read-tool-survey.md
 	// §2: two thirds of a session's tool calls were reads through bash).
-	for _, want := range []string{"`read` is how you look at a file", "tail: true", "`read` is refused for directories"} {
+	for _, want := range []string{"`read` is how you look at a file", "tail: true"} {
 		if !strings.Contains(sys, want) {
 			t.Errorf("a session given `read` is not told how to use it: missing %q", want)
+		}
+	}
+	// The mechanics have one home: the tool description, which is what is in front
+	// of the model while it fills the arguments in. The prompt restated the default
+	// window, the header, `tail` and the refusals as well, which bought a second
+	// copy with no way to notice it drifting from the first.
+	rdr, err := json.Marshal(model.READ_TOOL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"first 100 lines", "{total} lines", "tail: true", "are refused with the reason"} {
+		if !strings.Contains(string(rdr), want) {
+			t.Errorf("the read description is missing %q, and the prompt no longer says it either", want)
 		}
 	}
 	if strings.Contains(sys, "sed -n '1,100p'") {
@@ -501,24 +514,33 @@ func TestShippedPromptTeachesTheLogNotTheFilter(t *testing.T) {
 			t.Errorf("the prompt teaches filtering the command again: %q", gone)
 		}
 	}
-	for _, want := range []string{
+	// The shell contract belongs to the bash description and nowhere else. The
+	// prompt used to restate it bullet for bullet - ~1 KB of every turn spent
+	// saying the same thing twice, in wording that could drift. `errexit` still
+	// appears in the prompt, but only inside the batching rule that needs it.
+	for _, gone := range []string{
 		"Run the command plain",
 		"its own exit status is the one you get back",
 		"`errexit` and `pipefail`",
 		"a glob that matches nothing expands to nothing",
+		"`nullglob`",
 	} {
-		if !strings.Contains(sys, want) {
-			t.Errorf("system prompt missing %q", want)
+		if strings.Contains(sys, gone) {
+			t.Errorf("the system prompt restates the shell contract: %q", gone)
 		}
 	}
+	if !strings.Contains(sys, "`errexit` stops a sequence") {
+		t.Error("the batching rule lost the reason chaining loses answers")
+	}
 
-	// The tool description carries the same contract, since it is what is in front
-	// of the model when it decides how to write the command.
+	// The tool description carries the contract, since it is what is in front of
+	// the model when it decides how to write the command.
 	bash, err := json.Marshal(model.BASH_TOOL)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"errexit", "first failure in the line", "filter the file in a later call"} {
+	for _, want := range []string{"errexit", "first failure in the line", "filter the file in a later call",
+		"nullglob", "globstar", "expands to nothing", "set +e", "no matches"} {
 		if !strings.Contains(string(bash), want) {
 			t.Errorf("the bash description is missing %q", want)
 		}

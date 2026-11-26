@@ -428,10 +428,16 @@ var BASH_TOOL = map[string]any{
 			"*running* is not a result owed - the run can end beside it, and " +
 			"closing the session stops it, so end it yourself with job_kill when " +
 			"you are done with it. A job outlives a turn, never a session. The shell runs " +
-			"each command with `errexit` and `pipefail` set, so the status you get is the " +
-			"first failure in the line and not the last command's, and the whole output " +
-			"is logged: write the command plain and filter the file in a later call, since " +
-			"a pipe that trims it also replaces its exit status.",
+			"each command with `errexit` and `pipefail` on, plus `nullglob`, `extglob` and " +
+			"`globstar`, so the status you get is the first failure in the line and not the " +
+			"last command's, a sequence stops at its first failure rather than ending with " +
+			"whatever the last command returned, `**` recurses, and a glob that matches " +
+			"nothing expands to nothing rather than being passed on as a literal - an exit " +
+			"status of 0 therefore means the work succeeded. A command that wants the older " +
+			"behaviour can say so itself with `set +e`. The whole output is logged: write the " +
+			"command plain and filter the file in a later call, since a pipe that trims it " +
+			"also replaces its exit status and can answer \"no matches\" about a pattern you " +
+			"wrote wrongly.",
 		"parameters": map[string]any{
 			"type": "object",
 			"properties": map[string]any{
