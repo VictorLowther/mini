@@ -132,7 +132,10 @@ Rulings, each one a peer finding rather than an invention:
 8. **A soft cap, reported rather than refused — and nothing is ever auto-trimmed.** The
    targets are ≤24 items, ≤8 KiB marshalled, ≤240 chars per note. **Overrun never blocks
    the write**: it lands, and the observation names the size so the model can condense on a
-   later turn if it agrees the map has outgrown its value. Refusal was the first draft and
+   later turn if it agrees the map has outgrown its value. There is no target for an item's `content`, and there never was one in this list: a
+200-character cap existed in the code alone and cut route lines silently, which is the one
+option worse than the other two - a `done` line that cannot state the fact it exists to
+record is not a short map, it is a wrong one. Refusal was the first draft and
    is wrong for the same reason zero rejects nothing in `update_plan` — a rejected map
    update leaves the *stale* map standing, which is worse than a large one — and it is
    against the survey's own finding on counters, which earn their keep by delivering a

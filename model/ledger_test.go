@@ -350,6 +350,37 @@ func TestLongNotesAreStoredWhole(t *testing.T) {
 	}
 }
 
+// TestLongContentIsStoredWhole is the other half of not trimming ledger text.
+// The note cap had a target to warn against; the content cap had nothing behind it
+// in the design at all, which is the whole reason it is gone rather than softened.
+func TestLongContentIsStoredWhole(t *testing.T) {
+	long := "rebuild the offset store so that a restart resumes mid-partition " +
+		"without replaying the compacted log, which means the checkpoint has to " +
+		"carry the segment id as well as the position"
+	l := Ledger{Items: []LedgerItem{{Content: long, Status: LedgerDone}}}
+	if notes := l.Coerce(); len(notes) != 0 {
+		t.Errorf("a long route line was reported as a repair: %v", notes)
+	}
+	if l.Items[0].Content != long {
+		t.Errorf("the tool trimmed a route line from %d to %d characters", len(long), len(l.Items[0].Content))
+	}
+	// Whitespace still folds, because the render is a table.
+	flowed := Ledger{Items: []LedgerItem{{Content: "rule out  the\nshard path", Status: LedgerAbandoned}}}
+	flowed.Coerce()
+	if got := flowed.Items[0].Content; got != "rule out the shard path" {
+		t.Errorf("content = %q, want the words folded onto one row", got)
+	}
+	// And a blank line is still dropped rather than stored as an empty row.
+	blank := Ledger{Items: []LedgerItem{{Content: "   \n  ", Status: LedgerDone}, {Content: "real", Status: LedgerPending}}}
+	notes := blank.Coerce()
+	if len(blank.Items) != 1 || blank.Items[0].Content != "real" {
+		t.Errorf("a blank item was kept: %+v", blank.Items)
+	}
+	if len(notes) == 0 {
+		t.Error("dropping a blank item went unreported")
+	}
+}
+
 func TestRemainingExcludesAbandoned(t *testing.T) {
 	l := Ledger{Items: []LedgerItem{
 		{Content: "a", Status: LedgerDone},

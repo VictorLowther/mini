@@ -70,7 +70,6 @@ const (
 	// are wasted space: an over-long note is stored whole and reported, which is
 	// §2.8's rule applied to a field instead of the map as a whole.
 	LedgerMaxNote      = 240
-	LedgerMaxContent   = 200
 	LedgerMaxCondition = 2000
 	// LedgerMaxObjective bounds the destination, whoever wrote it. 4000 is the number zero
 	// (sessions/goal.go:10) and codex (protocol.rs:4587) arrived at separately,
@@ -194,7 +193,12 @@ func (l *Ledger) Coerce() []string {
 	// empty item meant no line, not a broken map.
 	kept := l.Items[:0]
 	for _, it := range l.Items {
-		content := oneLine(it.Content, LedgerMaxContent)
+		// Folded for the table, then left alone. There is no length target here
+		// at all: §2.8 sets one for the note, the item count and the marshalled
+		// map, and never one for content, so this cap was code nobody had asked
+		// for - and a silently shortened route line is the worst of the three
+		// options, since the map's job is to say what the session concluded.
+		content := foldText(it.Content)
 		if content == "" {
 			notes = append(notes, "dropped an item with no content")
 			continue
@@ -210,7 +214,7 @@ func (l *Ledger) Coerce() []string {
 		// line carries information into a rebuilt context, so trimming one is
 		// how a map loses the fact it exists to hold. §4.3 says auto-trimming is
 		// off the table permanently, and this was auto-trimming.
-		note := strings.Join(strings.Fields(it.Note), " ")
+		note := foldText(it.Note)
 		if len(note) > LedgerMaxNote {
 			notes = append(notes, fmt.Sprintf(
 				"the note on item %q is %d characters, over the %d it is meant to stay under; it is stored whole, so condense it yourself if the map has outgrown its value - the whole map is re-injected at every compaction",
@@ -590,8 +594,16 @@ func shorten(s string, n int) string {
 	return string(r[:n]) + "…"
 }
 
-// oneLine flattens a field: the map is rendered as text, and a note holding a
-// newline would break the alignment the render depends on.
+// foldText flattens a field for storage. The map renders as a table - one row per
+// item, columns aligned - so a newline would break the row and a run of spaces the
+// columns. That is the only thing done to ledger text: nothing is ever cut, which is
+// why this does not take a length and is not oneLine.
+func foldText(s string) string { return strings.Join(strings.Fields(s), " ") }
+
+// oneLine flattens a field and cuts it to a length. It survives only for quoting
+// ledger text inside another message - the objective quoted back in a refusal, a
+// command in a job line - where the full text is on screen beside the quote. It is
+// not used to store anything.
 func oneLine(s string, max int) string {
 	s = strings.Join(strings.Fields(s), " ")
 	return shorten(s, max)
