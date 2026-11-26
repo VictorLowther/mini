@@ -34,6 +34,11 @@ const maxOverflowCompactions = 3
 // one, and it must fully specify the output. The section skeleton is pi's
 // structured checkpoint, with the file/command ledger duties merged in -
 // mini keeps no plan tool, so the summary itself is the state document.
+// The skeleton used to carry `### Done / ### In Progress / ### Blocked` under
+// Progress, which was the whole route, invented from scratch at the worst
+// possible moment and in the least reliable narrator available. The map holds
+// those facts now (docs/polya-rewrite.md §4), so the sub-headings are gone and
+// compactionPrompt says which of the two documents is doing the work.
 const compactionDirective = `Your context window is about to be compacted. Write the checkpoint summary that you — a fresh instance who will keep only this summary plus the most recent turns verbatim — continue the work from.
 
 Output the summary directly, in exactly this structure:
@@ -41,9 +46,6 @@ Output the summary directly, in exactly this structure:
 ## Goal
 ## Constraints & Preferences
 ## Progress
-### Done
-### In Progress
-### Blocked
 ## Key Decisions
 ## Files & Commands
 ## Current State
@@ -56,9 +58,47 @@ Rules:
 - If an earlier part of this conversation was already summarized, treat that summary as established fact and carry every still-relevant detail forward.
 - Preserve exact file paths, function names, commands, ids, and error messages. Never guess what you cannot recall.
 - "Files & Commands" lists every file created or modified (with the key change) and the commands whose outcomes still matter.
-- "Current State" says precisely what was in flight at the end; "Next Steps" is the ordered list to resume from.
+- "Current State" says precisely what was in flight at the end.
 - "Critical Context" holds the facts that are expensive to rediscover: environment quirks, exact error strings, values under test.
 - Be dense. Omit conversational filler.`
+
+// compactionPrompt is the side query's instruction, with one paragraph that
+// depends on whether this session has a map: the summary is the resumption
+// document when there is none, and the redundant one when there is.
+//
+// The two cases cannot share one instruction. Telling a session with no map not
+// to restate the route loses the route; telling one that has a map to write the
+// route again spends the summary's budget duplicating a document that is about to
+// be appended verbatim, and invites the two to disagree.
+func (l *Loop) compactionPrompt() string {
+	l.ledgerMu.Lock()
+	hasMap := !l.ledger.Empty()
+	l.ledgerMu.Unlock()
+	if hasMap {
+		return compactionDirective + `
+- A working map is carried verbatim below this summary and is re-injected after the rebuild: the destination, the route, the statuses and the dead trails are already recorded there. Do not restate them and do not revise them here - spend this summary on what a map cannot hold, which is why each decision was made, what was tried and ruled out beyond the one-line reason, and what is in flight right now.`
+	}
+	return compactionDirective + `
+- "Progress" is the route: what is finished, what is in flight, what remains, and what was tried and abandoned. This session has no working map, so this summary is the only copy of it that will exist afterwards.`
+}
+
+// ledgerBlock is the map carried across the boundary, verbatim and unrevised.
+//
+// It is appended rather than handed to the summariser to paraphrase for the same
+// reason zero keeps its preserved-state block out of the summary's prose
+// (compaction_preserve.go:46-53): every fact the map drops has to be recovered by
+// re-reading territory that is no longer in the window, and a paraphrase is how a
+// dead trail quietly becomes "not attempted". The label is frozen for the same
+// reason - a summary made by an older build stays findable.
+func (l *Loop) ledgerBlock() string {
+	l.ledgerMu.Lock()
+	doc := l.ledger
+	l.ledgerMu.Unlock()
+	if doc.Empty() {
+		return ""
+	}
+	return "## Working map (carried verbatim; the ledger tool holds the live copy)\n" + doc.Render()
+}
 
 // compactThreshold is the projected-context size at which automatic
 // compaction fires; 0 means automatic compaction is off (no window
@@ -187,7 +227,7 @@ func (l *Loop) compact(ctx context.Context, proj []model.Message, estBefore int,
 		return false
 	}
 
-	summary, err := sm.Summarize(ctx, proj, compactionDirective, l.Cfg.CompactSummaryMaxTokens)
+	summary, err := sm.Summarize(ctx, proj, l.compactionPrompt(), l.Cfg.CompactSummaryMaxTokens)
 	if err != nil {
 		if ctx.Err() != nil {
 			// The user cancelled the compaction itself (esc): the history is
@@ -212,6 +252,9 @@ func (l *Loop) compact(ctx context.Context, proj []model.Message, estBefore int,
 	l.compactFails = 0
 
 	content := summary
+	if block := l.ledgerBlock(); block != "" {
+		content += "\n\n" + block
+	}
 	if ledger := outputLedger(proj[head:cut]); ledger != "" {
 		content += "\n\n" + ledger
 	}

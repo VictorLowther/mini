@@ -102,6 +102,24 @@ CREATE TABLE IF NOT EXISTS sessions (
 	-- Only a GUI writes it: batch and print runs leave 0, so a scripted session
 	-- never resurrects into somebody's window.
 	shown_order INTEGER NOT NULL DEFAULT 0,
+	-- ledger is the session's map: the destination, the route, and whose move it
+	-- is, as one JSON document (docs/polya-rewrite.md). One column and not a
+	-- table because it is one document per session that is never queried by
+	-- item -- an item is fetched by reading the map, exactly as a human reads a
+	-- map -- and because a row that outlives its session would be a map with no
+	-- territory. Empty string is "never written", which ParseLedger reads as the
+	-- zero map rather than as a decode failure.
+	--
+	-- The two peak columns exist because the size limit is deliberately soft, and
+	-- a soft limit is a measurement rig wearing a guardrail's clothes: the hard
+	-- cap has to be picked from the distribution of peaks across real sessions
+	-- rather than from a guess written down first (§13). A status-bar counter is
+	-- only visible while a window is open, so the number that decides the future
+	-- threshold is stored here, and it costs two max() comparisons in the one
+	-- statement that saves the map.
+	ledger            TEXT    NOT NULL DEFAULT '',
+	ledger_peak       INTEGER NOT NULL DEFAULT 0,
+	ledger_peak_items INTEGER NOT NULL DEFAULT 0,
 	created_at  INTEGER NOT NULL,
 	updated_at  INTEGER NOT NULL
 );
@@ -311,6 +329,10 @@ func Open(path, tcrBase string) (*Store, error) {
 		return nil, err
 	}
 	if err := migrateSessionShown(db); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if err := migrateSessionLedger(db); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -1065,6 +1087,38 @@ func migrateSessionOwner(db *sql.DB) error {
 	}
 	if _, err := db.Exec(`ALTER TABLE sessions ADD COLUMN opened_by INTEGER NOT NULL DEFAULT 0`); err != nil {
 		return fmt.Errorf("session store: add opened_by: %w", err)
+	}
+	return nil
+}
+
+// migrateSessionLedger adds the map and its two peak counters to a sessions
+// table that predates them. Same shape as migrateSessionOwner: SQLite has no
+// ADD COLUMN IF NOT EXISTS, so presence is checked against sqlite_master, and a
+// fresh database needs nothing because the schema const already created them.
+// The three ALTERs are separate statements because SQLite adds one column per
+// statement, and they are separate Execs rather than one semicolon-joined
+// string so a half-applied migration names the column that failed.
+func migrateSessionLedger(db *sql.DB) error {
+	var ddl string
+	err := db.QueryRow(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'sessions'`).Scan(&ddl)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil // fresh database: the schema const creates the columns
+	}
+	if err != nil {
+		return fmt.Errorf("session store: inspect sessions table: %w", err)
+	}
+	flat := strings.Join(strings.Fields(ddl), " ")
+	for _, col := range []struct{ name, ddl string }{
+		{"ledger", `ALTER TABLE sessions ADD COLUMN ledger TEXT NOT NULL DEFAULT ''`},
+		{"ledger_peak", `ALTER TABLE sessions ADD COLUMN ledger_peak INTEGER NOT NULL DEFAULT 0`},
+		{"ledger_peak_items", `ALTER TABLE sessions ADD COLUMN ledger_peak_items INTEGER NOT NULL DEFAULT 0`},
+	} {
+		if strings.Contains(flat, col.name) {
+			continue
+		}
+		if _, err := db.Exec(col.ddl); err != nil {
+			return fmt.Errorf("session store: add %s: %w", col.name, err)
+		}
 	}
 	return nil
 }

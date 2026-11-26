@@ -268,6 +268,14 @@ type Spec struct {
 	// property of running a conversation. A subagent inherits its parent's.
 	Project string
 
+	// Goal is the destination the human stated for this session's map, from
+	// --goal. It rides the Spec rather than being assigned to a finished Loop
+	// because a process opens several loops - the named session, each tab the
+	// window adds, each restored transcript - and only the Spec reaches all of
+	// them. Empty means "seed the objective from the opening task instead"
+	// (docs/polya-rewrite.md §2.5).
+	Goal string
+
 	// Kind is session.KindTop (the default) or session.KindSubagent.
 	Kind string
 	// ParentID is the session that opened this one. Required for a subagent:
@@ -425,6 +433,15 @@ func (p *Process) Open(spec Spec) (*Session, error) {
 	l := &agent.Loop{
 		Cfg: agentCfg, Model: m, Env: e, Logger: log, Recorder: sess, Hooks: spec.Hooks,
 		Tools: tools,
+		// The human's own words about the destination, if they gave any: the
+		// loop seeds the map's objective from this in preference to the opening
+		// task's text, and the `ledger` tool has no field that can overwrite it.
+		Goal: spec.Goal,
+		// The same row handle the Recorder uses, handed to the loop under its
+		// own name because the `ledger` tool needs the *session*, not a
+		// call-recording seam: the map is one document on one row, and widening
+		// Recorder to carry it would make a transcript interface do storage.
+		Sess: sess,
 		// One number for the foreground wait, from the same setting that governs
 		// the environment's own deadline.
 		CommandBudget: e.Timeout,

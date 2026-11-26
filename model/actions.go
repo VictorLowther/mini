@@ -132,6 +132,17 @@ func parseToolCallActions(toolCalls []map[string]any, errTemplate string, allowe
 				errMsgs = append(errMsgs, "job_kill needs an 'id' (from the jobs tool) or all: true.")
 			}
 		}
+		if name == ToolLedger {
+			// The map is full-replace, so an `items`-less call is not a no-op:
+			// treated as an empty route it would silently erase the map the
+			// session is standing on. Requiring the key is the one hard rule
+			// here; every *value* inside it is coerced instead (see
+			// Ledger.Coerce), because a bad status is not worth losing the
+			// route over.
+			if _, ok := args["items"]; !ok {
+				errMsgs = append(errMsgs, "ledger needs an 'items' array holding the whole route, every call.")
+			}
+		}
 		if len(errMsgs) > 0 {
 			// One shape per rejected call, not one per complaint: a call with
 			// bad JSON and a missing key failed twice, and repeating the same
@@ -169,6 +180,11 @@ func parseToolCallActions(toolCalls []map[string]any, errTemplate string, allowe
 				return nil, formatError(errTemplate, "Missing 'path' argument in read tool call.", true, ctx)
 			}
 			action.Command = path
+		case ToolLedger:
+			// A map write has no single argument to name, so the ledger row
+			// carries the summary of the call instead: what the model asked to
+			// be true, in the column the panels already read.
+			action.Command = LedgerArgsOf(args).Line()
 		default:
 			// The job tools carry one addressing argument, and Command is where
 			// the ledger and the panels already know to look.

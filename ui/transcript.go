@@ -21,9 +21,11 @@ type observation struct {
 	// tool set grew, where bash is the only thing that can have run - so the
 	// default is the old rendering, not a guess.
 	Tool string
-	// Card is a read's one-line card (model.ReadCardKey): the file and the window,
-	// with no body. Empty for every other tool, and for a read that never got far
-	// enough to produce one.
+	// Card is a tool's one-line summary, recorded by the tools whose whole
+	// result is a body the collapsed card must not repeat: a read's file and
+	// window (model.ReadCardKey), or the map's progress and current step
+	// (model.LedgerCardKey). Empty for every other tool, and for a call that
+	// never got far enough to produce one.
 	Card      string
 	Command   string
 	CWD       string
@@ -43,6 +45,15 @@ type observation struct {
 	Pending bool
 }
 
+// firstOf is the first non-empty string, so one Card field can carry whichever
+// tool's summary landed without every reader knowing which key each tool writes.
+func firstOf(a, b string) string {
+	if a != "" {
+		return a
+	}
+	return b
+}
+
 func observationOf(m model.Message) (observation, bool) {
 	extra, ok := m["extra"].(map[string]any)
 	if !ok || !model.IsToolResult(m) {
@@ -50,7 +61,7 @@ func observationOf(m model.Message) (observation, bool) {
 	}
 	o := observation{
 		Tool:      str(extra["tool"]),
-		Card:      str(extra[model.ReadCardKey]),
+		Card:      firstOf(str(extra[model.LedgerCardKey]), str(extra[model.ReadCardKey])),
 		Command:   str(extra["command"]),
 		CWD:       str(extra["cwd"]),
 		Path:      str(extra["tcr_path"]),

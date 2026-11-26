@@ -58,6 +58,7 @@ func TopLevelTools() ToolSet {
 		Tool{Name: ToolJobKill, Brief: "end a job, or all of them", Schema: JOB_KILL_TOOL},
 		Tool{Name: ToolAgent, Brief: "delegate one task to a subagent, then wait for its report", Schema: AGENT_TOOL},
 		Tool{Name: ToolJobSend, Brief: "send text to one of your jobs, running or finished, to steer it", Schema: JOB_SEND_TOOL},
+		Tool{Name: ToolLedger, Brief: "keep the session's map: the route to the goal, what was ruled out, whose move it is", Schema: LEDGER_TOOL, SelfContained: true},
 	}
 }
 

@@ -102,7 +102,11 @@ func (o *optionalFloat) Set(v string) error {
 }
 
 type options struct {
-	task            string
+	task string
+	// goal is the destination the human states, and the only thing besides the
+	// window's own command that may write the map's objective
+	// (docs/polya-rewrite.md §2.5).
+	goal            string
 	modelName       string
 	url             string
 	thinking        string
@@ -169,6 +173,7 @@ func declareFlags(fs *flag.FlagSet, o *options) {
 	fs.StringVar(&o.modelName, "m", "", "model name (falls back to $MINI_MODEL_NAME)")
 	fs.StringVar(&o.modelName, "model", "", "model name (falls back to $MINI_MODEL_NAME)")
 	fs.StringVar(&o.url, "url", "", "sushi base URL (default "+model.DefaultBaseURL+")")
+	fs.StringVar(&o.goal, "goal", "", "state the destination for this session's map (the human's words; the agent may not rewrite it)")
 	fs.StringVar(&o.thinking, "thinking", "", "sushi reasoning effort: off|low|medium|high|xhigh|max")
 	fs.IntVar(&o.maxTokens, "max-tokens", 0, "output token budget (0 lets the server decide)")
 	fs.BoolVar(&o.yolo, "y", false, "run without confirmation (mode=yolo)")
@@ -348,6 +353,20 @@ func run(args []string, stdin *os.File, stdout, stderr io.Writer) int {
 		return ui.NewGUI(ui.GUIOptions{App: a, LogWriter: logTarget}).ShowError(err)
 	}
 	defer r.closeStore()
+
+	// A goal needs a conversation. A bare `mini` on the desktop names none - the
+	// first tab is the human's decision, made after this point - so accepting the
+	// flag there would leave `mini help flags` documenting something that did
+	// nothing, which is the same class of lie as a config value that silently
+	// stops prompting. Refuse at startup and say what would have taken it.
+	if o.goal != "" && r.HS == nil {
+		const why = "--goal needs a conversation to attach to: pass -t/--task or -r/--resume"
+		if o.printMode {
+			fmt.Fprintln(stderr, "mini:", why)
+			return 1
+		}
+		return ui.NewGUI(ui.GUIOptions{App: a, LogWriter: logTarget}).ShowError(errors.New(why))
+	}
 
 	// The banner names the model this run will use, and a window that opened with no
 	// conversation has no model client to name yet - the run that follows the human's
@@ -1136,7 +1155,10 @@ func buildRun(o *options, stdin *os.File, stdout io.Writer, logTarget *ui.LogTar
 	// The session's own configuration, derived from the project it belongs to: for a
 	// fresh conversation, the project its workdir resolves to, recorded on the row as
 	// it is created; for a resumed one, whatever the row already says.
-	spec := host.Spec{Config: layers.ForSession(store, project), Workdir: workdir, Project: project}
+	spec := host.Spec{
+		Config: layers.ForSession(store, project), Workdir: workdir, Project: project,
+		Goal: o.goal,
+	}
 	if o.resume.present {
 		found, err := findResumable(store, project, o.resume.value)
 		if err != nil {

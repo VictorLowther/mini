@@ -1025,7 +1025,26 @@ func (g *GUI) RunStats() string {
 	if n := g.liveJobs(); n > 0 {
 		text += fmt.Sprintf(" \u00b7 %d %s", n, map[bool]string{true: "job", false: "jobs"}[n == 1])
 	}
+	// The map's footer: progress, whether the model says it is waiting on the
+	// human, and how big the map has grown. It is read off the loop's own copy
+	// rather than the store for the reason liveJobs is: this runs on the paint
+	// path, once per streaming flush, where a statement with a disk behind it is
+	// not allowed. The size is here because the map's cap is deliberately soft
+	// and a soft cap only works if the person driving the session can see it
+	// moving (docs/polya-rewrite.md \u00a713).
+	if s := g.ledgerStatus(); s != "" {
+		text += " " + s
+	}
 	return text
+}
+
+// ledgerStatus is the map's footer fragment, or "" when this session has no map
+// or no loop yet.
+func (g *GUI) ledgerStatus() string {
+	if g.loop == nil {
+		return ""
+	}
+	return g.loop.LedgerStatus()
 }
 
 // liveJobs is the count the window paints: the registry's answer as the last read

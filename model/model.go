@@ -33,6 +33,10 @@ const (
 	ToolJobs    = "jobs"
 	ToolJobKill = "job_kill"
 	ToolJobSend = "job_send"
+	// ToolLedger is the session's map (docs/polya-rewrite.md). Like the job
+	// tools it needs no confirmation: it writes harness state and can begin
+	// nothing, so a prompt on it would only slow the recording of progress.
+	ToolLedger = "ledger"
 )
 
 // Action is one parsed tool call.
@@ -271,6 +275,11 @@ const (
 	// and the alternative is a card parsing the notice back apart - which would put the
 	// notice's format in a second package, exactly as with ReadCardKey.
 	SkillsUpdateNamesKey = "skills_update_names"
+	// LedgerCardKey holds the map's collapsed card line, model.Ledger.CardLine,
+	// for the same reason ReadCardKey exists: the alternative is a card parsing
+	// the observation back apart, which puts the render's format in a second
+	// package and lets the card and the observation disagree.
+	LedgerCardKey = "ledger_card"
 )
 
 // Interrupt carries the messages the loop appends before reacting. It lives in
@@ -480,6 +489,70 @@ var JOBS_TOOL = map[string]any{
 					"description": "One job id to describe instead of listing them all. Optional.",
 				},
 			},
+		},
+	},
+}
+
+// LEDGER_TOOL records the session's map. The shape of what the model may write
+// is the whole design decision, so it is worth being explicit about what is
+// *missing* from this schema: there is no `objective` field, because the
+// destination is the human's to set, and there is no `looked` field, because a
+// check the model can mark done is a claim rather than a check
+// (docs/polya-rewrite.md §2.5, §6). Enforcing that by absence is why there is no
+// revision counter, no approval stamp and no validation rule anywhere in this
+// feature - the tool simply has no path to either field.
+var LEDGER_TOOL = map[string]any{
+	"type": "function",
+	"function": map[string]any{
+		"name": ToolLedger,
+		"description": "Record the session's map: the route and whose move it is. Send the WHOLE route " +
+			"each call - it replaces what is stored, so include every line worth keeping. Items are " +
+			"{content, status, note?}; status is pending, active, done or abandoned, and only one item " +
+			"may be active (an earlier one is closed for you and the change is reported). `abandoned` " +
+			"means the approach was tried and failed; the note says why, which is the one line that " +
+			"stops a long session re-walking a dead trail once the reasoning has left the window. On a " +
+			"done item the note is the fact a re-read would otherwise cost: the file, the flag, the " +
+			"number. `condition` is your clarified reading of what would count as done - omit the key to " +
+			"leave it alone, send \"\" to clear it; it is not a field you may re-scope into something " +
+			"easier, and the destination itself is not yours to write at all. `floor` says who must move " +
+			"next: human when a question is outstanding and only they can answer it, work while jobs or " +
+			"subagents still owe a report, none otherwise. Use it for multi-step work with a changeable " +
+			"route; skip it for a single step you are about to finish. Update it when the route changes, " +
+			"not every turn, and in the same response as the calls it describes - they run together. Do " +
+			"not restate the map in prose afterwards; the response is the map, and the human sees it too.",
+		"parameters": map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"items": map[string]any{
+					"type":        "array",
+					"description": "The whole route, in order, replacing what is stored.",
+					"items": map[string]any{
+						"type":     "object",
+						"required": []string{"content", "status"},
+						"properties": map[string]any{
+							"content": map[string]any{"type": "string", "description": "The step, in a few words."},
+							"status": map[string]any{
+								"type": "string",
+								"enum": []string{LedgerPending, LedgerActive, LedgerDone, LedgerAbandoned},
+							},
+							"note": map[string]any{
+								"type":        "string",
+								"description": "Why an abandoned trail is dead; or, on a done step, the fact worth keeping.",
+							},
+						},
+					},
+				},
+				"condition": map[string]any{
+					"type":        "string",
+					"description": "What would count as done, checkably. Omit the key to leave it unchanged; an empty string clears it.",
+				},
+				"floor": map[string]any{
+					"type":        "string",
+					"enum":        []string{FloorHuman, FloorWork, FloorNone},
+					"description": "Who must move next: the human, running work, or nobody.",
+				},
+			},
+			"required": []string{"items"},
 		},
 	},
 }

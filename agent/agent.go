@@ -268,6 +268,21 @@ type Loop struct {
 	// has no OS sandbox to put the same list into. See docs/read-tool-survey.md
 	// §6.5.3 before describing it to anyone as a restriction.
 	Paths *model.PathPolicy
+	// Sess is the session row the `ledger` tool keeps its map on. nil means this
+	// loop has no store to write to, and the tool reports that rather than
+	// keeping a map nobody will ever read back - the failure qwen-code shipped,
+	// where the sidecar file is written and no production code reads it
+	// (todoWrite.ts:643).
+	Sess *session.Session
+	// ledger is the map as this loop last saw it, and ledgerStats its size. The
+	// document itself is re-read from the store on every write (see
+	// agent/ledger.go), because it has two authors and a cached copy held across
+	// turns would let a model write overwrite a destination the human set in the
+	// meantime; what is cached here is the copy the status line reads on the
+	// paint path, where a disk query is not allowed.
+	ledgerMu    sync.Mutex
+	ledger      model.Ledger
+	ledgerStats session.LedgerStats
 	// reads counts identical `read` results so the third one says so out loud.
 	// Per-session and in-memory: a repeat across two sessions is not a loop, and
 	// persisting it would tell a fresh session its first read is a re-read.
@@ -283,6 +298,13 @@ type Loop struct {
 	// and a prompt that cannot say who is waiting is how a human approves a
 	// subagent's command believing it was their own (§5.5).
 	Origin string
+	// Goal is the destination as the human stated it, from --goal. It outranks
+	// the seed from the opening task because a goal typed on purpose is not the
+	// same thing as whatever the first message happened to say
+	// (docs/polya-rewrite.md §2.5). It is the only writer of the map's objective
+	// besides the window's own command, and the `ledger` tool has no field for
+	// it, which is the whole of "clarification only".
+	Goal string
 	// Spawner is the host seam the subagent tools need: the loop is not allowed
 	// to know what a session is, in the same way it is not allowed to know what
 	// a store is (Recorder) or what a terminal looks like (Hooks). nil means
@@ -1861,6 +1883,7 @@ func (l *Loop) Run(ctx context.Context, task string, kwargs ...map[string]any) (
 	l.overflowBudget = maxOverflowCompactions
 	l.manualCompact = false
 	l.checkWindowParams()
+	l.loadLedger(task)
 	l.mu.Lock()
 	l.start = time.Now()
 	l.extraVars = runExtra
@@ -1963,7 +1986,17 @@ func (l *Loop) Run(ctx context.Context, task string, kwargs ...map[string]any) (
 			// submitting with live jobs destroy them. A job that has finished
 			// without its result reaching the conversation is an obligation of
 			// the harness, and discharging it is what drives the next step.
-			if l.deliverOwed() {
+			delivered := l.deliverOwed()
+			if delivered && l.LedgerFloor() == model.FloorHuman {
+				// The obligation is discharged and the question is still
+				// outstanding, so the run stops where the model stopped. The
+				// next human message starts the next turn, and the delivery
+				// lands in front of it in the transcript either way.
+				l.logger().Info("delivered an owed result to a session waiting on the human; ending the turn",
+					"floor", model.FloorHuman)
+				break
+			}
+			if delivered {
 				continue
 			}
 			if n := l.liveJobCount(); n > 0 {
@@ -2012,6 +2045,24 @@ func (l *Loop) deliverOwed() bool {
 	w := l.jobWake()
 	if len(w) == 0 {
 		return false
+	}
+	// A delivery is the harness reporting, never the human replying. That
+	// distinction only matters once a turn with no tool call can mean "I have a
+	// question", and then it matters a lot: without this line the model reads a
+	// job's exit as the answer to what it asked, and answers itself. The floor is
+	// what the model declared when it stopped (docs/polya-rewrite.md §5), so the
+	// harness can say which of the two this is without parsing any prose - the
+	// alternative is oh-my-pi's ~120 lines of question-shaped regex
+	// (todo-tracker.ts:494), which exists only because it self-continues.
+	if l.LedgerFloor() == model.FloorHuman {
+		last := w[len(w)-1] // a Message is a map, so this mutates the element
+		if c, ok := last["content"].(string); ok {
+			last["content"] = c + "\n\n(This is the harness reporting work that finished. " +
+				"It is not an answer to your question: the human still has the floor, so do not " +
+				"write as though you had been replied to. Say what the report changes and stop, " +
+				"or drop the floor back to `none` with the ledger tool if the question no longer " +
+				"needs asking.)"
+		}
 	}
 	l.addMessages(w...)
 	l.save()
@@ -2659,6 +2710,8 @@ func (l *Loop) runCall(ctx context.Context, action model.Action, tc model.ToolCa
 		run.res = l.sendObservation(ctx, action, sink)
 	case model.ToolRead:
 		run.res = l.readObservation(action)
+	case model.ToolLedger:
+		run.res = l.ledgerObservation(action)
 	default:
 		run.res, run.detached, run.err = l.runCommand(ctx, action, tc, sink)
 	}

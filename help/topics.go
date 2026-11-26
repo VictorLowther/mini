@@ -227,30 +227,47 @@ the database still holds every word.`,
 	},
 	{
 		Name:    "tools",
-		Summary: "the five tools the model is offered",
+		Summary: "the tools the model is offered, and the bar a new one must clear",
 		Body: `Tools
 
-mini gives the model five tools and no file-editing verbs:
+mini gives the model these, and no file-editing verbs:
 
   bash        run a command; long work moves to the background rather than being killed
+  read        read a file by line or byte range; the first 100 lines by default
   jobs        list this session's jobs and where their output is accumulating
   job_kill    end a job, or all of them
   agent       delegate one task to a subagent, then wait for its report
   job_send    deliver a message to a running or finished job, to steer it
+  ledger      keep the session's map: the route, what was ruled out, whose move it is
+
+The count is not written down on purpose: this list is checked word by word against
+the advertised set by a test, and a number that was true when it was typed is the
+kind of detail that quietly becomes wrong.
 
 Editing is done with bash — cat, sed, patch, a heredoc — because a text file is
 reachable from a shell and every extra tool is prompt text the model reads on every
 turn of every session. That is the bar a new tool has to clear: not "would be
 convenient" but "cannot be done with what is already here".
 
-The list is one value with three renderings: the tools array in the request, the set of
-names the parser will accept, and the ## Your tools section of the system prompt. The
-third is generated from the first, which is what keeps them honest — an advertised tool
-the parser rejects is a model told about a thing it cannot do, and a tool removed from
-the array but left in the prose is a request that gets refused for no visible reason.
+ledger is the first tool to clear that bar in writing, and it does so on two
+things bash cannot do. A plan kept in a workspace file is project state, not session
+state — it is not re-read after a restart, it is not what a compaction re-injects,
+and it is not something the window can render, because a shell command is a string
+to the harness. The map is stored on the session, survives every compaction whole
+and verbatim rather than paraphrased, and is visible to the human watching. See
+docs/polya-rewrite.md for why it is a map and not a todo list.
 
-Capabilities are hidden, not refused. A subagent's set omits agent and job_send, so it
-never sees a spawn it would be denied.`,
+The list is one value with three renderings: the tools array in the request, the set
+of names the parser will accept, and the "Your tools" section of the system prompt.
+The third is generated from the first, which is what keeps them honest — an
+advertised tool the parser rejects is a model told about a thing it cannot do, and a
+tool removed from the array but left in the prose is a request that gets refused for
+no visible reason.
+
+Capabilities are hidden, not refused. agent is the only tool a subagent is not
+offered, so a child never sees a spawn it would be denied; everything else a
+top-level session has, its children have too. A subagent's map is its own, seeded
+from the prompt its parent wrote.`,
 	},
 	{
 		Name:    "skills",
