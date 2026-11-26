@@ -91,13 +91,37 @@ func TestModesTopicNamesEveryMode(t *testing.T) {
 	}
 }
 
+// TestToolsTopicNamesEveryTool requires each advertised tool to have its own line
+// in the topic's listing, not merely to be mentioned somewhere.
+//
+// The rule used to be a substring match, and it sat green while the topic listed
+// five tools and omitted "read", because "read" is a substring of "reachable" and
+// of "reads" in the surrounding prose. A doc-vs-code invariant that a stray
+// syllable can satisfy is not an invariant, and the tools topic is exactly the
+// prose a human trusts. Requiring an indented "<name>  <brief>" line also matches
+// the topic's actual shape, so discussing a tool in prose no longer counts as
+// documenting it.
 func TestToolsTopicNamesEveryTool(t *testing.T) {
 	got := help.Body("tools")
 	for _, tl := range model.TopLevelTools() {
-		if !strings.Contains(got, tl.Name) {
-			t.Errorf("tool %q is advertised to the model but not documented", tl.Name)
+		if !listedTool(got, tl.Name) {
+			t.Errorf("tool %q is advertised to the model but has no entry in the tools topic", tl.Name)
 		}
 	}
+}
+
+// listedTool reports whether body has a listing line that starts with the tool
+// name followed by whitespace and some text -- the shape the tools topic uses for
+// every entry.
+func listedTool(body, name string) bool {
+	for _, line := range strings.Split(body, "\n") {
+		field, rest, ok := strings.Cut(strings.TrimLeft(line, " \t"), " ")
+		if !ok || field != name || strings.TrimSpace(rest) == "" {
+			continue
+		}
+		return true
+	}
+	return false
 }
 
 func TestGuiTopicNamesEveryMenu(t *testing.T) {
