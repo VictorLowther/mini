@@ -328,7 +328,10 @@ func TestPromptListingFollowsTheToolSet(t *testing.T) {
 		}
 	}
 
-	// A set with the jobs tools removed must lose the prose that depends on them.
+	// The job prose is unconditional, and a set trimmed to bash alone proves it:
+	// `bash` promotes a long command into a job whether or not anyone asked for the
+	// job tools, so the instructions cannot depend on the set. What IS derived from
+	// the set is the listing below it - that must still track it exactly.
 	bashOnly := model.ToolSet{}
 	for _, tool := range model.TopLevelTools() {
 		if tool.Name == model.ToolBash {
@@ -336,9 +339,9 @@ func TestPromptListingFollowsTheToolSet(t *testing.T) {
 		}
 	}
 	trimmed := render(bashOnly)
-	for _, gone := range []string{"Background jobs report themselves", "end it with job_kill"} {
-		if strings.Contains(trimmed, gone) {
-			t.Errorf("the prompt still says %q for a session that was not given the tool", gone)
+	for _, want := range []string{"Background jobs report themselves", "end it with job_kill"} {
+		if !strings.Contains(trimmed, want) {
+			t.Errorf("the prompt dropped %q for a bash-only set; the job tools are not gated", want)
 		}
 	}
 	if !strings.Contains(trimmed, "`bash`") {

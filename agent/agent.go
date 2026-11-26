@@ -1726,10 +1726,14 @@ func (l *Loop) TemplateVars(kwargs ...map[string]any) map[string]any {
 			// directory scan. Absence is now a stated value rather than a
 			// missing key.
 			"skill_list": skills.Listing(l.skillsCatalog()),
-			"has_jobs":   l.tools().Has(model.ToolJobs),
-			"has_agent":  l.tools().Has(model.ToolAgent),
-			"asker":      l.Origin,
-			"subagent":   !l.tools().Has(model.ToolAgent),
+			// No has_jobs gate: `bash` promotes a command that outlives its
+			// timeout into a job, so the job tools are a consequence of the shell
+			// rather than an optional capability a session might lack. Gating the
+			// prose would leave a model that had just backgrounded something with
+			// no instruction about it. `agent` is the only gated tool.
+			"has_agent": l.tools().Has(model.ToolAgent),
+			"asker":     l.Origin,
+			"subagent":  !l.tools().Has(model.ToolAgent),
 		},
 		extra,
 	)

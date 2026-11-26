@@ -115,7 +115,7 @@ func TestShippedTemplatesRender(t *testing.T) {
 		// above - tpl cannot import model - and agent/prompt_test.go renders the
 		// real ToolSet end to end, which is what keeps these honest.
 		"tool_list": "- `bash` - run a bash command\n- `jobs` - list this session's jobs\n- `job_kill` - end a job",
-		"has_jobs":  true, "has_agent": false, "subagent": false,
+		"has_agent": false, "subagent": false,
 		// The skills catalog, literal like the tool list above: tpl is the lower
 		// package and its fixture has no business importing a feature one.
 		// agent/skills_test.go renders the real catalog end to end. The key can

@@ -193,10 +193,8 @@ agent:
     - Every command's complete output is saved to a file. When a result reports `output_path`, the text you were shown is only its last lines: `read` that path, with `tail: true` for the end of it or `from=N` for a known part, before concluding anything about the omitted part. The file is the durable record, and only what reached it can be looked at twice.
     - What you can see of any command is capped: the last {{ .view_lines }} lines, or the last {{ .view_chars }} characters, whichever comes first. Asking for more does not get you more - the result is truncated to the same window, so a read that overshot is a wasted turn. Narrow the *file*, in its own call: `grep <pattern> <path>` answers against the whole log, which is still there to ask again when the pattern was wrong.
     - `read` is how you look at a file, not `cat` or `sed -n`: the window and the file's total come back with the answer, so one call says how much is left. Bash stays the tool for what is not the text of a file - searching, pipelines, editing, running things.
-    {{- if .has_jobs}}
     - Work you start in the same response cannot be acted on from it: a call that lists or stops background jobs may run before the command it targets has registered, so act on a job in the response after the one that created it.
     - Background jobs report themselves: when one finishes, its result reaches you automatically, and if your turn has already ended the run continues until it has been delivered. So never poll a log or `sleep` to wait for one - you can stop working, and the work still finds you. A job that is still *running* is not a result owed: the run may end beside it, and closing the session stops it, so when you no longer need something you started - a server, a watcher - end it with job_kill.
-    {{- end}}
 
     Example of a CORRECT response:
     <example_response>
