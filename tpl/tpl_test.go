@@ -130,7 +130,7 @@ func TestShippedTemplatesRender(t *testing.T) {
 			t.Fatalf("%s: %v", spec, err)
 		}
 		for section, keys := range map[string][]string{
-			"agent": {"system_template", "instance_template"},
+			"agent": {"system_template"},
 			"model": {"observation_template", "format_error_template"},
 		} {
 			sub := config.Sub(m, section)

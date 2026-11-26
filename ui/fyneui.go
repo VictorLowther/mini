@@ -214,9 +214,6 @@ type GUI struct {
 	// says it was asked, and it is what the paint path reads. See liveJobs.
 	liveCount   int
 	liveCountAt time.Time
-	// task is the run's task text, shown on one line in place of the rendered
-	// instance template.
-	task string
 	// resume/replay into the transcript at startup (see GUI.Resume);
 	// sessionID is the sessions row this run writes, shown in the header.
 	resume     []model.Message
@@ -569,11 +566,6 @@ func (g *GUI) ShowError(err error) int {
 func (g *GUI) prepareTranscript() {
 	g.v.noteLocal(sessionHeaderLine(g.modelName, g.baseURL, g.configName, g.sessionID, g.contextNote))
 	for _, msg := range g.resume {
-		// The stored system and instance rows are prompt plumbing, exactly as
-		// in a live run: they never reach the transcript.
-		if _, built := msg["extra"]; !built {
-			continue
-		}
 		// So is the previous run's ending. An exit row is a boundary between
 		// runs, not a turn in the conversation, and a session resumed twice
 		// carries one per ending - the last of them routinely being the
@@ -583,7 +575,7 @@ func (g *GUI) prepareTranscript() {
 		if role, _ := msg["role"].(string); role == "exit" {
 			continue
 		}
-		if b, ok, _ := g.blockFor(msg); ok {
+		if b, ok := g.blockFor(msg); ok {
 			g.v.appendBlock(b)
 		}
 	}
@@ -606,9 +598,6 @@ func (g *GUI) drive(ctx context.Context, task string) {
 		}
 		task = ans.Text
 	}
-	g.mu.Lock()
-	g.task = task
-	g.mu.Unlock()
 	info, err := g.loop.Run(ctx, task)
 	g.finish(info, err)
 }
@@ -647,21 +636,7 @@ func (g *GUI) StreamText() (reasoning, content string) {
 
 // Message records a finished message in the transcript.
 func (g *GUI) Message(m model.Message) {
-	b, ok, taskNote := g.blockFor(m)
-	if taskNote {
-		// The task was typed into the input box, so it reads as a user entry:
-		// the right-justified area of the full task text, standing in for the
-		// rendered template, which is prompt plumbing and never displays.
-		g.mu.Lock()
-		task := g.task
-		g.mu.Unlock()
-		if task == "" {
-			g.note("task: (no task text recorded yet)")
-		} else {
-			g.post(func() { g.v.appendBlock(block{kind: "user", text: task}) })
-		}
-		return
-	}
+	b, ok := g.blockFor(m)
 	if !ok {
 		return
 	}
@@ -686,11 +661,8 @@ func (g *GUI) Message(m model.Message) {
 
 // blockFor maps one message through the shared messageBlock: live and resumed
 // turns take one path.
-func (g *GUI) blockFor(m model.Message) (block, bool, bool) {
-	g.mu.Lock()
-	task := g.task
-	g.mu.Unlock()
-	return messageBlock(m, g.AssistantHeader(), task, func() {
+func (g *GUI) blockFor(m model.Message) (block, bool) {
+	return messageBlock(m, g.AssistantHeader(), func() {
 		// A row reaching the transcript means the model call that was streaming
 		// is over, and the next call must start from an empty buffer rather than
 		// appending to this one (ui/blocks.go).
@@ -700,8 +672,20 @@ func (g *GUI) blockFor(m model.Message) (block, bool, bool) {
 		// paints from these buffers. Clearing here could drain them first and
 		// leave the live area never created - which loses an interrupted turn's
 		// text outright, the very thing the retirement is meant to prevent.
-		// Posting puts the clear behind every chunk already promised and ahead
-		// of any the next call will send.
+		// Posting puts the clear behind every chunk already promised.
+		//
+		// It is skipped entirely when nothing had streamed: the row that opens a
+		// session is appended immediately before the first call, and a posted clear
+		// would run after that call had already written its first chunks into these
+		// buffers - so a session's opening turn lost its streaming text, which is
+		// what the retirement was never meant to do. Nothing to retire, nothing
+		// to post.
+		g.mu.Lock()
+		retire := g.stream.reasoning.Len() > 0 || g.stream.content.Len() > 0
+		g.mu.Unlock()
+		if !retire {
+			return
+		}
 		g.post(func() {
 			g.mu.Lock()
 			g.stream = streamState{}
@@ -757,10 +741,7 @@ func (g *GUI) MessageQueued(m model.Message) {
 	// The stream must NOT be retired here: a message can be queued while a call
 	// is mid-generation, and the text in those buffers belongs to the turn still
 	// being written. Retirement happens when the row reaches the history.
-	g.mu.Lock()
-	task := g.task
-	g.mu.Unlock()
-	b, ok, _ := messageBlock(m, g.AssistantHeader(), task, func() {}, g.jobs)
+	b, ok := messageBlock(m, g.AssistantHeader(), func() {}, g.jobs)
 	if !ok {
 		return
 	}

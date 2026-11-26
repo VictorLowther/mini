@@ -369,7 +369,7 @@ func (h *Interactive) OnSubmit(ctx context.Context, exitMsg model.Message) error
 			// conversation, so it goes exactly as they typed it - the way the
 			// first turn of a fresh run already arrives. Announcing it as a new
 			// task asserted a boundary that is not there.
-			return userWords(ans.Text, "UserNewTask")
+			return userWords(ans.Text, model.KindUserNewTask)
 		}
 	}
 }

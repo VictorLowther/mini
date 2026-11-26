@@ -368,7 +368,6 @@ func TestResumedSessionShowsItsFooterAtOpen(t *testing.T) {
 	})
 
 	p := newGUIForTest(t, c, l)
-	p.setTask("T")
 	p.do(func() { p.prepareTranscript() })
 
 	got := p.v.status.Text

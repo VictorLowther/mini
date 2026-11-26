@@ -154,7 +154,7 @@ func TestMessageBlockTracksTheJob(t *testing.T) {
 	}}
 	stub := newStub()
 	stub.set("j1", JobCard{ID: "j1", State: "running", Running: true, OutputPath: "/tmp/j1.log"}, true)
-	b, show, _ := messageBlock(m, "hdr", "task", func() {}, stub)
+	b, show := messageBlock(m, "hdr", func() {}, stub)
 	if !show {
 		t.Fatal("the card was hidden")
 	}

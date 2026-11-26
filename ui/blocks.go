@@ -224,22 +224,26 @@ func harnessSummary(subtype string, extra map[string]any) []string {
 func (b block) isRunning() bool { return b.job != "" && (!b.asked || b.running) }
 
 // messageBlock is the message→block mapping every frontend shares (GUI live,
-// GUI resume, replay): prompt plumbing never shows, the user row without a
-// built instance is the task note, assistant rows carry the per-turn header,
-// and tool results render from the stored observation. The caller supplies
-// the header (it is per-frontend state), reads task for the note, and owns
-// the stream reset that committing an assistant turn performs.
+// GUI resume, replay): the system prompt is the only row that never shows,
+// assistant rows carry the per-turn header, and tool results render from the
+// stored observation. The caller supplies the header (it is per-frontend state)
+// and owns the stream reset that committing an assistant turn performs.
+//
+// "Never shows" used to be spelled `no extra key`, a proxy for "this row is prompt
+// plumbing" that the opening task also satisfied - so a session's first message was
+// discarded as plumbing, live and on replay, while every row the appends since has
+// carried an extra.
 // userTypedKey is model.UserTypedKey under the name this package uses: the
 // producers are the UI's own echoes and the loop's resumed task, and they must
 // not each spell the literal. Print mode reads the same messages and draws no
 // distinction today; the key is there so it can start without a second source.
 const userTypedKey = model.UserTypedKey
 
-func messageBlock(m model.Message, header, task string, clearStream func(), jobs JobReader) (b block, show, taskNote bool) {
+func messageBlock(m model.Message, header string, clearStream func(), jobs JobReader) (b block, show bool) {
 	role, _ := m["role"].(string)
 	content, _ := m["content"].(string)
-	if _, built := m["extra"]; !built {
-		return block{}, false, role == "user"
+	if role == "system" {
+		return block{}, false
 	}
 	b = block{kind: role, text: content}
 	if r, ok := m["reasoning_content"].(string); ok {
@@ -332,7 +336,7 @@ func messageBlock(m model.Message, header, task string, clearStream func(), jobs
 		extra, _ := m["extra"].(map[string]any)
 		b.title = compactionTitle(extra)
 	}
-	return b, true, false
+	return b, true
 }
 
 // compactionTitle is the compaction card's header: what it traded, and which

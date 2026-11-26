@@ -102,23 +102,31 @@ func ProjectContext(msgs []Message) []Message {
 }
 
 // prefixEnd is how many leading projected turns a compaction may never
-// elide: the prompt plumbing - the system prompt and the rendered instance
-// template, which are exactly the rows a fresh run appends without an extra
-// map and the rows Transcript() replays without one. The system prompt stays
-// first because the server's chat template hoists leading system text; the
-// task text stays verbatim because a paraphrase of the request is how agents
-// drift off-task. Synthesized summaries are NOT prefix: a newer summary
-// supersedes any older one its side-query covered, so summaries roll instead
-// of stacking. A summary whose predecessor sits inside the kept tail stays -
-// it still stands for elided history the new summary never covers.
+// elide: the prompt plumbing, which is the system prompt and the task the
+// session opened with - the first two turns of every history a Run wrote.
+//
+// It used to count leading turns with no extra map, which found exactly those
+// two rows only because the opening task was the rendered instance_template and
+// carried nothing. Now that the task row says who spoke it (agent.taskMessage),
+// the position and the role are the fact, and they hold for a transcript written
+// either way. The system prompt stays first because the server's chat template
+// hoists leading system text; the task text stays verbatim because a paraphrase
+// of the request is how agents drift off-task. Synthesized summaries are NOT
+// prefix: a newer summary supersedes any older one its side-query covered, so
+// summaries roll instead of stacking. A summary whose predecessor sits inside the
+// kept tail stays - it still stands for elided history the new summary never
+// covers.
 func prefixEnd(msgs []Message) int {
 	head := 0
-	for head < len(msgs) {
-		if _, has := msgs[head]["extra"]; !has {
-			head++
-			continue
+	for head < len(msgs) && head < 2 {
+		want := "user"
+		if head == 0 {
+			want = "system"
 		}
-		break
+		if role, _ := msgs[head]["role"].(string); role != want {
+			break
+		}
+		head++
 	}
 	return head
 }

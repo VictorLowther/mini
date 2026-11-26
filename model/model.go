@@ -233,6 +233,22 @@ const (
 // - it exists for front ends reading the transcript, live or resumed.
 const UserTypedKey = "user_typed"
 
+// The interrupt_type values that name who spoke rather than what the control flow
+// did. They live beside UserTypedKey because they answer the same question, and a
+// front end reads both to pick a side (ui/fyneview.go messageKindLabel); the Kind*
+// block above is the exception vocabulary, and neither of these is one. Two of them
+// have more than one producer - a task arriving for a resumed session and one
+// arriving for a fresh one are the same fact, and a parent's first prompt for a
+// child and its later job_send are another - which is why they are named once.
+const (
+	// KindUserNewTask is a human's own words arriving as a turn: the task a run
+	// opens with, and whatever is typed at the ready line afterwards.
+	KindUserNewTask = "UserNewTask"
+	// KindParentMessage is one agent speaking to another: the prompt that starts a
+	// subagent, and every job_send that follows it. Not the human's voice.
+	KindParentMessage = "ParentMessage"
+)
+
 // CardExtraKeys are the extra entries whose only reader is a front end's card. They
 // are named once for the producer and the consumer for the same reason as
 // UserTypedKey: the two sites are in different packages, and a key that arrives

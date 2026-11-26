@@ -333,8 +333,8 @@ func (p *Process) Open(spec Spec) (*Session, error) {
 	modelCfg := config.Sub(spec.Config, "model")
 	envCfg := config.Sub(spec.Config, "environment")
 
-	if agentCfg.SystemTemplate == "" || agentCfg.InstanceTemplate == "" {
-		return nil, errors.New("the agent config needs system_template and instance_template")
+	if agentCfg.SystemTemplate == "" {
+		return nil, errors.New("the agent config needs agent.system_template")
 	}
 
 	// A subagent takes as long as it takes. No step budget, no dollar budget, no

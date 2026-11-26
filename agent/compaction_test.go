@@ -25,7 +25,6 @@ func compactionConfig(t *testing.T, mutate ...func(*Config)) *Config {
 	t.Helper()
 	c := agentConfig(t)
 	c.SystemTemplate = "s"
-	c.InstanceTemplate = "{{.task}}"
 	c.ContextWindow = 5000
 	c.CompactKeepTokens = 60
 	c.CompactSummaryMaxTokens = 100

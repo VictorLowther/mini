@@ -257,7 +257,7 @@ func mockSamples() []mockCard {
 		// difference between a delivered turn and a waiting one is now carried by
 		// the label, and a label worth reading has to be looked at.
 		{kind: "user", subtype: "UserSteering", queued: true, text: "and keep the outline hues - only drop the fills"},
-		{kind: "user", subtype: "ParentMessage", queued: true, text: "stop the training run and report where it got to"},
+		{kind: "user", subtype: model.KindParentMessage, queued: true, text: "stop the training run and report where it got to"},
 		// The pair that used to read alike, and the reason authorship is carried
 		// rather than inferred. Both arrive with no wrapper now - the harness
 		// stopped writing sentences in the human's voice - so what separates them
@@ -265,7 +265,7 @@ func mockSamples() []mockCard {
 		// cancellation nobody commented on, the second is that comment.
 		{kind: "user", subtype: "UserInterruption", text: "Temporary interruption caught."},
 		{kind: "user", subtype: "UserInterruption", typed: true, text: "that took too long, just tell me where the file is"},
-		{kind: "user", subtype: "UserNewTask", typed: true, text: "make the outline a touch thicker and try the light theme"},
+		{kind: "user", subtype: model.KindUserNewTask, typed: true, text: "make the outline a touch thicker and try the light theme"},
 		// And the same three rows as an older session stored them, when the
 		// harness did write the sentence: these still read as harness feedback,
 		// because the fallback has to keep history honest too.

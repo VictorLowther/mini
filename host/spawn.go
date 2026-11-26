@@ -383,7 +383,7 @@ func (s *Session) Send(ctx context.Context, jobID, text string) error {
 	msg := model.Message{
 		"role":    "user",
 		"content": text,
-		"extra":   map[string]any{"interrupt_type": "ParentMessage", "from_session": s.ID.String()},
+		"extra":   map[string]any{"interrupt_type": model.KindParentMessage, "from_session": s.ID.String()},
 	}
 	// Three states, and the middle one is the reason this is not simply a
 	// queue-and-hope. A child that is *waiting* on its own background work has a

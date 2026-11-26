@@ -145,15 +145,29 @@ follows this note:
    turns out to need that for resumed runs, it belongs in the system template
    rendered for the resumed session, not in a user turn (decision 4).
 
+5. **The first task is a message, and `instance_template` is gone.** Every front
+   end, the session store and the compactor were independently reading *absence of
+   an extra map* as "this row is prompt plumbing", and the rendered instance row is
+   what satisfied it. So a session's opening message was dropped from the transcript
+   on replay, and live the window drew its own remembered copy of the task instead -
+   which is not the same text whenever a config wraps it. `agent.Loop.taskMessage`
+   appends the task as a user row carrying `UserNewTask` + `user_typed` for a
+   top-level session and `ParentMessage` for a subagent, whose prompt its parent
+   wrote: the shape the ready line and a resumed session already produced, now the
+   only shape. The template is deleted rather than kept-and-annotated because it sat
+   between the human's words and the row the transcript shows, and a transcript that
+   quotes something the model never received is worse than one that omits a line.
+
 **Not done, deliberately:** the human-facing prompt copy still says
 `"Agent is ready. Type a new task."` (`ui/slash.go:70`) - prompt wording with its
 own test and README surface, not a turn-structure question.
 
-Worth noting how the decisions land: mini's `instance_template` is a bare
-`{{.task}}` (`config/configs/mini.yaml:164-165`), so a **fresh** run already sends
-the human's words verbatim with no framing. The narrated wrappers only ever applied
-to the turns that came after - which makes them an inconsistency rather than a
-convention, and decisions 1, 2 and 4 simply make every turn look like the first
-one. Print mode is unchanged: it labels every user-role row `User:`
+Worth noting how the decisions land: mini's `instance_template` was a bare
+`{{.task}}`, so a **fresh** run already sent the human's words verbatim with no
+framing, and the narrated wrappers only ever applied to the turns that came after -
+an inconsistency rather than a convention, which decisions 1, 2 and 4 removed.
+Decision 5 deletes the template instead of relying on that accident being
+configured right. The only byte the model loses is the block scalar's trailing
+newline on the opening turn; every turn now arrives the same way. Print mode is unchanged: it labels every user-role row `User:`
 regardless of type, and remains the "cannot drift" gap
 `docs/ux-audit-2026-11.md` §7 records.

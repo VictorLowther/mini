@@ -743,6 +743,28 @@ security conclusions survived. What did not survive was the arithmetic of its by
 the totality of its precedence chain, and the silence where the settings surface should
 have been.
 
+### 8.6 `agent.instance_template` left the tree
+
+The row it produced turned out to be load-bearing in three packages for the wrong
+reason: `ui/blocks.go`, `session/turns.go` and `model/compaction.go` each read
+*absence of an extra map* as "this row is prompt plumbing", and the rendered instance
+row is what satisfied it. A session therefore opened with a message that was invisible
+in its own transcript, invisible again on every replay, and used as the session's
+title. The key is deleted rather than annotated - see docs/harness-turn-framing.md
+decision 5 - so the first task is an ordinary user row that says who wrote it.
+
+What that costs this document: §2's per-template bytes lose their
+`instance_template` row (10 B of value) and the file loses 5 lines / 251 bytes of
+YAML (438 -> 433 lines, 27,240 -> 26,989), §3's four-name prompt-text row is three
+names, and the startup error quoted at §6, §9 and §11 now reads
+`the agent config needs agent.system_template`.
+
+**A key still present in a user's YAML is now ignored silently**, and this module has
+no undecoded-key report to raise: `config.String` reads the keys it knows and nobody
+asks about the rest. A personal overlay that set `agent.instance_template` will do
+nothing at all, and say nothing. Emitting that warning at load is the right fix and
+this amendment records it rather than inventing it.
+
 ## 9. Every setting reachable from the environment
 
 §3 is keyed by config *key*, because it is an inventory of the YAML. This section is keyed

@@ -517,10 +517,13 @@ func TestGUINextTurnAtTheReadyLineIsTheHuman(t *testing.T) {
 	})
 	p.typeText("now check it against the README")
 	p.enter()
-	waitFor(t, "the typed turn to be echoed", func() bool { return p.firstArea("user") != nil })
-	if !containsContent(l.Messages(), "now check it against the README") {
-		t.Errorf("the next turn never reached the history:\n%s", contentsOf(l.Messages()))
-	}
+	// Waits for this turn's own text, not for a user card to exist: the session's
+	// opening task is a user card now that it reaches the transcript as a message
+	// instead of as the window's memory of the task, so any-user-card would be
+	// satisfied before the typed turn arrived at all.
+	waitFor(t, "the typed turn to reach the history", func() bool {
+		return containsContent(l.Messages(), "now check it against the README")
+	})
 	if a := p.firstArea("harness"); a != nil {
 		t.Errorf("the human's next turn was attributed to the harness: %q", headerText(a))
 	}
@@ -734,7 +737,7 @@ func TestGUIAuthorshipTravelsInTheMessage(t *testing.T) {
 	test.NewApp()
 
 	spoken := userWords("that took too long", model.KindUserInterruption).(*model.Interrupt).Messages[0]
-	b, show, _ := messageBlock(spoken, "h", "", func() {}, nil)
+	b, show := messageBlock(spoken, "h", func() {}, nil)
 	if !show {
 		t.Fatal("the interruption comment was not shown at all")
 	}
@@ -746,7 +749,7 @@ func TestGUIAuthorshipTravelsInTheMessage(t *testing.T) {
 	}
 
 	reported := interruptUser("Temporary interruption caught.", model.KindUserInterruption).(*model.Interrupt).Messages[0]
-	b2, _, _ := messageBlock(reported, "h", "", func() {}, nil)
+	b2, _ := messageBlock(reported, "h", func() {}, nil)
 	if b2.typed {
 		t.Error("a harness report about a cancellation claims the human spoke it")
 	}
@@ -987,12 +990,11 @@ func TestGUIWaitingRegionHoldsAndReleasesItsCards(t *testing.T) {
 	c := newConfig("yolo")
 	l := &agent.Loop{Cfg: c, Env: &env.Local{Timeout: 10 * time.Second}, Model: &model.Deterministic{}}
 	p := newGUIForTest(t, c, l)
-	p.setTask("T")
 	p.do(func() { p.prepareTranscript() })
 
 	queued := model.Message{"role": "user", "content": "steer",
 		"extra": map[string]any{"interrupt_type": "UserSteering"}}
-	first, _, _ := messageBlock(queued, "hdr", "T", func() {}, nil)
+	first, _ := messageBlock(queued, "hdr", func() {}, nil)
 	second := first
 	second.text = "steer again"
 
@@ -1072,7 +1074,6 @@ func TestGUIQueuedMessagesWaitBelowTheWorkInFlight(t *testing.T) {
 	l := &agent.Loop{Cfg: c, Env: &env.Local{Timeout: 10 * time.Second},
 		Model: outputs(t, "sleep 1", withUsage(submit("done"), 120, 8))}
 	p := newGUIForTest(t, c, l)
-	p.setTask("T")
 	p.do(func() { p.prepareTranscript() })
 	done := make(chan struct{})
 	go func() { _, _ = l.Run(context.Background(), "T"); close(done) }()
@@ -1431,7 +1432,6 @@ func TestGUILiveRowDoesNotResizeTranscript(t *testing.T) {
 	c := newConfig("yolo")
 	l := &agent.Loop{Cfg: c, Env: &env.Local{Timeout: 10 * time.Second}, Model: &model.Deterministic{}}
 	p := newGUIForTest(t, c, l)
-	p.setTask("T")
 	p.do(func() { p.prepareTranscript() })
 	var vp0, content0 float32
 	p.do(func() {
@@ -1553,8 +1553,8 @@ func TestGUIThinkingStateIsLegible(t *testing.T) {
 }
 
 // TestGUIResumeReplaysStoredTranscript: the replay shares messageBlock with
-// live turns, so prompt plumbing stays hidden and the observation renders
-// from its result file.
+// live turns, so the system prompt stays hidden, the task the session opened
+// with shows, and the observation renders from its result file.
 func TestGUIResumeReplaysStoredTranscript(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "1.log")
 	if err := os.WriteFile(path, []byte("hi\n"), 0o600); err != nil {
@@ -1566,7 +1566,9 @@ func TestGUIResumeReplaysStoredTranscript(t *testing.T) {
 	p.SetSessionID("01a1dead-beef-7000-8000-000000000000")
 	p.Resume([]model.Message{
 		{"role": "system", "content": "sys prompt"},
-		{"role": "user", "content": "rendered instance"},
+		{"role": "user", "content": "the task that opened the session",
+			"extra": map[string]any{"interrupt_type": model.KindUserNewTask,
+				userTypedKey: true, "turn": int64(2)}},
 		{"role": "assistant", "content": "I will echo", "extra": map[string]any{"turn": int64(2)}},
 		{"role": "tool", "content": `{"returncode": 0, "output": "hi\n"}`, "tool_call_id": "c",
 			"extra": map[string]any{"command": "echo hi", "returncode": 0, "tcr_path": path, "turn": int64(3)}},
@@ -1574,10 +1576,13 @@ func TestGUIResumeReplaysStoredTranscript(t *testing.T) {
 	p.do(func() { p.prepareTranscript() })
 
 	all := p.transcript()
-	if strings.Contains(all, "sys prompt") || strings.Contains(all, "rendered instance") {
-		t.Errorf("prompt plumbing replayed into the transcript:\n%s", all)
+	if strings.Contains(all, "sys prompt") {
+		t.Errorf("the system prompt replayed into the transcript:\n%s", all)
 	}
 	for _, want := range []string{
+		// The row a session opens with is the human's first message, and a replay
+		// that lost it is the bug this fixture was written to keep fixed.
+		"the task that opened the session",
 		"I will echo", "$ echo hi", "resumed session 01a1dead (4 turns)",
 		"session 01a1dead-beef-7000-8000-000000000000",
 	} {
@@ -1700,14 +1705,6 @@ func TestGUIToolCardScrollsPastTenLines(t *testing.T) {
 	}
 }
 
-// setTask mirrors drive()'s publication of the task before loop.Run, which is
-// what messageBlock's task note reads.
-func (p *guiPane) setTask(task string) {
-	p.GUI.mu.Lock()
-	p.GUI.task = task
-	p.GUI.mu.Unlock()
-}
-
 // TestGUILiveCardsAreCreatedAndGrownPerTurn: each turn grows its own live
 // area, and each commit leaves those cards behind and starts the next turn
 // fresh - never one pair that accumulates the whole session.
@@ -1715,7 +1712,6 @@ func TestGUILiveCardsAreCreatedAndGrownPerTurn(t *testing.T) {
 	c := newConfig("yolo")
 	l := &agent.Loop{Cfg: c, Env: &env.Local{Timeout: 10 * time.Second}, Model: &model.Deterministic{}}
 	p := newGUIForTest(t, c, l)
-	p.setTask("T")
 	p.do(func() { p.prepareTranscript() })
 
 	msg1 := model.Message{"role": "assistant", "content": "first answer",
@@ -1789,7 +1785,6 @@ func TestGUIResumeNoteIsTransient(t *testing.T) {
 	c := newConfig("yolo")
 	l := &agent.Loop{Cfg: c, Env: &env.Local{Timeout: 10 * time.Second}, Model: &model.Deterministic{}}
 	p := newGUIForTest(t, c, l)
-	p.setTask("T")
 	p.do(func() {
 		p.prepareTranscript()
 		p.v.noteLocalTransient("resumed session 01hx (12 turns)")
@@ -1826,7 +1821,6 @@ func TestGUIResumeDoesNotReplayTheOldEnding(t *testing.T) {
 	c := newConfig("yolo")
 	l := &agent.Loop{Cfg: c, Env: &env.Local{Timeout: 10 * time.Second}, Model: &model.Deterministic{}}
 	p := newGUIForTest(t, c, l)
-	p.setTask("T")
 	p.Resume([]model.Message{
 		{"role": "user", "content": "task=T", "extra": map[string]any{"interrupt_type": "UserNewTask"}},
 		{"role": "assistant", "content": "the work it did", "extra": map[string]any{"cost": 1.0}},
@@ -1880,7 +1874,6 @@ func TestGUIInterruptedTurnStartsTheNextOneFresh(t *testing.T) {
 	c := newConfig("yolo")
 	l := &agent.Loop{Cfg: c, Env: &env.Local{Timeout: 10 * time.Second}, Model: &model.Deterministic{}}
 	p := newGUIForTest(t, c, l)
-	p.setTask("T")
 	p.do(func() { p.prepareTranscript() })
 
 	l.Handler.Reasoning("thinking-one")
@@ -1988,8 +1981,11 @@ func TestGUIEscDuringThinkingHandoversIsItsOwnTurn(t *testing.T) {
 	l := &agent.Loop{Cfg: c, Model: &streamModel{Deterministic: base, hold: true},
 		Env: &env.Local{Timeout: 10 * time.Second}}
 	p := newGUIForTest(t, c, l)
-	p.setTask("T")
 	p.do(func() { p.prepareTranscript() })
+	// A viewport with room for the task card AND the row streaming under it: the
+	// transcript materializes the window the scroll shows, so a default-size test
+	// canvas would leave the working edge below the fold and unreadable here.
+	p.do(func() { p.v.rootC.Resize(fyne.NewSize(420, 640)) })
 
 	done := make(chan struct{})
 	go func() { _, _ = l.Run(context.Background(), "T"); close(done) }()
@@ -2030,7 +2026,6 @@ func TestGUITaskIsARightJustifiedUserEntry(t *testing.T) {
 	c.ConfirmExit = false
 	l := &agent.Loop{Cfg: c, Model: outputs(t, submit("done")), Env: &env.Local{Timeout: 10 * time.Second}}
 	p := newGUIForTest(t, c, l)
-	p.setTask("fix the flaky test")
 	if _, err := l.Run(context.Background(), "fix the flaky test"); err != nil {
 		t.Fatal(err)
 	}
@@ -2589,7 +2584,6 @@ func TestGUICopyMenuCopiesAndReturnsFocus(t *testing.T) {
 		Model: outputs(t, submit("the **build** passed cleanly after the flaky test was rewritten today")),
 		Env:   &env.Local{Timeout: 10 * time.Second}}
 	p := newGUIForTest(t, c, l)
-	p.setTask("T")
 	if _, err := l.Run(context.Background(), "T"); err != nil {
 		t.Fatal(err)
 	}

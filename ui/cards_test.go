@@ -38,7 +38,7 @@ func readMessage(card string) model.Message {
 }
 
 func blockOf(m model.Message) block {
-	b, show, _ := messageBlock(m, "", "", func() {}, nil)
+	b, show := messageBlock(m, "", func() {}, nil)
 	if !show {
 		panic("a tool result must produce a card")
 	}

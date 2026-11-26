@@ -258,11 +258,6 @@ agent:
     ```bash
     anything
     ```
-  # How the first task arrives. It is a bare {{.task}} on purpose: a wrapper
-  # sentence asserted a task boundary that a continuing conversation does not
-  # have, and put the harness's words in the human's slot.
-  instance_template: |
-    {{.task}}
   # confirm asks before each batch, yolo never asks, human runs what you type
   # instead of asking the model. Anything else is refused at startup rather than
   # silently disabling the prompts. See: mini help modes.

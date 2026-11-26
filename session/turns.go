@@ -139,10 +139,12 @@ SELECT ?, coalesce(max(seq), 0) + 1, ?, ?, ?, ?, ?, ?, ? FROM turns WHERE sessio
 	}
 
 	// One touch per call: updated_at always, exit_status on the exit message,
-	// title backfilled only while sessions.title is still empty. The
-	// task-carrying user message is exactly the rendered instance_template
-	// entry with no extra key — the only history line that holds the task in
-	// every flow, including a task the GUI asks for after Create.
+	// title backfilled only while sessions.title is still empty. The title is the
+	// human's own first message: a user row marked as typed, or - because a session
+	// written before the task carried authorship has nothing else to go on - a user
+	// row with no extra at all. A harness notice is role "user" too, and a session
+	// titled "A background job ended while you were working on something else" would
+	// be a record that a human said it.
 	sets := []string{"updated_at = ?"}
 	args := []any{now}
 	if role == "exit" {
@@ -151,7 +153,7 @@ SELECT ?, coalesce(max(seq), 0) + 1, ?, ?, ?, ?, ?, ?, ? FROM turns WHERE sessio
 			args = append(args, status)
 		}
 	}
-	if role == "user" && !hasExtra {
+	if role == "user" && (!hasExtra || extraMap[model.UserTypedKey] == true) {
 		sets = append(sets, "title = CASE WHEN title = '' THEN ? ELSE title END")
 		args = append(args, cappedFirstLine(content))
 	}

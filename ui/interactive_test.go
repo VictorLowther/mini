@@ -57,7 +57,6 @@ func newConfig(mode string, whitelist ...string) *agent.Config {
 		WhitelistActions: whitelist,
 		ConfirmExit:      true,
 		SystemTemplate:   "sys",
-		InstanceTemplate: "task={{.task}}",
 	}
 }
 

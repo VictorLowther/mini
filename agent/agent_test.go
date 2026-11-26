@@ -23,8 +23,8 @@ func agentConfig(t *testing.T) *Config {
 		t.Fatal(err)
 	}
 	c := ConfigFromMap(config.Sub(m, "agent"))
-	if c.SystemTemplate == "" || c.InstanceTemplate == "" {
-		t.Fatalf("mini.yaml did not provide agent templates: %+v", c)
+	if c.SystemTemplate == "" {
+		t.Fatalf("mini.yaml did not provide agent.system_template: %+v", c)
 	}
 	c.OutputPath = ""
 	return c
@@ -217,7 +217,6 @@ func TestCustomTemplates(t *testing.T) {
 	m := &model.Deterministic{CostPerCall: 1, Outputs: []model.Message{done("custom config works")}}
 	l := newLoop(t, m, &env.Local{Timeout: 5 * time.Second}, func(c *Config) {
 		c.SystemTemplate = "You are a test assistant."
-		c.InstanceTemplate = "Task: {{.task}}. Return bash command."
 	})
 	info, _ := run(t, l, "Test custom config")
 	if info["submission"] != "custom config works" {
@@ -226,8 +225,11 @@ func TestCustomTemplates(t *testing.T) {
 	if l.messages[0]["content"] != "You are a test assistant." {
 		t.Errorf("system = %v", l.messages[0]["content"])
 	}
-	if !strings.Contains(l.messages[1]["content"].(string), "Test custom config") {
-		t.Errorf("instance = %v", l.messages[1]["content"])
+	// The task is what the model is given, with no wrapper around it: the
+	// transcript shows this row, so a template standing here would let the two
+	// disagree.
+	if l.messages[1]["content"] != "Test custom config" {
+		t.Errorf("first task row = %v, want the task verbatim", l.messages[1]["content"])
 	}
 }
 
@@ -237,18 +239,14 @@ func TestTemplateVarsReachTemplates(t *testing.T) {
 		done("x"),
 	}}
 	l := newLoop(t, m, &env.Local{Timeout: 5 * time.Second}, func(c *Config) {
-		c.InstanceTemplate = `calls={{.n_model_calls}} cost={{.model_cost}} task={{.task}} system={{.system}} custom={{.custom}}`
-		c.SystemTemplate = `{{ charlen "abcd" }}`
+		c.SystemTemplate = `calls={{.n_model_calls}} cost={{.model_cost}} task={{.task}} system={{.system}} custom={{.custom}} chars={{ charlen "abcd" }}`
 	})
 	if _, err := l.Run(context.Background(), "T", map[string]any{"custom": "yes"}); err != nil {
 		t.Fatal(err)
 	}
-	want := "calls=0 cost=0 task=T system=" + env.Uname()["system"] + " custom=yes"
-	if got := l.messages[1]["content"]; got != want {
-		t.Errorf("instance template =\n%q\nwant\n%q", got, want)
-	}
-	if l.messages[0]["content"] != "4" {
-		t.Errorf("system = %v", l.messages[0]["content"])
+	want := "calls=0 cost=0 task=T system=" + env.Uname()["system"] + " custom=yes chars=4"
+	if got := l.messages[0]["content"]; got != want {
+		t.Errorf("system template =\n%q\nwant\n%q", got, want)
 	}
 	vars := l.TemplateVars(map[string]any{"kwargs_only": "v"})
 	for _, k := range []string{"n_model_calls", "model_cost", "elapsed_seconds", "system", "machine", "task", "cwd", "kwargs_only"} {
@@ -948,4 +946,47 @@ func (h *newTaskHooks) OnSubmit(context.Context, model.Message) error {
 		"content": "do it again",
 		"extra":   map[string]any{"interrupt_type": "UserNewTask"},
 	}}}
+}
+
+// TestFirstTaskRowSaysWhoWroteIt is the transcript's claim about the row a
+// session opens with: it is a message, and it carries its author. Front ends used
+// to read "no extra" as prompt plumbing and drop the row entirely, and the one
+// place that could still show it showed the window's memory of the task instead of
+// what was sent. A subagent's opening prompt came from its parent, so it must not
+// arrive wearing the human's authorship.
+func TestFirstTaskRowSaysWhoWroteIt(t *testing.T) {
+	cases := []struct {
+		name, origin, wantType string
+		wantTyped              bool
+	}{
+		{"a task the human gave", "", model.KindUserNewTask, true},
+		{"a prompt the parent wrote", "quantise the 70b", model.KindParentMessage, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			l := newLoop(t, &model.Deterministic{Outputs: []model.Message{done("finished")}},
+				&env.Local{Timeout: 5 * time.Second})
+			l.Origin = tc.origin
+			if _, err := run(t, l, "quantise the 70b"); err != nil {
+				t.Fatal(err)
+			}
+			if len(l.messages) < 2 {
+				t.Fatalf("%d rows, want the system prompt and the task", len(l.messages))
+			}
+			if role, _ := l.messages[0]["role"].(string); role != "system" {
+				t.Fatalf("row 0 = %q, want the system prompt", role)
+			}
+			row := l.messages[1]
+			if content, _ := row["content"].(string); content != "quantise the 70b" {
+				t.Errorf("task row = %q, want the task verbatim", content)
+			}
+			extra := model.Extra(row)
+			if extra["interrupt_type"] != tc.wantType {
+				t.Errorf("interrupt_type = %v, want %q", extra["interrupt_type"], tc.wantType)
+			}
+			if typed, _ := extra[model.UserTypedKey].(bool); typed != tc.wantTyped {
+				t.Errorf("user_typed = %v, want %v", extra[model.UserTypedKey], tc.wantTyped)
+			}
+		})
+	}
 }

@@ -1595,7 +1595,7 @@ func messageKindLabel(b block) (label string, align fyne.TextAlign) {
 		// a rejection, a format error, a job update, a parent's message to a
 		// child, "Temporary interruption caught." - the harness talking *about*
 		// an exchange must not borrow the human's side of the transcript.
-		if b.typed || b.subtype == "" || b.subtype == "UserSteering" || b.subtype == "UserNewTask" {
+		if b.typed || b.subtype == "" || b.subtype == "UserSteering" || b.subtype == model.KindUserNewTask {
 			return "user", fyne.TextAlignTrailing
 		}
 		return "harness", fyne.TextAlignLeading

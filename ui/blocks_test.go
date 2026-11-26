@@ -77,7 +77,7 @@ func TestCardInputIsTheStepsNewTokens(t *testing.T) {
 				},
 			},
 		}}
-	b, show, _ := messageBlock(m, "hdr", "T", func() {}, nil)
+	b, show := messageBlock(m, "hdr", func() {}, nil)
 	if !show {
 		t.Fatal("the turn was not shown")
 	}
@@ -93,9 +93,9 @@ func TestCardInputIsTheStepsNewTokens(t *testing.T) {
 		t.Errorf("header = %q", got)
 	}
 	// And a usage object with no cache reported is all-new input, not zero.
-	b2, _, _ := messageBlock(model.Message{"role": "assistant", "content": "x",
+	b2, _ := messageBlock(model.Message{"role": "assistant", "content": "x",
 		"extra": map[string]any{"model_stats": map[string]any{
-			"prompt_tokens": 900.0, "completion_tokens": 20.0}}}, "hdr", "T", func() {}, nil)
+			"prompt_tokens": 900.0, "completion_tokens": 20.0}}}, "hdr", func() {}, nil)
 	if b2.stats.In != 900 {
 		t.Errorf("cold-call in = %d, want the whole prompt", b2.stats.In)
 	}

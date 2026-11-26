@@ -297,8 +297,8 @@ func TestMiniYAMLLoadsAsAgentModelEnvConfigs(t *testing.T) {
 	agent := Sub(m, "agent")
 	// The values are the user's to tune; assert structure and presence, not
 	// the literals shipped today.
-	if String(agent, "system_template", "") == "" || String(agent, "instance_template", "") == "" {
-		t.Error("agent.system_template and agent.instance_template must be non-empty")
+	if String(agent, "system_template", "") == "" {
+		t.Error("agent.system_template must be non-empty")
 	}
 	if Int(agent, "context_window", 0) <= 0 {
 		t.Error("agent.context_window missing: compaction needs a real window to fire against")

@@ -45,8 +45,7 @@ const Version = "0.1.0"
 // and confirm_exit are read by the interactive hooks and ignored when the loop
 // has no hooks.
 type Config struct {
-	SystemTemplate   string
-	InstanceTemplate string
+	SystemTemplate string
 	// No step, cost or wall-clock budget. See Cost below for what replaced them
 	// and why - docs/parallel-sessions.md §5.14.
 	MaxConsecutiveFormatErrors int
@@ -116,7 +115,6 @@ func ValidateMode(mode string) error {
 func ConfigFromMap(m map[string]any) *Config {
 	return &Config{
 		SystemTemplate:             config.String(m, "system_template", ""),
-		InstanceTemplate:           config.String(m, "instance_template", ""),
 		MaxConsecutiveFormatErrors: config.Int(m, "max_consecutive_format_errors", 3),
 		OutputPath:                 config.String(m, "output_path", ""),
 		Mode:                       config.String(m, "mode", "confirm"),
@@ -142,7 +140,6 @@ func (c *Config) Dump() map[string]any {
 	}
 	return map[string]any{
 		"system_template":               c.SystemTemplate,
-		"instance_template":             c.InstanceTemplate,
 		"max_consecutive_format_errors": c.MaxConsecutiveFormatErrors,
 		"output_path":                   outPath,
 		"mode":                          c.Mode,
@@ -1774,6 +1771,38 @@ func (l *Loop) addMessages(msgs ...model.Message) []model.Message {
 	return msgs
 }
 
+// taskMessage is the row a session opens with: the task as its author wrote it,
+// and who that author was.
+//
+// It used to be the rendered instance_template, appended with no extra at all, and
+// that absence is what made a session's first message invisible: "carries an extra"
+// was how the front ends told a real turn from prompt plumbing, so the opening row
+// was discarded on replay and, live, replaced by whatever task string the window
+// happened to have remembered - which is not the same text the model was given
+// whenever a config wrapped the task in anything. Deleting the template removes the
+// only reason the two could disagree: the transcript now shows the bytes that were
+// sent, and the same row shape a resumed session and the ready line already produce
+// (docs/harness-turn-framing.md decision 5).
+//
+// Authorship is carried, never inferred (model.UserTypedKey). A top-level task came
+// off a keyboard; a subagent's opening prompt was written by its parent, which is
+// what every later job_send to that child already says about itself, so both land on
+// the harness's side of the transcript instead of borrowing the human's voice.
+func (l *Loop) taskMessage(task string) model.Message {
+	if l.Origin != "" {
+		return model.Message{
+			"role":    "user",
+			"content": task,
+			"extra":   map[string]any{"interrupt_type": model.KindParentMessage},
+		}
+	}
+	return model.Message{
+		"role":    "user",
+		"content": task,
+		"extra":   map[string]any{"interrupt_type": model.KindUserNewTask, model.UserTypedKey: true},
+	}
+}
+
 // Run executes the task: render the prompts, then loop step() until an exit
 // message lands at the end of the history. It returns the last message's extra
 // (exit_status, submission), or the error that ended the run.
@@ -1835,36 +1864,23 @@ func (l *Loop) Run(ctx context.Context, task string, kwargs ...map[string]any) (
 	l.setHistory(nil)
 
 	// Resume seeds the history from the session store. The stored transcript
-	// already carries the system and instance messages, so Run must not
+	// already carries the system prompt and the opening task, so Run must not
 	// render or append them again; the stored system prompt wins even when
 	// the config changed under it, because the database is the source of
 	// truth for a resumed run.
 	if l.resumed != nil {
 		l.setHistory(l.resumed)
 		if task != "" {
-			// Verbatim, exactly as a fresh run sends it - instance_template is a
-			// bare {{.task}} (config/configs/mini.yaml:164). The wrapper this
-			// replaces, "The user added a new task: ...", asserted a task
-			// boundary a resumed session does not have and put the harness's
-			// sentence in the human's slot.
-			l.addMessages(model.Message{
-				"role":    "user",
-				"content": task,
-				"extra":   map[string]any{"interrupt_type": "UserNewTask", model.UserTypedKey: true},
-			})
+			l.addMessages(l.taskMessage(task))
 		}
 	} else {
 		system, err := l.render("system_template", l.Cfg.SystemTemplate)
 		if err != nil {
 			return nil, fmt.Errorf("rendering system_template: %w", err)
 		}
-		instance, err := l.render("instance_template", l.Cfg.InstanceTemplate)
-		if err != nil {
-			return nil, fmt.Errorf("rendering instance_template: %w", err)
-		}
 		l.addMessages(
 			model.Message{"role": "system", "content": system},
-			model.Message{"role": "user", "content": instance},
+			l.taskMessage(task),
 		)
 	}
 

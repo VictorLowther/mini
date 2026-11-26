@@ -173,8 +173,8 @@ func TestBuildConfigSingleOverrideKeepsThePrompts(t *testing.T) {
 	if cfg.Mode != "yolo" {
 		t.Errorf("mode = %q, want yolo", cfg.Mode)
 	}
-	if cfg.SystemTemplate == "" || cfg.InstanceTemplate == "" {
-		t.Error("a lone -c must not discard the prompt templates")
+	if cfg.SystemTemplate == "" {
+		t.Error("a lone -c must not discard the system prompt")
 	}
 }
 

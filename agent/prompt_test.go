@@ -349,20 +349,18 @@ func TestShippedPromptsRenderStrictly(t *testing.T) {
 	}
 	c := agentConfig(t)
 	c.SystemTemplate = config.String(m, "agent.system_template", "")
-	c.InstanceTemplate = config.String(m, "agent.instance_template", "")
-	if c.SystemTemplate == "" || c.InstanceTemplate == "" {
-		t.Fatal("the shipped config has no prompts to check")
+	if c.SystemTemplate == "" {
+		t.Fatal("the shipped config has no prompt to check")
 	}
 	l, _ := newRecorderLoop(t, model.NewDeterministic("echo hi"), &env.Local{Timeout: 5 * time.Second})
 	l.Cfg = c
 	// The task arrives per run (Run seeds extraVars before it renders), so a
-	// bare loop has none of it and the instance template would be checked
-	// against a context no real run ever builds.
+	// bare loop has none of it and the prompt would be checked against a context
+	// no real run ever builds.
 	l.extraVars = map[string]any{"task": "the user's task"}
 
 	for _, tmpl := range []struct{ name, src string }{
 		{"system_template", c.SystemTemplate},
-		{"instance_template", c.InstanceTemplate},
 	} {
 		out, err := l.render(tmpl.name, tmpl.src)
 		if err != nil {

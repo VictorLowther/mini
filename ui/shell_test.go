@@ -1488,7 +1488,7 @@ func TestGUIReopenedTabReplaysItsStoredTranscript(t *testing.T) {
 	a := newTestWindow(t, "yolo", "alpha")
 	stored := []model.Message{
 		{"role": "system", "content": "the system prompt"},
-		{"role": "user", "content": "the rendered instance"},
+		{"role": "user", "content": "the task it opened with"},
 		{"role": "user", "content": "fix the flaky test", "extra": map[string]any{"turn": int64(2)}},
 		{"role": "assistant", "content": "it was a race in the fixture", "extra": map[string]any{"cost": 0.5}},
 	}
@@ -1510,15 +1510,18 @@ func TestGUIReopenedTabReplaysItsStoredTranscript(t *testing.T) {
 	drainPosts()
 
 	got := transcriptText(g.v.root())
-	for _, want := range []string{"fix the flaky test", "it was a race in the fixture"} {
+	for _, want := range []string{"the task it opened with", "fix the flaky test", "it was a race in the fixture"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("the reopened tab never drew %q:\n%s", want, got)
 		}
 	}
-	// The same filter the first session's replay applies: what is prompt plumbing
-	// stays out of the transcript whoever opened the session.
-	if strings.Contains(got, "the system prompt") || strings.Contains(got, "the rendered instance") {
-		t.Errorf("prompt plumbing reached the reopened tab:\n%s", got)
+	// The same filter the first session's replay applies: the system prompt stays
+	// out of the transcript whoever opened the session. The opening task row does
+	// not - it is the one row that used to be mistaken for plumbing because it
+	// arrived with no extra, and a session whose first message is missing from its
+	// own transcript reads as a session that started with the model speaking.
+	if strings.Contains(got, "the system prompt") {
+		t.Errorf("the system prompt reached the reopened tab:\n%s", got)
 	}
 }
 
