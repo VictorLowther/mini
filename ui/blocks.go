@@ -210,6 +210,17 @@ func harnessSummary(subtype string, extra map[string]any) []string {
 		}
 	case model.KindLookBack:
 		return []string{"Look-back asked"}
+	case model.KindGoalUpdate:
+		// The event is whose words now own the destination, and the card says
+		// which of the two happened without quoting either: the text the model
+		// was sent is one press away, and the destination itself lives on the
+		// map card.
+		if set, ok := extra[model.GoalUpdateSetKey].(bool); ok {
+			if set {
+				return []string{"Goal set \u2014 the model was sent to read the map"}
+			}
+			return []string{"Goal cleared \u2014 the model was sent to read the map"}
+		}
 	case model.KindJobUpdate:
 		if ids := strList(extra[model.JobUpdateIDsKey]); len(ids) > 0 {
 			return []string{"Jobs Finished: " + strings.Join(ids, ", ")}

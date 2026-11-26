@@ -19,15 +19,20 @@ import (
 // (agent/read.go:13-27). The map is bounded by its own size targets, which is
 // what makes that true here as well.
 
-// loadLedger reads the stored map at the start of a run and seeds the
-// destination from this session's own opening task if nobody has set one.
+// loadLedger reads the stored map at the start of a run, and is the only place
+// the human's --goal reaches it.
 //
-// Seeding is a harness write, and that is the whole point: the human's words
-// become the objective without the model ever being handed a field it could
-// rewrite. A task too long to fit the objective cap is not seeded at all rather
-// than truncated - half a destination is a different destination (§2.5) - and the
-// map then renders "no objective set", which is the prompt's cue to ask.
-func (l *Loop) loadLedger(task string) {
+// It seeds nothing, in either kind of session. A top-level map starts with no
+// destination because its opening message is an initial human input rather than a
+// goal, and it can take a round or two of interaction to know what the deliverable
+// is; a seed made whatever the human happened to type first into a destination they
+// never agreed to, and attributed it to them. A child's opening prompt genuinely is
+// its destination, and seeding was still the wrong mechanism there: it spent the
+// one-shot `objective` field on a copy of bytes already in the child's context, so
+// the child could never record its own reading. The guidance now rides in the
+// subagent's prompt and the child writes the line. See docs/polya-rewrite.md §2.5
+// and §1, as amended.
+func (l *Loop) loadLedger() {
 	if l.Sess == nil {
 		return
 	}
@@ -41,36 +46,17 @@ func (l *Loop) loadLedger(task string) {
 		l.logger().Error("ledger: could not read the stored map", "err", err)
 		doc = model.Ledger{}
 	}
-	switch {
-	case l.Goal != "" && doc.Objective != l.Goal:
+	if l.Goal != "" && doc.Objective != l.Goal {
 		// An explicit --goal always lands, even over an objective the map
-		// already holds. The single-author rule is about who may write the
-		// destination, not about writing it once: the human is allowed to change
-		// their mind, and a resume that restates the goal means exactly that.
-		// Silently keeping the older words would make the flag a no-op on the
-		// one path where it is most likely to be used.
+		// already holds. One-shot is a rule about the tool, not about the human:
+		// they may change their mind, and a resume that restates the goal means
+		// exactly that. Silently keeping the older words would make the flag a
+		// no-op on the one path where it is most likely to be used.
 		doc.Objective = l.Goal
-		doc.SetBy = "human"
+		doc.SetBy = model.SetByHuman
+		l.goalPending = true
 		l.saveLedgerLocked(doc)
 		return
-	case doc.Objective != "":
-		l.ledger = doc
-		return
-	}
-	if doc.Objective == "" {
-		seed := task
-		if seeded := seedObjective(seed, l.Origin); seeded != "" {
-			doc.Objective = seeded
-			// A child's destination was written by its parent, and the map says
-			// so rather than letting a parent's scoping read as the human's ask.
-			if l.Origin != "" {
-				doc.SetBy = "parent"
-			} else {
-				doc.SetBy = "human"
-			}
-			l.saveLedgerLocked(doc)
-			return
-		}
 	}
 	l.ledger = doc
 }
@@ -85,17 +71,6 @@ func (l *Loop) saveLedgerLocked(doc model.Ledger) {
 		return
 	}
 	l.ledger, l.ledgerStats = doc, st
-}
-
-// seedObjective is a human's words as a destination, or "" when they are too
-// long or absent. Trailing whitespace is the only thing trimmed: the human's
-// words go in as written.
-func seedObjective(task, origin string) string {
-	task = strings.TrimSpace(task)
-	if task == "" || len(task) > model.LedgerMaxObjective {
-		return ""
-	}
-	return task
 }
 
 // ledgerObservation answers a `ledger` call: read the stored map, fold this
@@ -315,10 +290,13 @@ func (l *Loop) lookBackNote() (model.Message, bool) {
 // cached copy of the map for the status line, and a goal that reached the row but
 // not the cache would show stale progress until the next turn.
 //
-// An existing objective is replaced: the single-author rule constrains the model,
-// not the author, and a human restating what they want is the reason the rule
-// exists. Over-long text is refused rather than truncated, for the reason in
-// §2.5 - half a destination is a different destination.
+// An existing objective is replaced, by whoever wrote it and whatever the map
+// holds: one-shot constrains the tool, not the author, and a human restating what
+// they want is the reason the rule exists rather than something it protects
+// against. Clearing it also frees the field for the model to name again, which is
+// the right outcome - an empty destination is a question, not a locked door.
+// Over-long text is refused rather than truncated, for the reason in §2.5: half a
+// destination is a different destination.
 func (l *Loop) SetGoal(objective string) error {
 	if l.Sess == nil {
 		return errors.New("this session has no store, so the goal has nowhere to be kept")
@@ -334,12 +312,72 @@ func (l *Loop) SetGoal(objective string) error {
 	if objective == "" {
 		doc.Objective, doc.SetBy = "", ""
 	} else {
-		doc.Objective, doc.SetBy = objective, "human"
+		doc.Objective, doc.SetBy = objective, model.SetByHuman
 	}
 	l.Goal = objective
+	// Arm the notice: the model has to be sent to read the map, because the
+	// destination it is working toward just changed and nothing in its own
+	// context says so. This is true of a clear as much as of a set - carrying on
+	// toward a destination the human has just withdrawn is the worse failure.
+	l.goalPending = true
 	l.saveLedgerLocked(doc)
 	return nil
 }
+
+// goalNotice is the step-boundary message that sends the model to read the map
+// after the human changed its destination. It fires once per change and quotes
+// nothing: the objective has one home, which is the map, so the notice names the
+// event and tells the model where to look. That is also what makes a window-set
+// goal reach the model at all - the live context carries no map block, and §4
+// keeps it that way for the cache prefix, so this is the moment the destination
+// arrives in the conversation rather than only in the store.
+func (l *Loop) goalNotice() []model.Message {
+	l.ledgerMu.Lock()
+	defer l.ledgerMu.Unlock()
+	if !l.goalPending {
+		return nil
+	}
+	l.goalPending = false
+	set := l.ledger.Objective != ""
+	text := goalClearedNotice
+	if set {
+		text = goalSetNotice
+	}
+	return []model.Message{{
+		"role":    "user",
+		"content": text,
+		// Harness-authored, like a job update or a skill refresh, so a front end
+		// puts it on the feedback side where it cannot be mistaken for something
+		// the human typed - and a resumed run can tell the two apart without
+		// reading prose.
+		"extra": map[string]any{
+			"interrupt_type":       model.KindGoalUpdate,
+			model.GoalUpdateSetKey: set,
+		},
+	}}
+}
+
+// The two shapes of the notice. They quote nothing from the map on purpose: a
+// destination written twice is a destination that can disagree with itself, and the
+// tool echo is where the model reads the words. The backticks are why these are
+// interpreted strings rather than raw ones.
+var goalSetNotice = "<system-notice id=\"goal\">\n" +
+	"The human has just set this session's destination from the window. Their words are in " +
+	"the map and nowhere else in this conversation, so call `ledger` before your next step: " +
+	"the whole map comes back, with the objective, who set it, and the condition recorded " +
+	"against it.\n\n" +
+	"The destination is not yours to re-scope - `objective` is accepted only on the call " +
+	"that creates the map, so a write from you now is refused. If what you read is not what " +
+	"you understand the work to be, say so and ask: only the human can change it.\n" +
+	"</system-notice>"
+
+var goalClearedNotice = "<system-notice id=\"goal\">\n" +
+	"The human has just cleared this session's destination. Call `ledger` before your next " +
+	"step to read the map as it now stands: it holds no objective, and the field is open " +
+	"again to whoever names the destination next.\n\n" +
+	"Say what you believe the work is for, and ask whether it continues, rather than " +
+	"carrying on toward a destination they have just withdrawn.\n" +
+	"</system-notice>"
 
 // GoalText is the destination as the map holds it, for a form that prefills the
 // current words so editing them is visibly an edit.

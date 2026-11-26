@@ -272,8 +272,9 @@ type Spec struct {
 	// --goal. It rides the Spec rather than being assigned to a finished Loop
 	// because a process opens several loops - the named session, each tab the
 	// window adds, each restored transcript - and only the Spec reaches all of
-	// them. Empty means "seed the objective from the opening task instead"
-	// (docs/polya-rewrite.md §2.5).
+	// them. Empty means nobody has named a destination yet - the map stays open
+	// for the model to name one on the call that creates its route, which is the
+	// whole point of not seeding it (docs/polya-rewrite.md §2.5).
 	Goal string
 
 	// Kind is session.KindTop (the default) or session.KindSubagent.
@@ -433,9 +434,9 @@ func (p *Process) Open(spec Spec) (*Session, error) {
 	l := &agent.Loop{
 		Cfg: agentCfg, Model: m, Env: e, Logger: log, Recorder: sess, Hooks: spec.Hooks,
 		Tools: tools,
-		// The human's own words about the destination, if they gave any: the
-		// loop seeds the map's objective from this in preference to the opening
-		// task's text, and the `ledger` tool has no field that can overwrite it.
+		// The human's own words about the destination, if they gave any: the map
+		// takes these at load, and they outrank whatever the model names later,
+		// because a goal typed on purpose is not a guess at one.
 		Goal: spec.Goal,
 		// The same row handle the Recorder uses, handed to the loop under its
 		// own name because the `ledger` tool needs the *session*, not a

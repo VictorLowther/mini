@@ -92,12 +92,13 @@ func (s *Session) PutLedger(l model.Ledger) (LedgerStats, error) {
 	return st, nil
 }
 
-// SetLedgerObjective is the human's write, and the only one that can name the
-// destination. That restriction is the whole of "clarification only" (§2.5,
-// §12.2): the `ledger` tool's arguments do not contain an objective field, so
-// there is no path by which a model ticking a status can quietly re-scope what
-// it is being asked to do, and no revision counter or approval stamp is needed
-// to catch it afterwards.
+// SetLedgerObjective names the destination over whatever the map already holds,
+// which is the human's prerogative and the half of §2.5 that one-shot does not
+// constrain: a person restating what they want is not the drift the rule guards
+// against. The `ledger` tool reaches the same field through Ledger.Apply instead,
+// where it is taken only while the map holds none - so the protection against a
+// model quietly re-scoping its own brief is the one-shot write, not an absent
+// field, and there is still no revision counter or approval stamp anywhere.
 //
 // An empty objective clears the destination and its authorship together: half a
 // goal statement with a name attached is worse than none.

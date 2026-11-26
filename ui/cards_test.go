@@ -425,3 +425,40 @@ func TestNothingToHideMeansNoControl(t *testing.T) {
 		t.Error("a card that hides nothing was given an Expand control")
 	}
 }
+
+// TestGoalCardNamesTheChangeWithoutQuotingTheGoal: the human who just typed a
+// destination into the goal pane needs to see that it took effect and reached the
+// model, and needs neither the objective (which is on the map card) nor the notice
+// prose (which is one press away).
+func TestGoalCardNamesTheChangeWithoutQuotingTheGoal(t *testing.T) {
+	set := blockOf(model.Message{"role": "user",
+		"content": "<system-notice id=\"goal\">\nThe human has just set this session's destination...\n</system-notice>",
+		"extra": map[string]any{
+			"interrupt_type":       model.KindGoalUpdate,
+			model.GoalUpdateSetKey: true,
+		}})
+	if got := set.collapsed().text; got != "Goal set \u2014 the model was sent to read the map" {
+		t.Errorf("set-goal card = %q", got)
+	}
+	if !set.expandable() {
+		t.Error("the notice the model was sent is hidden and nothing offers it back")
+	}
+
+	cleared := blockOf(model.Message{"role": "user",
+		"content": "<system-notice id=\"goal\">\nThe human has just cleared...\n</system-notice>",
+		"extra": map[string]any{
+			"interrupt_type":       model.KindGoalUpdate,
+			model.GoalUpdateSetKey: false,
+		}})
+	if got := cleared.collapsed().text; got != "Goal cleared \u2014 the model was sent to read the map" {
+		t.Errorf("cleared-goal card = %q", got)
+	}
+
+	// A row from before the flag was recorded cannot claim either event, so it
+	// keeps the whole message rather than guessing.
+	old := blockOf(model.Message{"role": "user", "content": "The human changed the goal...",
+		"extra": map[string]any{"interrupt_type": model.KindGoalUpdate}})
+	if old.shortForm() != nil {
+		t.Errorf("a goal update with no set/clear flag collapsed to %q", old.shortForm())
+	}
+}

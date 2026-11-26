@@ -266,8 +266,24 @@ no visible reason.
 
 Capabilities are hidden, not refused. agent is the only tool a subagent is not
 offered, so a child never sees a spawn it would be denied; everything else a
-top-level session has, its children have too. A subagent's map is its own, seeded
-from the prompt its parent wrote.`,
+top-level session has, its children have too.
+
+Every map starts empty, in both kinds of session. Nothing seeds a destination from
+the opening message any more, because that message is a starting point and not a
+goal: a top-level session may need a round or two of conversation before there is
+something actionable to write down, and a seed made whatever the human typed first
+into a destination they never agreed to, under their own name. The objective is
+writable once, by whoever gets there first, and immutable after that -- the human
+through --goal or Session > Set goal, or the model in the call that creates the
+route. A child's prompt tells it to name its own, since its opening prompt is its
+task.
+
+Setting a goal from the window is also what tells the model one exists. The live context
+carries no map block - re-showing it every turn would break the prompt cache the
+append-only history is built to preserve - so a destination written while a session runs
+would otherwise sit in the store unread. The goal pane arms one notice, delivered at the
+next step boundary, telling the model to call ledger and read the map. It quotes the
+event and not the objective, and it fires once per change.`,
 	},
 	{
 		Name:    "skills",

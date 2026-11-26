@@ -79,10 +79,11 @@ func TestSingleActiveLeavesOneAlone(t *testing.T) {
 	}
 }
 
-// TestObjectiveSurvivesEveryModelWrite is the structural half of "clarification
-// only" (§2.5, §12.2). The tool's arguments simply do not contain the
-// destination, so there is no path by which a status tick rewrites it - which is
-// why there is no revision counter and no approval stamp anywhere in this file.
+// TestObjectiveSurvivesEveryModelWrite is the half of §2.5 that did not change: a
+// call that never mentions the destination cannot move it. It used to be true by
+// construction - the arguments had no objective field at all - and is true by the
+// absent-means-unchanged rule now, which is the same protection against a status
+// tick rewriting what the session is for.
 func TestObjectiveSurvivesEveryModelWrite(t *testing.T) {
 	stored := Ledger{Objective: "make the ingest job resumable", SetBy: "human",
 		Condition: "restart after SIGKILL picks up at the last committed offset",
@@ -102,6 +103,117 @@ func TestObjectiveSurvivesEveryModelWrite(t *testing.T) {
 	}
 	if !next.Looked {
 		t.Error("looked cleared by a model write; the harness owns that flag")
+	}
+}
+
+// TestModelSetsTheObjectiveOnce is the amended §2.5: writable at creation,
+// immutable after. First-write-wins is what lets a session whose human never named
+// a goal still hold one, and the lock is what stops the destination drifting.
+func TestModelSetsTheObjectiveOnce(t *testing.T) {
+	next, notes := Ledger{}.Apply(LedgerArgs{
+		HasObjective: true, Objective: "make the ingest job resumable",
+	})
+	if next.Objective != "make the ingest job resumable" {
+		t.Fatalf("an unset map refused its first objective: %q / %v", next.Objective, notes)
+	}
+	if next.SetBy != SetByModel {
+		t.Errorf("a model-written objective was attributed to %q", next.SetBy)
+	}
+	if len(notes) != 0 {
+		t.Errorf("a clean creation write was reported as a repair: %v", notes)
+	}
+
+	settled := Ledger{Objective: "make the ingest job resumable", SetBy: SetByModel}
+	again, notes := settled.Apply(LedgerArgs{
+		HasObjective: true, Objective: "make it faster instead",
+		HasItems: true, Items: []LedgerItem{{Content: "a step", Status: LedgerActive}},
+	})
+	if again.Objective != settled.Objective || again.SetBy != SetByModel {
+		t.Errorf("the destination was amended: %q / %q", again.Objective, again.SetBy)
+	}
+	// The refusal is about the objective and nothing else: dropping the route
+	// with it would punish the map for a mistake in one field.
+	if len(again.Items) != 1 {
+		t.Errorf("refusing the objective lost the route: %+v", again.Items)
+	}
+	if len(notes) == 0 {
+		t.Error("an amended objective was refused silently; the model has to be told the field is closed")
+	}
+}
+
+// TestHumanObjectiveOutranksTheModel's is the asymmetry that makes the reversal
+// safe: whoever wrote the destination keeps it, and the human's write - --goal or
+// Session > Set goal - always occupies the slot before the model's first call.
+func TestHumanObjectiveOutranksTheModel(t *testing.T) {
+	stored := Ledger{Objective: "stop the nightly export from timing out", SetBy: SetByHuman}
+	next, notes := stored.Apply(LedgerArgs{HasObjective: true, Objective: "rewrite it shorter"})
+	if next.Objective != stored.Objective {
+		t.Errorf("a model write replaced the human's destination: %q", next.Objective)
+	}
+	if next.SetBy != SetByHuman {
+		t.Errorf("authorship was overwritten: %q", next.SetBy)
+	}
+	if len(notes) == 0 || !strings.Contains(notes[0], "already set (stop the nightly export") {
+		t.Errorf("the refusal did not quote what won: %v", notes)
+	}
+}
+
+func TestEmptyObjectiveDoesNotClearTheDestination(t *testing.T) {
+	stored := Ledger{Objective: "make it resumable", SetBy: SetByModel}
+	next, notes := stored.Apply(LedgerArgs{HasObjective: true, Objective: "   "})
+	if next.Objective != "make it resumable" {
+		t.Errorf("a blank objective cleared the destination: %q", next.Objective)
+	}
+	if len(notes) == 0 {
+		t.Error("clearing is the human's act; the model has to be told it did not happen")
+	}
+	// And on an unset map a blank objective is still not a destination.
+	blank, _ := Ledger{}.Apply(LedgerArgs{HasObjective: true, Objective: ""})
+	if blank.Objective != "" || blank.SetBy != "" {
+		t.Errorf("an empty write locked the field around nothing: %+v", blank)
+	}
+}
+
+func TestOversizeObjectiveIsRefusedNotTruncated(t *testing.T) {
+	long := strings.Repeat("x", LedgerMaxObjective+10)
+	next, notes := Ledger{}.Apply(LedgerArgs{HasObjective: true, Objective: long})
+	if next.Objective != "" {
+		t.Errorf("an over-long destination was stored anyway (%d chars)", len(next.Objective))
+	}
+	if len(notes) == 0 || !strings.Contains(notes[0], "over the") {
+		t.Errorf("the refusal did not name the limit: %v", notes)
+	}
+	// Coerce no longer cuts an objective either: §2.5 forbids half a
+	// destination, and a stored one is reported rather than rewritten.
+	stored := Ledger{Objective: long}
+	coerced := stored
+	coerced.Coerce()
+	if len(coerced.Objective) != len(long) {
+		t.Error("Coerce truncated the destination, which §2.5 forbids")
+	}
+}
+
+// TestLedgerSchemaAdvertisesTheObjective is the one-home rule applied here: the
+// one-shot constraint is enforced in Apply, so the schema has to say so - a field
+// the model is told about in prose that the code contradicts is worse than a field
+// it was never offered.
+func TestLedgerSchemaAdvertisesTheObjective(t *testing.T) {
+	fn, _ := LEDGER_TOOL["function"].(map[string]any)
+	params, _ := fn["parameters"].(map[string]any)
+	props, _ := params["properties"].(map[string]any)
+	obj, ok := props["objective"].(map[string]any)
+	if !ok {
+		t.Fatal("the ledger tool offers no objective field, so §2.5's reversal is not live")
+	}
+	desc, _ := obj["description"].(string)
+	for _, want := range []string{"only", "once", "refused"} {
+		if !strings.Contains(desc, want) {
+			t.Errorf("the objective's description never says it is %q: %s", want, desc)
+		}
+	}
+	// `looked` is still unreachable: a check the model can mark done is a claim.
+	if _, bad := props["looked"]; bad {
+		t.Error("the schema offers `looked`, which the harness owns")
 	}
 }
 

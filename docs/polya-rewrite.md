@@ -27,18 +27,25 @@ position.
 
 ## 1. Scope of the MVP
 
-Human-driven goal setting first, model-maintained route second. The human says what the
-destination is; the model draws and redraws the map. That is deliberately the smaller
-system: it needs no approval protocol, no revision counter, no `planId` foreign key, and
-no trust split — and it is the shape that lets the bugs be found in the map rather than
-in the permission model.
+The human sets the destination when they have one; the model draws and redraws the route.
+That was deliberately the smaller system: no approval protocol, no revision counter, no
+`planId` foreign key, and no trust split - and it is the shape that lets the bugs be found
+in the map rather than in the permission model.
 
-It is also the right stance for subagents, because a subagent already *has* a
-user-supplied goal: its opening prompt is goal + constraints + seed information +
-suggested avenues of attack. `agent/agent.go:1781-1800` makes that message's authorship
-*carried, never inferred* — a top-level task came off a keyboard, a child's prompt was
-written by its parent. So the child's map can be seeded from bytes that already exist,
-with the author already labelled, and no new concept introduced.
+**Amended the same day.** "The human says what the destination is" described a session that
+has already been clarified, and most sessions have not been. An opening message is a
+starting point, and it can take a round or two of interaction before there is something
+actionable to write down. Seeding the objective from that first message therefore recorded a
+destination nobody had agreed to, under the human's name, and - because the field had exactly
+one legal author - left the model no way to record what the session was for at all. The seed
+is gone: the map starts empty, and takes its destination from whoever names one first (§2.5).
+
+A child is the case where the opening prompt genuinely *is* the goal - goal plus constraints
+plus seed information plus suggested avenues of attack, with its authorship carried and never
+inferred (`agent/agent.go:1781-1800`). Seeding was still the wrong mechanism there: it spent
+the one-shot field on a copy of bytes already in the child's context, so the child could not
+record its own reading of the task it had been given. The child's prompt now tells it to write
+that line itself, and `set_by` says who wrote it.
 
 Everything gated on autonomy — budgets, continuation limits, self-continuation, verifier
 subagents, model escalation — is out of scope, and §11 says why that is a design position
@@ -95,15 +102,20 @@ Rulings, each one a peer finding rather than an invention:
    a dropped trail re-reads as noise (`todo.ts:667` renders `(dropped)` and the summary
    counts only open tasks). **The note is never a validation requirement** — absence is
    corrected by the prompt, not by a rejected call (§3).
-5. **`objective` is written by the human and by no one else; `condition` is the model's
-   clarification of it.** This is what makes "clarification only, not replacement" a
-   property of the schema rather than a line of prose the model can read past: the model
-   has no writable field that means *the destination*, so a re-scoped goal has to be said
-   out loud to the human and cannot be slipped into the map. The cap is 4000 and oversize
-   is **rejected, not truncated** — three codebases chose that number independently (zero
-   `sessions/goal.go:10`, codex `protocol.rs:4587`, oh-my-pi inherited it). Do not copy
-   zero's inconsistency of truncating the objective to 512 bytes on the compaction path
-   only.
+5. **`objective` is writable once, by whoever gets there first, and immutable after that;
+   `condition` is the model's clarification of it.** The first draft enforced the destination
+   by *absence* - the schema had no field that means it, so a re-scoped goal had to be said
+   out loud and could not be slipped into the map. Absence is a better guarantee than a check,
+   but it held only while the harness was the field's sole other writer, and the harness wrote
+   it from the opening message (§1). So the rule is one-shot rather than human-only, and it is
+   enforced in `Ledger.Apply`: taken while the map holds no objective, refused with a note
+   afterwards, never cleared by the tool, never truncated. A re-scope still has to be said out
+   loud, because moving a settled destination takes the human's own write - `--goal` or
+   Session > Set goal - and the refusal names it. The cap is 4000 and oversize is **rejected,
+   not truncated** - three codebases chose that number independently (zero
+   `sessions/goal.go:10`, codex `protocol.rs:4587`, oh-my-pi inherited it) - and `Coerce` no
+   longer cuts an objective either, which was this section warning against zero's
+   inconsistency while shipping the same one.
 6. **`condition` is the target the look-back check is aimed at, which is why it exists.**
    No peer stores an unknown/data/condition triple; the nearest are oh-my-pi's interview
    demanding *"Binary/deterministic success criteria — evaluator-verifiable without
@@ -222,6 +234,23 @@ becomes: the summary continues the work; **the map is where it resumes from.**
 `looked` and `floor` ride in the map, so both survive a rebuild too — which matters most
 for `floor`, since a session that asked the human a question and then compacted would
 otherwise lose the fact that a question is outstanding.
+
+**Amended: the goal pane arms a pointer.** Compaction stays the only place the map's bytes
+are injected, and that is still the whole cache argument. What it does not solve is the
+destination the human sets from the window mid-conversation: that write lands in the store on
+another goroutine, and nothing in the live context quotes it or ever mentions it - the
+feature's own author discovered this by failing to answer the goal he had set. So
+`Loop.SetGoal` - and `--goal`, the same act at startup, and a clear, which is the change most
+likely to leave a session working toward something just withdrawn - arms one pending notice.
+At the next step boundary the harness appends a harness-authored message (`KindGoalUpdate`,
+beside `KindSkillsUpdate` and `KindLookBack`) saying the destination changed and that the
+model should call `ledger` to read it.
+
+It quotes nothing: the objective has one home, and a model that reads the map learns the
+authorship, the condition and the route in the same call. And it is consumed once per change,
+so it is a pointer and not a nag - two edits inside one turn are one notice, because the map
+already holds the latest words. This is why the destination reaches a session through the tool
+that owns it rather than through the prompt.
 
 ---
 
@@ -512,7 +541,7 @@ The episode is gone; the nouns are not.
 
 ## 10. Build order
 
-Status as of 2026-11-26: **1-8 are built.** 9 (the streak over identical failed
+Status as of 2026-11-26: **1-8 are built**, and step 4's seeding was reversed the same day (§1, §2.5, §12.2) - the map no longer takes a destination from the opening task, and the tool may name one on the call that creates it. 9 (the streak over identical failed
 commands) is unbuilt and stays unbuilt until the look-back and the map have earned
 it - §7's own advice is that a counter earns its keep by delivering a message, and
 there is no evidence yet about which message would help.
@@ -543,11 +572,14 @@ is the "one home" rule applied to the prompt and the schema.
    Usable headless from here.
 3. **The compaction block**, plus the directive and `outputLedger` duties it retires.
    This is the step that proves the map survives, and the first place the design can lie.
-4. **Human-set goals**: a goal given at start (`--goal`, or the opening task's bytes
-   verbatim) and a window command to read and set it — the **only** writer of `objective`
-   (§2.5), so the rule holds because there is no other path rather than because something
-   checks. Bug-ironing step: a human writing the destination is the fastest way to find out
-   whether the map is legible.
+4. **Goals: a human write that always lands, and a model write that lands once.** `Session >
+   Set goal…` (`setGoalPane`) and `--goal` are the human's and replace whatever the map holds;
+   the `ledger` tool may name the destination only on the call that creates the map. A pane
+   rather than a dialog because that is how this window already takes a line of text from a
+   human, and because a Cancel that is not "press escape and hope" needs somewhere to live.
+   `Loop.SetGoal` is a loop method rather than a bare store call so the cached copy the status
+   line reads moves with the row. Clearing a goal clears its authorship with it, and frees the
+   field for the model to name again.
 5. **The floor**, with the `deliverOwed` annotation, the status bar's
    `· 3/7 · 1.2k · awaiting you`, and the peak write. Small code, and
    it changes how a session *feels*, so it goes before the prompt rewrite.
@@ -604,20 +636,25 @@ sections; where they did, the section was rewritten rather than annotated.
    did the map look like at step 12" stays a transcript question; the map's job is *now*,
    and it carries `abandoned` precisely so that the dead trails are the part that never
    gets dropped.
-2. **Clarification only; visibility is enough.** No `revision` counter, no approval stamp,
-   and — better than either — no writable field that means *the destination*: §2.5 gives
-   `objective` a single author, the human, and the model's clarified reading goes in
-   `condition`. A re-scoped goal therefore has to be said out loud rather than slipped into
-   the map. If drift turns out to matter in practice, a version counter is the cheapest
-   thing here to add later.
+2. **Clarification only; visibility is enough.** Rewritten, because the guarantee was right
+   and the premise was not. The answer was "no writable field that means *the destination*",
+   on the argument that a goal the model cannot write cannot be quietly re-scoped - and that
+   guarantee is worth exactly what it was when it was written. What was wrong is that a
+   top-level opening message is not a stated destination, so the harness seed made the
+   field's author a fiction and the model's one legitimate act, recording what the session is
+   actually for, impossible. `objective` is now writable once and immutable after: a session
+   whose human never named a goal can hold one, and a re-scope still has to be said out loud.
+   If drift turns out to matter in practice, a version counter is the cheapest thing here to
+   add later.
 3. **`done` carries a note too.** The answer with the widest reach: it is what makes
    answer 1 work, since a bare `done` records that work happened and says nothing about what
    is now true. Hence `note`'s two duties (§2.4) and sufficiency as an explicit requirement
    (§4.2). Still not validated — a `done` with no note is a prompt problem, not a rejected
    call (§3).
 4. **One map per session.** A subagent's opening prompt already carries its goal,
-   constraints, seed information and suggested avenues of attack, so its map is seeded from
-   those bytes with the author already stamped (§1): no parent→child copy, and no child
+   constraints, seed information and suggested avenues of attack - so the child reads its
+   destination out of those bytes and writes it itself, on the call that creates its map,
+   with the authorship saying the child wrote it (§1). No parent→child copy, and no child
    session per objective. `parent_id` and `root_id` stay unused by this feature. A long
    conversation containing several problems is one map with items added and abandoned, and
    the human is the one who notices when the destination stops matching the route.

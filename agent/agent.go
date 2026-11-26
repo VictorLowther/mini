@@ -304,12 +304,12 @@ type Loop struct {
 	// and a prompt that cannot say who is waiting is how a human approves a
 	// subagent's command believing it was their own (§5.5).
 	Origin string
-	// Goal is the destination as the human stated it, from --goal. It outranks
-	// the seed from the opening task because a goal typed on purpose is not the
-	// same thing as whatever the first message happened to say
-	// (docs/polya-rewrite.md §2.5). It is the only writer of the map's objective
-	// besides the window's own command, and the `ledger` tool has no field for
-	// it, which is the whole of "clarification only".
+	// Goal is the destination as the human stated it, from --goal. It is the one
+	// write the map takes before the model has acted, and it lands over anything
+	// already there: one-shot constrains the tool and not the author, so a goal
+	// typed on purpose is never something the model has to be beaten to
+	// (docs/polya-rewrite.md §2.5, as amended). The `ledger` tool may name the
+	// same field, but only on the call that creates the map.
 	Goal string
 	// Spawner is the host seam the subagent tools need: the loop is not allowed
 	// to know what a session is, in the same way it is not allowed to know what
@@ -363,8 +363,15 @@ type Loop struct {
 	// prompt preview, a parent building a child's variables), and swapping one
 	// exported field under both is the race that split already caused once.
 	skillsLive *skills.Set
-	mu         sync.Mutex
-	cancelTurn context.CancelFunc
+	// goalPending arms the boundary notice that tells the model the human has
+	// just changed the destination. Set from the UI goroutine by Loop.SetGoal and
+	// by loadLedger for --goal, and consumed once at the next step boundary, so
+	// two goal edits inside one turn are one notice - the map already holds the
+	// latest words and the notice quotes nothing. Guarded by ledgerMu, which is
+	// the lock every other piece of map state is under.
+	goalPending bool
+	mu          sync.Mutex
+	cancelTurn  context.CancelFunc
 	// paused is non-nil while the session is held at a step boundary; closing it
 	// releases the wait. pauseMu guards the pointer only - a waiter holds its own
 	// copy, so a Pause racing an Unpause cannot strand a second waiter on a
@@ -1908,7 +1915,7 @@ func (l *Loop) Run(ctx context.Context, task string, kwargs ...map[string]any) (
 	l.manualCompact = false
 	l.mutated = false
 	l.checkWindowParams()
-	l.loadLedger(task)
+	l.loadLedger()
 	l.mu.Lock()
 	l.start = time.Now()
 	l.extraVars = runExtra
@@ -1964,6 +1971,12 @@ func (l *Loop) Run(ctx context.Context, task string, kwargs ...map[string]any) (
 		// rendered is reported the same way — appended, never edited into the
 		// cached prefix — and only when something actually moved.
 		l.addMessages(l.skillsNotice()...)
+		// A destination the human set from the window is the one map write the
+		// model cannot see coming: it lands in the store on another goroutine,
+		// and nothing in the transcript quotes it. So the change asks the model
+		// to go and read the map, appended here like every other notice and
+		// never edited into the cached prefix.
+		l.addMessages(l.goalNotice()...)
 
 		stepCtx, cancel := context.WithCancel(ctx)
 		l.setCancelTurn(cancel)

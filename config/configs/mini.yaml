@@ -86,6 +86,13 @@ agent:
     because it is the only thing your parent will see, and it cannot ask you to
     elaborate without starting you over.
 
+    Your opening prompt is your destination, and the map starts without one: name
+    it in `objective` on your first `ledger` call, in your parent's words or closer
+    ones of your own. That field is accepted only on the call that creates the route
+    and refused with a note afterwards, so write the task as you were given it - not
+    the narrower thing you settle on halfway through, which is a change of
+    destination your parent would have to agree to rather than a line you can edit.
+
     A response with no tool call ends the task only when nothing you started may
     still report. If you backgrounded work, read what came back before you finish:
     you will be told when each one ends, and reporting around a job still running

@@ -662,3 +662,49 @@ func TestShippedPromptWorksProblemsNotCodebases(t *testing.T) {
 		t.Errorf("the format-error guidance still describes one tool:\n%s", fe)
 	}
 }
+
+// TestPromptTellsAChildToOpenAMap is what replaced the seed. A child's map starts
+// empty like everyone else's now, so the thing that makes it name its destination
+// has to be the prompt the child opens with, and not a copy of its task written by
+// the harness into a field the child can then never use.
+func TestPromptTellsAChildToOpenAMap(t *testing.T) {
+	render := func(set model.ToolSet) string {
+		t.Helper()
+		m, err := config.Embedded("mini")
+		if err != nil {
+			t.Fatal(err)
+		}
+		l := newLoop(t, &model.Deterministic{}, &env.Local{})
+		l.Cfg = ConfigFromMap(config.Sub(m, "agent"))
+		l.Tools = set
+		sys, err := l.render("system_template", l.Cfg.SystemTemplate)
+		if err != nil {
+			t.Fatalf("render: %v", err)
+		}
+		return strings.Join(strings.Fields(sys), " ")
+	}
+	top, sub := render(model.TopLevelTools()), render(model.SubagentTools())
+
+	for _, want := range []string{
+		"Your opening prompt is your destination",
+		"name it in `objective` on your first `ledger` call",
+		"accepted only on the call that creates the route",
+		"not the narrower thing you settle on halfway through",
+	} {
+		if !strings.Contains(sub, want) {
+			t.Errorf("a child is not told to open its map: missing %q", want)
+		}
+	}
+	// A top-level session is not told any of this in prose. The one-shot rule is
+	// the `objective` field's own description, and the same constraint written in
+	// two places is the drift §8's one-home rule exists to prevent - which is also
+	// why the seed's replacement is child-specific text rather than a new section.
+	for _, gone := range []string{
+		"Your opening prompt is your destination",
+		"accepted only on the call that creates the route",
+	} {
+		if strings.Contains(top, gone) {
+			t.Errorf("the child's guidance leaked into every session: %q", gone)
+		}
+	}
+}

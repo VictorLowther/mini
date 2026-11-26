@@ -230,6 +230,13 @@ const (
 	// answer - the survey found no peer with a model-writable `verified` status
 	// for the reason given there.
 	KindLookBack = "LookBack"
+	// KindGoalUpdate is the human naming or clearing this session's destination
+	// while it is running. The map holds their words and nothing in the
+	// conversation does, so the change itself sends the model to read it
+	// (agent/ledger.go, goalNotice) rather than quoting a second copy of the
+	// destination into the transcript: the objective keeps one home, and a
+	// session that reads the map also learns who set it and what the route is.
+	KindGoalUpdate = "GoalUpdate"
 	// KindCancelled is a run whose context ended - the human quit, the window
 	// closed, a parent ended the child. It is not a failure, and it is not the
 	// same event as an interruption of one turn: the run is over, and nothing
@@ -283,6 +290,12 @@ const (
 	// and the alternative is a card parsing the notice back apart - which would put the
 	// notice's format in a second package, exactly as with ReadCardKey.
 	SkillsUpdateNamesKey = "skills_update_names"
+	// GoalUpdateSetKey says which half of the event a KindGoalUpdate message
+	// reports: true when the human named a destination, false when they cleared
+	// it. The card needs the difference to say "Goal set" rather than "Goal
+	// cleared", and deriving it from the notice's prose is parsing a sentence in
+	// a second package.
+	GoalUpdateSetKey = "goal_set"
 	// LedgerCardKey holds the map's collapsed card line, model.Ledger.CardLine,
 	// for the same reason ReadCardKey exists: the alternative is a card parsing
 	// the observation back apart, which puts the render's format in a second
@@ -503,12 +516,18 @@ var JOBS_TOOL = map[string]any{
 
 // LEDGER_TOOL records the session's map. The shape of what the model may write
 // is the whole design decision, so it is worth being explicit about what is
-// *missing* from this schema: there is no `objective` field, because the
-// destination is the human's to set, and there is no `looked` field, because a
-// check the model can mark done is a claim rather than a check
-// (docs/polya-rewrite.md §2.5, §6). Enforcing that by absence is why there is no
-// revision counter, no approval stamp and no validation rule anywhere in this
-// feature - the tool simply has no path to either field.
+// *missing*: there is no `looked` field, because a check the model can mark done
+// is a claim rather than a check (docs/polya-rewrite.md §6).
+//
+// `objective` used to be missing too, on the argument that a destination the
+// model cannot write cannot be re-scoped quietly (§2.5, §12.2). That held only
+// while the harness wrote the field itself from the opening task - and a top-level
+// task is an initial human input, not necessarily a goal, so the seed put words in
+// the map that nobody had agreed to and left the model no way to record a
+// destination at all. It is present now, and writable exactly once: Apply takes it
+// only while the map holds none. Immutability moved from "no path to the field"
+// into the one place that can see the stored map, which is the whole reason there
+// is still no revision counter, no approval stamp and no validation rule here.
 var LEDGER_TOOL = map[string]any{
 	"type": "function",
 	"function": map[string]any{
@@ -531,6 +550,10 @@ var LEDGER_TOOL = map[string]any{
 		"parameters": map[string]any{
 			"type": "object",
 			"properties": map[string]any{
+				"objective": map[string]any{
+					"type":        "string",
+					"description": "The destination this session is working toward, in a line or two. Accepted ONLY on the call that creates the map: the field is refused with a note once the map holds an objective, and only the human can change or clear it after that, so say it once you have something actionable and never to revise it. Omit it entirely while the destination is still unclear - a top-level opening message is a starting point, not a goal, and it may take a round or two with the human to know what the deliverable is; refine `condition`, which is yours and amendable, until then. A goal the human named with --goal or Session > Set goal already occupies the field, and outranks your reading of the task.",
+				},
 				"items": map[string]any{
 					"type":        "array",
 					"description": "The whole route, in order, replacing what is stored.",

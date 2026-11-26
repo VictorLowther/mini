@@ -256,6 +256,13 @@ func mockSamples() []mockCard {
 		{kind: "user", subtype: model.KindSkillsUpdate,
 			text:  "<system-notice id=\"skills\">\nThe skill list changed since this session started.\n\nNow available:\n- afero: Go file I/O behind an interface\n- wails: desktop apps in Go",
 			short: []string{"Skills Updated: afero, wails"}},
+		// The human named a destination in the goal pane and the harness sent the
+		// model to read the map. The card says which of the two happened and quotes
+		// neither: the objective lives on the map card, and the prose the model was
+		// handed is one press away.
+		{kind: "user", subtype: model.KindGoalUpdate,
+			text:  "<system-notice id=\"goal\">\nThe human has just set this session's destination from the window. Their words are in the map and nowhere else in this conversation, so call `ledger` before your next step...\n</system-notice>",
+			short: []string{"Goal set \u2014 the model was sent to read the map"}},
 		{kind: "assistant",
 			reasoning: "The fills were five pale tints. Turn them into outlines and the interior still has to stay opaque, because the scroll paints stand-in rectangles under a row.",
 			text:      "The report is `docs/ux-audit-2026-11.md` - 548 lines.\n\nWhat it holds, in short:\n\n- **section 1** four owners, two front ends, one seam\n- **section 7** is where nothing will catch you\n\n```go\nsh.StrokeColor = bubbleOutline(label)\nsh.StrokeWidth = bubbleStrokeWidth(w)\n```\n\nThe hues stay; the intensity goes up.",

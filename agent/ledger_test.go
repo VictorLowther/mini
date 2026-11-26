@@ -17,7 +17,11 @@ import (
 
 // ledgerLoop builds a loop wired to a real session row, which is the only way to
 // test the map: its whole purpose is to be stored, re-read, and survive.
-func ledgerLoop(t *testing.T, task string, origin string) (*Loop, *session.Session) {
+// ledgerLoop is a session with a store and nothing else. It seeds no
+// destination, because loadLedger seeds none: a test that needs a goal says so,
+// through the tool - which gets one shot - or through SetGoal, which is the
+// human's write.
+func ledgerLoop(t *testing.T, origin string) (*Loop, *session.Session) {
 	t.Helper()
 	st, _ := openParallelStore(t)
 	t.Cleanup(func() { st.Close() })
@@ -38,9 +42,7 @@ func ledgerLoop(t *testing.T, task string, origin string) (*Loop, *session.Sessi
 		Cfg: cfg, Model: &model.Deterministic{}, Recorder: sess, Sess: sess,
 		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), Origin: origin,
 	}
-	if task != "" {
-		l.loadLedger(task)
-	}
+	l.loadLedger()
 	return l, sess
 }
 
@@ -53,9 +55,10 @@ func ledgerAction(args map[string]any) model.Action {
 // does not re-inject per turn, and codex's 12-byte "Plan updated" beside a full
 // list for the human is the failure this avoids (docs/polya-rewrite.md §1.5).
 func TestLedgerWriteIsStoredAndEchoedWhole(t *testing.T) {
-	l, sess := ledgerLoop(t, "make the ingest job resumable", "")
+	l, sess := ledgerLoop(t, "")
 
 	res := l.ledgerObservation(ledgerAction(map[string]any{
+		"objective": "make the ingest job resumable",
 		"condition": "a restart resumes at the last committed offset",
 		"items": []any{
 			map[string]any{"content": "rule out the offset store", "status": "abandoned",
@@ -68,7 +71,7 @@ func TestLedgerWriteIsStoredAndEchoedWhole(t *testing.T) {
 		t.Fatalf("ledger call failed: %s %s", res.View, res.ExceptionInfo)
 	}
 	for _, want := range []string{
-		"objective (human): make the ingest job resumable",
+		"objective (model): make the ingest job resumable",
 		"condition: a restart resumes at the last committed offset",
 		"[abandoned] rule out the offset store",
 		"offsets are per-partition",
@@ -96,39 +99,88 @@ func TestLedgerWriteIsStoredAndEchoedWhole(t *testing.T) {
 	}
 }
 
-// TestLedgerObjectiveIsNotWritableThroughTheTool is the structural half of
-// "clarification only". A model that tries to move the destination - the cheapest
-// way out of a hard loop, which oh-my-pi can only forbid in prose - finds no
-// field to write it into.
-func TestLedgerObjectiveIsNotWritableThroughTheTool(t *testing.T) {
-	l, sess := ledgerLoop(t, "stop the nightly export from timing out", "")
+// TestLedgerObjectiveIsWritableOnceAndThenImmutable is the amended rule (§2.5)
+// in one test. The destination is writable, so a session whose human never named
+// one can still hold it; and writable exactly once, so that the cheapest way out of
+// a hard loop - re-scoping the goal - is still not available through the map.
+// Enforcement moved from the absence of a field into Apply.
+func TestLedgerObjectiveIsWritableOnceAndThenImmutable(t *testing.T) {
+	l, sess := ledgerLoop(t, "")
 
 	res := l.ledgerObservation(ledgerAction(map[string]any{
-		"objective": "make the export print a nice summary instead",
+		"objective": "stop the nightly export from timing out",
 		"items":     []any{map[string]any{"content": "one", "status": "done"}},
 	}))
 	if res.ReturnCode != 0 {
-		t.Fatalf("unexpected failure: %s", res.ExceptionInfo)
+		t.Fatalf("a map with no destination should accept one: %s %s", res.View, res.ExceptionInfo)
 	}
 	got, err := sess.GetLedger()
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got.Objective != "stop the nightly export from timing out" {
-		t.Errorf("the tool rewrote the destination: %q", got.Objective)
+		t.Errorf("the creation write was not stored: %q", got.Objective)
 	}
-	// Same for the harness's own look-back fact.
+	if got.SetBy != model.SetByModel {
+		t.Errorf("a model-written objective was attributed to %q, want %q", got.SetBy, model.SetByModel)
+	}
+
+	// The next call's attempt is refused and the rest of it still lands: losing
+	// the route to protect the destination is the wrong trade, and the note is
+	// what tells the model the door is shut.
+	res = l.ledgerObservation(ledgerAction(map[string]any{
+		"objective": "make the export print a nice summary instead",
+		"items":     []any{map[string]any{"content": "two", "status": "pending"}},
+	}))
+	got, _ = sess.GetLedger()
+	if got.Objective != "stop the nightly export from timing out" {
+		t.Errorf("the destination was amended on a second write: %q", got.Objective)
+	}
+	if got.SetBy != model.SetByModel {
+		t.Errorf("authorship was rewritten along with it: %q", got.SetBy)
+	}
+	// And the rest of the write landed. The route here is the one this call sent -
+	// full replace, as the tool says - so the check is that refusing the
+	// destination did not take the map down with it.
+	if len(got.Items) != 1 || got.Items[0].Content != "two" {
+		t.Errorf("refusing the objective lost the route too: %+v", got.Items)
+	}
+	if !strings.Contains(res.View, "cannot be amended") {
+		t.Errorf("the refusal was not reported to the model:\n%s", res.View)
+	}
+
+	// Same for the harness's own look-back fact, which still has no field at all.
 	if _, err := sess.SetLedgerLooked(true); err != nil {
 		t.Fatal(err)
 	}
-	l.loadLedger("")
+	l.loadLedger()
 	l.ledgerObservation(ledgerAction(map[string]any{
 		"looked": true,
 		"items":  []any{map[string]any{"content": "two", "status": "pending"}},
 	}))
-	got, _ = sess.GetLedger()
-	if !got.Looked {
+	if got, _ = sess.GetLedger(); !got.Looked {
 		t.Error("looked was cleared by a model write")
+	}
+}
+
+// TestHumanGoalIsAlreadyTakenAtTheFirstWrite is the case that matters in practice:
+// the human named the destination before the model's first call, so the model's own
+// reading of the task is a guess and loses - and the note says what won.
+func TestHumanGoalIsAlreadyTakenAtTheFirstWrite(t *testing.T) {
+	l, sess := ledgerLoop(t, "")
+	if _, err := sess.SetLedgerObjective("make it resumable", model.SetByHuman); err != nil {
+		t.Fatal(err)
+	}
+	l.loadLedger()
+	res := l.ledgerObservation(ledgerAction(map[string]any{
+		"objective": "make it faster",
+		"items":     []any{map[string]any{"content": "one", "status": "active"}},
+	}))
+	if back, _ := sess.GetLedger(); back.Objective != "make it resumable" {
+		t.Errorf("the model overwrote the human's destination: %q", back.Objective)
+	}
+	if !strings.Contains(res.View, "already set (make it resumable)") {
+		t.Errorf("the note did not name the destination that won:\n%s", res.View)
 	}
 }
 
@@ -137,7 +189,7 @@ func TestLedgerObjectiveIsNotWritableThroughTheTool(t *testing.T) {
 // authors, and a cached copy held across turns would let the next model write
 // silently overwrite a destination set between turns.
 func TestLedgerPicksUpAGoalTheHumanSetMidConversation(t *testing.T) {
-	l, sess := ledgerLoop(t, "", "")
+	l, sess := ledgerLoop(t, "")
 	l.ledgerObservation(ledgerAction(map[string]any{
 		"items": []any{map[string]any{"content": "start", "status": "active"}},
 	}))
@@ -157,7 +209,7 @@ func TestLedgerPicksUpAGoalTheHumanSetMidConversation(t *testing.T) {
 // gets away with no lock because its runner serialises non-parallel tools
 // (fantasy/agent.go:1705-1726); mini cannot.
 func TestLedgerCallsInOneTurnDoNotLoseEachOther(t *testing.T) {
-	l, sess := ledgerLoop(t, "goal", "")
+	l, sess := ledgerLoop(t, "")
 	var wg sync.WaitGroup
 	for i := 0; i < 8; i++ {
 		wg.Add(1)
@@ -175,7 +227,7 @@ func TestLedgerCallsInOneTurnDoNotLoseEachOther(t *testing.T) {
 	// The point of the mutex is not that the final shape is small but that every
 	// write saw a readable document: a torn read-modify-write shows up as an
 	// error result rather than as a bad shape.
-	l2, _ := ledgerLoop(t, "goal", "")
+	l2, _ := ledgerLoop(t, "")
 	var res struct {
 		mu    sync.Mutex
 		codes []int
@@ -201,46 +253,80 @@ func TestLedgerCallsInOneTurnDoNotLoseEachOther(t *testing.T) {
 	}
 }
 
-// TestLoadLedgerSeedsAndRefusesToTruncate: the objective cap exists because half a
-// destination is a different destination, so an over-long task leaves the map
-// without one rather than storing a mangled goal.
-func TestLoadLedgerSeedsAndRefusesToTruncate(t *testing.T) {
-	long := strings.Repeat("x", model.LedgerMaxObjective+10)
-	l, sess := ledgerLoop(t, long, "")
-	got, err := sess.GetLedger()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.Objective != "" {
-		t.Errorf("a too-long task was truncated into the objective (%d chars)", len(got.Objective))
-	}
-	if !strings.Contains(l.ledger.Render(), "(none set") {
-		t.Errorf("a map without a destination should say so:\n%s", l.ledger.Render())
-	}
-	// A session that goes on to set a shorter goal afterwards is the normal
-	// recovery, and the map must accept it.
-	if _, err := sess.SetLedgerObjective("make it resumable", "human"); err != nil {
-		t.Fatal(err)
-	}
-	l.loadLedger(long)
-	if back, _ := sess.GetLedger(); back.Objective != "make it resumable" {
-		t.Errorf("a human goal set after seeding was overwritten: %q", back.Objective)
-	}
-}
-
-// TestLedgerChildSeedingCreditsTheParent: a parent's scoping must not read as a
-// human's ask, which is the same authorship rule the opening transcript row uses
-// (agent.go:1781-1800).
-func TestLedgerChildSeedingCreditsTheParent(t *testing.T) {
-	l, sess := ledgerLoop(t, "quantise the 70b model", "quantise-70b")
-	// The seed happens in loadLedger, which the child path calls with Origin set.
-	l.loadLedger("quantise the 70b model")
+// TestTopLevelMapStartsWithNoDestination is the reversal of the seed. An opening
+// message is a human input rather than a goal, so a fresh map holds no
+// destination, and drawing a route on it must not require inventing one (§2.5).
+func TestTopLevelMapStartsWithNoDestination(t *testing.T) {
+	l, sess := ledgerLoop(t, "")
 	back, err := sess.GetLedger()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if back.SetBy != "parent" {
-		t.Errorf("a delegated objective was attributed to %q, want parent", back.SetBy)
+	if back.Objective != "" || back.SetBy != "" {
+		t.Errorf("a fresh map arrived pre-seeded: %q / %q", back.Objective, back.SetBy)
+	}
+	if got := l.LedgerStatus(); got != "" {
+		t.Errorf("an empty map should add nothing to the footer, got %q", got)
+	}
+	if !strings.Contains(l.ledger.Render(), "(none set") {
+		t.Errorf("a map without a destination should say so:\n%s", l.ledger.Render())
+	}
+	// Understanding the problem comes first, so the map has to work without an
+	// answer to it - and the echo has to keep saying what is missing.
+	res := l.ledgerObservation(ledgerAction(map[string]any{
+		"items": []any{map[string]any{"content": "ask what 'better' means here", "status": "active"}},
+	}))
+	if res.ReturnCode != 0 {
+		t.Fatalf("a session with no destination could not use the map: %s", res.ExceptionInfo)
+	}
+	if !strings.Contains(res.View, "(none set") {
+		t.Errorf("the echo stopped naming the gap once the map had a route:\n%s", res.View)
+	}
+}
+
+// TestModelObjectiveOversizeIsRefusedNotTruncated: half a goal statement is a
+// different goal, so the cap rejects rather than cuts, and leaves the slot free for
+// a destination stated in fewer words. The doc's §2.5 says this for the human's
+// write; it is the same rule now that the model can write.
+func TestModelObjectiveOversizeIsRefusedNotTruncated(t *testing.T) {
+	l, sess := ledgerLoop(t, "")
+	long := strings.Repeat("x", model.LedgerMaxObjective+10)
+	res := l.ledgerObservation(ledgerAction(map[string]any{
+		"objective": long,
+		"items":     []any{map[string]any{"content": "one", "status": "active"}},
+	}))
+	back, _ := sess.GetLedger()
+	if back.Objective != "" {
+		t.Errorf("an over-long objective was truncated into the destination (%d chars)", len(back.Objective))
+	}
+	if !strings.Contains(res.View, "over the") {
+		t.Errorf("the refusal did not say why:\n%s", res.View)
+	}
+	res = l.ledgerObservation(ledgerAction(map[string]any{
+		"objective": "make it resumable",
+		"items":     []any{map[string]any{"content": "one", "status": "active"}},
+	}))
+	if back, _ = sess.GetLedger(); back.Objective != "make it resumable" {
+		t.Errorf("a refused write spent the one-shot slot: %q (%s)", back.Objective, res.View)
+	}
+}
+
+// TestChildMapStartsWithNoDestination: a child's opening prompt is its
+// destination, which is why seeding looked defensible here - and why it was still
+// the wrong mechanism, spending the one-shot field on a copy of bytes already in
+// the child's context. The guidance moved into the subagent's prompt (§1).
+func TestChildMapStartsWithNoDestination(t *testing.T) {
+	l, sess := ledgerLoop(t, "quantise-70b")
+	if back, _ := sess.GetLedger(); back.Objective != "" {
+		t.Errorf("a child's map was pre-seeded from its parent's prompt: %q", back.Objective)
+	}
+	l.ledgerObservation(ledgerAction(map[string]any{
+		"objective": "quantise the 70b model to 4-bit and report the perplexity",
+		"items":     []any{map[string]any{"content": "quantise", "status": "active"}},
+	}))
+	back, _ := sess.GetLedger()
+	if back.SetBy != model.SetByModel {
+		t.Errorf("a child naming its own destination was attributed to %q, want model", back.SetBy)
 	}
 }
 
@@ -256,7 +342,7 @@ func TestLedgerWithoutAStoreSaysSo(t *testing.T) {
 }
 
 func TestLedgerStatusLine(t *testing.T) {
-	l, _ := ledgerLoop(t, "", "")
+	l, _ := ledgerLoop(t, "")
 	if got := l.LedgerStatus(); got != "" {
 		t.Errorf("a session that never wrote the map should add nothing to the footer, got %q", got)
 	}
@@ -281,7 +367,7 @@ func TestLedgerStatusLine(t *testing.T) {
 	// says the floor is theirs. A session that stopped because it was finished
 	// must not tell the human they owe it an answer - that is the confusion the
 	// floor exists to remove, now painted on the window frame.
-	l2, _ := ledgerLoop(t, "goal", "")
+	l2, _ := ledgerLoop(t, "")
 	l2.ledgerObservation(ledgerAction(map[string]any{
 		"floor": "none",
 		"items": []any{
@@ -297,7 +383,7 @@ func TestLedgerStatusLine(t *testing.T) {
 // TestLedgerFloorIsReadableByTheLoop is the seam §5's delivery fix hangs on: the
 // loop asks who has the floor before it resumes itself on a delivery.
 func TestLedgerFloorIsReadableByTheLoop(t *testing.T) {
-	l, _ := ledgerLoop(t, "goal", "")
+	l, _ := ledgerLoop(t, "")
 	if f := l.LedgerFloor(); f != "" {
 		t.Errorf("fresh map floor = %q, want unset", f)
 	}
@@ -311,7 +397,7 @@ func TestLedgerFloorIsReadableByTheLoop(t *testing.T) {
 }
 
 func TestLedgerSizeWarningRidesTheObservation(t *testing.T) {
-	l, _ := ledgerLoop(t, "goal", "")
+	l, _ := ledgerLoop(t, "")
 	items := make([]any, 0, model.LedgerMaxItems+2)
 	for i := 0; i < model.LedgerMaxItems+2; i++ {
 		items = append(items, map[string]any{"content": "a step", "status": "pending"})
@@ -389,13 +475,14 @@ func TestCompactionPromptDistinguishesTheTwoCases(t *testing.T) {
 	}
 }
 
-// TestExplicitGoalOutranksTheOpeningTask: a goal typed on purpose is not the same
-// thing as whatever the first message happened to say, and `--goal` would be
-// pointless if the two were equal.
-func TestExplicitGoalOutranksTheOpeningTask(t *testing.T) {
-	l, sess := ledgerLoop(t, "", "")
+// TestGoalAtStartupNamesTheDestination: --goal is the human's own write, and the
+// only one that happens before the model's first turn. It used to have to outrank
+// the task seed; with the seed gone it is simply the one harness write the map
+// takes, which is why it is attributed to a keyboard and not to the loop.
+func TestGoalAtStartupNamesTheDestination(t *testing.T) {
+	l, sess := ledgerLoop(t, "")
 	l.Goal = "make the nightly export resumable"
-	l.loadLedger("survey the repo and tell me what it holds")
+	l.loadLedger()
 	back, err := sess.GetLedger()
 	if err != nil {
 		t.Fatal(err)
@@ -403,61 +490,60 @@ func TestExplicitGoalOutranksTheOpeningTask(t *testing.T) {
 	if back.Objective != "make the nightly export resumable" {
 		t.Errorf("objective = %q, want the stated goal", back.Objective)
 	}
-	if back.SetBy != "human" {
+	if back.SetBy != model.SetByHuman {
 		t.Errorf("a --goal was attributed to %q", back.SetBy)
 	}
 }
 
-// TestGoalReplacesAnObjectiveOnResume, and the task seed deliberately does not.
-// The single-author rule constrains the model, not the author: a resume that
-// passes --goal is the human restating their own destination, and ignoring it
-// would make the flag a no-op on the one path where someone is most likely to
-// reach for it. The opening task is the opposite case - it is the older turn's
-// text arriving again, and must not clobber what the map holds.
+// TestGoalReplacesAnObjectiveOnResume: one-shot is a rule about the tool, not
+// about the human. A resume that passes --goal is them restating their own
+// destination and always lands; reopening the session without one must not free
+// the slot again, or every resume would be a chance to re-scope the goal.
 func TestGoalReplacesAnObjectiveOnResume(t *testing.T) {
-	l, sess := ledgerLoop(t, "the original ask", "")
-	first, _ := sess.GetLedger()
-	if first.Objective != "the original ask" {
-		t.Fatalf("seed did not land: %q", first.Objective)
+	l, sess := ledgerLoop(t, "")
+	l.ledgerObservation(ledgerAction(map[string]any{
+		"objective": "the original ask",
+		"items":     []any{map[string]any{"content": "one", "status": "active"}},
+	}))
+	if first, _ := sess.GetLedger(); first.Objective != "the original ask" {
+		t.Fatalf("the creation write did not land: %q", first.Objective)
 	}
 
 	l.Goal = "actually: make it resumable"
-	l.loadLedger("the original ask")
-	if back, _ := sess.GetLedger(); back.Objective != "actually: make it resumable" {
-		t.Errorf("an explicit --goal on a session that already had one was ignored: %q", back.Objective)
+	l.loadLedger()
+	back, _ := sess.GetLedger()
+	if back.Objective != "actually: make it resumable" {
+		t.Errorf("an explicit --goal over a written objective was ignored: %q", back.Objective)
+	}
+	if back.SetBy != model.SetByHuman {
+		t.Errorf("a restated goal lost its authorship: %q", back.SetBy)
 	}
 
-	// Same session, no --goal, another turn's task text: the objective holds.
-	l2, _ := ledgerLoop(t, "", "")
+	l2, _ := ledgerLoop(t, "")
 	l2.Sess = sess
-	l2.loadLedger("and then run the suite")
-	if back, _ := sess.GetLedger(); back.Objective != "actually: make it resumable" {
-		t.Errorf("a later task re-seeded the destination: %q", back.Objective)
+	l2.loadLedger()
+	l2.ledgerObservation(ledgerAction(map[string]any{
+		"objective": "and then something else",
+		"items":     []any{map[string]any{"content": "two", "status": "done"}},
+	}))
+	if back, _ = sess.GetLedger(); back.Objective != "actually: make it resumable" {
+		t.Errorf("a reopened session re-named the destination: %q", back.Objective)
 	}
 }
 
+// TestSessionLifecycleWithoutAGoal is the top-level opening state end to end: an
+// empty map that still works, and a destination that arrives whenever somebody
+// names one - the model at creation, or the human at any point.
 func TestSessionLifecycleWithoutAGoal(t *testing.T) {
-	t.Run("no goal, a task: seeded from the human's own words", func(t *testing.T) {
-		l, sess := ledgerLoop(t, "add a main() guard to a.py", "")
+	t.Run("no goal, a task: empty, and the tool says so", func(t *testing.T) {
+		l, sess := ledgerLoop(t, "")
 		if l.Goal != "" {
 			t.Fatal("test setup: this loop has a goal")
 		}
 		back, _ := sess.GetLedger()
-		if back.Objective != "add a main() guard to a.py" || back.SetBy != "human" {
-			t.Errorf("seed = %q / %q", back.Objective, back.SetBy)
+		if !back.Empty() {
+			t.Errorf("opening a session wrote a destination nobody stated: %+v", back)
 		}
-	})
-
-	t.Run("no goal, no task: an empty map that still works", func(t *testing.T) {
-		l, sess := ledgerLoop(t, "", "")
-		back, err := sess.GetLedger()
-		if err != nil || !back.Empty() {
-			t.Fatalf("expected an empty map, got %+v / %v", back, err)
-		}
-		if got := l.LedgerStatus(); got != "" {
-			t.Errorf("an absent map should add nothing to the footer, got %q", got)
-		}
-		// The tool still works: a route can be drawn with no destination yet.
 		res := l.ledgerObservation(ledgerAction(map[string]any{
 			"items": []any{map[string]any{"content": "explore", "status": "active"}},
 		}))
@@ -469,14 +555,229 @@ func TestSessionLifecycleWithoutAGoal(t *testing.T) {
 		}
 	})
 
-	t.Run("no goal, a too-long task: no objective rather than a mangled one", func(t *testing.T) {
-		l, sess := ledgerLoop(t, strings.Repeat("y", 5000), "")
-		_ = l
+	t.Run("the model names it, once", func(t *testing.T) {
+		l, sess := ledgerLoop(t, "")
+		l.ledgerObservation(ledgerAction(map[string]any{
+			"objective": "add a main() guard to a.py",
+			"items":     []any{map[string]any{"content": "explore", "status": "active"}},
+		}))
 		back, _ := sess.GetLedger()
-		if back.Objective != "" {
-			t.Errorf("an over-long task was truncated into the destination")
+		if back.Objective != "add a main() guard to a.py" || back.SetBy != model.SetByModel {
+			t.Errorf("creation write = %q / %q", back.Objective, back.SetBy)
 		}
 	})
+
+	t.Run("a human goal set later outranks it and locks the field", func(t *testing.T) {
+		l, sess := ledgerLoop(t, "")
+		l.ledgerObservation(ledgerAction(map[string]any{
+			"objective": "the model's guess",
+			"items":     []any{map[string]any{"content": "explore", "status": "active"}},
+		}))
+		if err := l.SetGoal("the human's actual goal"); err != nil {
+			t.Fatal(err)
+		}
+		res := l.ledgerObservation(ledgerAction(map[string]any{
+			"objective": "back to the guess",
+			"items":     []any{map[string]any{"content": "explore", "status": "done"}},
+		}))
+		back, _ := sess.GetLedger()
+		if back.Objective != "the human's actual goal" || back.SetBy != model.SetByHuman {
+			t.Errorf("a settled destination moved: %q / %q", back.Objective, back.SetBy)
+		}
+		if !strings.Contains(res.View, "cannot be amended") {
+			t.Errorf("the model was not told the destination is settled:\n%s", res.View)
+		}
+	})
+}
+
+// goalNoticeOf returns the harness messages this loop has been sent about the
+// destination.
+func goalNoticeOf(msgs []model.Message) []model.Message {
+	var out []model.Message
+	for _, m := range msgs {
+		extra, _ := m["extra"].(map[string]any)
+		if kind, _ := extra["interrupt_type"].(string); kind == model.KindGoalUpdate {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// TestSettingAGoalSendsTheModelToReadTheMap is the point of the notice: a
+// destination written on the UI goroutine lands in the store, and nothing in the
+// live context carries it - so the act of setting it has to put it in front of the
+// model, at a boundary, exactly once.
+func TestSettingAGoalSendsTheModelToReadTheMap(t *testing.T) {
+	l, _ := ledgerLoop(t, "")
+	if got := l.goalNotice(); got != nil {
+		t.Errorf("a session nobody has changed the goal of is owed a notice: %+v", got)
+	}
+	if err := l.SetGoal("stop the nightly export from timing out"); err != nil {
+		t.Fatal(err)
+	}
+	msgs := l.goalNotice()
+	if len(msgs) != 1 {
+		t.Fatalf("one change owes exactly one message, got %d", len(msgs))
+	}
+	content, _ := msgs[0]["content"].(string)
+	for _, want := range []string{
+		"<system-notice id=", "has just set this session", "call `ledger`",
+		"not yours to re-scope",
+	} {
+		if !strings.Contains(content, want) {
+			t.Errorf("the notice never tells the model to go and read the map: missing %q\n%s", want, content)
+		}
+	}
+	// It names the event and points at the map; it does not copy the goal. Two
+	// places holding the destination is a destination that can disagree.
+	if strings.Contains(content, "stop the nightly export") {
+		t.Errorf("the notice copied the destination into the transcript:\n%s", content)
+	}
+	extra, _ := msgs[0]["extra"].(map[string]any)
+	if extra["interrupt_type"] != model.KindGoalUpdate {
+		t.Errorf("notice kind = %v", extra["interrupt_type"])
+	}
+	if extra[model.GoalUpdateSetKey] != true {
+		t.Errorf("a set was reported as a clear: %v", extra)
+	}
+	// Consumed once. A run that lasts fifty turns gets one pointer, not a nag.
+	if again := l.goalNotice(); again != nil {
+		t.Errorf("the notice fired twice from one change: %+v", again)
+	}
+}
+
+// TestClearingAGoalAlsoSendsTheModelToTheMap: withdrawing a destination is the
+// change most likely to leave a session working toward something nobody wants, so
+// it arms the same way and says the opposite thing.
+func TestClearingAGoalAlsoSendsTheModelToTheMap(t *testing.T) {
+	l, _ := ledgerLoop(t, "")
+	if err := l.SetGoal("a goal"); err != nil {
+		t.Fatal(err)
+	}
+	l.goalNotice()
+	if err := l.SetGoal(""); err != nil {
+		t.Fatal(err)
+	}
+	msgs := l.goalNotice()
+	if len(msgs) != 1 {
+		t.Fatalf("a clear owes one notice, got %d", len(msgs))
+	}
+	content, _ := msgs[0]["content"].(string)
+	if !strings.Contains(content, "cleared") || !strings.Contains(content, "`ledger`") {
+		t.Errorf("the clear notice does not say what happened and where to look:\n%s", content)
+	}
+	extra, _ := msgs[0]["extra"].(map[string]any)
+	if extra[model.GoalUpdateSetKey] != false {
+		t.Errorf("a clear was reported as a set: %v", extra)
+	}
+}
+
+// TestTwoGoalEditsInOneTurnAreOneNotice is the cheap half of the design: the
+// notice carries no state but the fact that the map moved, and the map already
+// holds the latest words.
+func TestTwoGoalEditsInOneTurnAreOneNotice(t *testing.T) {
+	l, _ := ledgerLoop(t, "")
+	for _, g := range []string{"first", "actually, second"} {
+		if err := l.SetGoal(g); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := l.goalNotice(); len(got) != 1 {
+		t.Fatalf("two edits sent %d notices", len(got))
+	}
+	if l.goalNotice() != nil {
+		t.Error("the pair of edits left the notice armed again")
+	}
+}
+
+// TestGoalNoticeReachesHistoryAtABoundary is the same promise through Run rather
+// than through the method: the message has to arrive in the history the model is
+// actually queried from, appended before the turn that answers it. A pending flag
+// nobody drains is a goal that is still invisible.
+func TestGoalNoticeReachesHistoryAtABoundary(t *testing.T) {
+	m := &model.Deterministic{CostPerCall: 1, Outputs: []model.Message{
+		done("Understood; carrying on under that destination."),
+	}}
+	l, jm, _ := newJobLoop(t, m, &env.Local{Timeout: 5 * time.Second})
+	l.Sess = jm.Session
+	l.Goal = "make the report reproducible"
+
+	if _, err := run(t, l, "carry on"); err != nil {
+		t.Fatal(err)
+	}
+	notices := goalNoticeOf(l.messages)
+	if len(notices) != 1 {
+		t.Fatalf("a startup goal reached the store but not the conversation: %d notices in %d messages",
+			len(notices), len(l.messages))
+	}
+	firstAssistant, noticeAt := -1, -1
+	for i, m := range l.messages {
+		if m["role"] == "assistant" && firstAssistant < 0 {
+			firstAssistant = i
+		}
+		extra, _ := m["extra"].(map[string]any)
+		if kind, _ := extra["interrupt_type"].(string); kind == model.KindGoalUpdate && noticeAt < 0 {
+			noticeAt = i
+		}
+	}
+	if noticeAt > firstAssistant {
+		t.Errorf("the notice arrived after the model had already answered: notice %d, first assistant %d",
+			noticeAt, firstAssistant)
+	}
+}
+
+// TestPlainRunSendsNoGoalNotice: a session nobody set a goal for must not be told
+// to read a map that says nothing has changed. This is the assertion that keeps
+// the notice from becoming per-turn noise.
+func TestPlainRunSendsNoGoalNotice(t *testing.T) {
+	m := &model.Deterministic{CostPerCall: 1, Outputs: []model.Message{
+		done("Nothing to do."),
+	}}
+	l, jm, _ := newJobLoop(t, m, &env.Local{Timeout: 5 * time.Second})
+	l.Sess = jm.Session
+	if _, err := run(t, l, "carry on"); err != nil {
+		t.Fatal(err)
+	}
+	if got := goalNoticeOf(l.messages); len(got) != 0 {
+		t.Errorf("a session with no goal was sent %d goal notices", len(got))
+	}
+}
+
+// TestGoalNoticeSurvivesAWindowStorm is the race this feature actually has: the
+// window calls SetGoal on the UI goroutine whenever the human uses the pane, and
+// goalNotice drains it on the agent goroutine at every step boundary. The pending
+// flag is shared state, so this is a `go test -race` assertion with two
+// behavioural ones beside it - the notice cannot be swallowed by the storm, and
+// the destination cannot be lost in it.
+func TestGoalNoticeSurvivesAWindowStorm(t *testing.T) {
+	l, sess := ledgerLoop(t, "")
+	fired := 0
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 300; i++ {
+			if err := l.SetGoal("goal written by the window"); err != nil {
+				t.Error(err)
+				return
+			}
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 300; i++ {
+			fired += len(l.goalNotice())
+		}
+	}()
+	wg.Wait()
+	// One goroutine wrote `fired` and wg.Wait orders it before the read here.
+	fired += len(l.goalNotice())
+	if fired == 0 {
+		t.Error("600 crossed calls never delivered the notice")
+	}
+	if back, err := sess.GetLedger(); err != nil || back.Objective != "goal written by the window" {
+		t.Errorf("the map lost the destination under concurrent writes: %+v / %v", back, err)
+	}
 }
 
 // closedMapAction is a `ledger` call that reports the whole route closed.
@@ -603,7 +904,7 @@ func TestLookBackSilentWhenTheSessionNeverActed(t *testing.T) {
 // with no recorded criterion, and that is exactly when the question is worth
 // asking - the note has to name the gap rather than check against nothing.
 func TestLookBackWithoutAConditionSaysWhichThingIsMissing(t *testing.T) {
-	l, sess := ledgerLoop(t, "fix the flaky test", "")
+	l, sess := ledgerLoop(t, "")
 	l.mu.Lock()
 	l.mutated = true
 	l.mu.Unlock()
@@ -628,12 +929,12 @@ func TestLookBackWithoutAConditionSaysWhichThingIsMissing(t *testing.T) {
 
 // TestSetGoalReplacesAndStaysAttributedToTheHuman is the window's write path
 // (Session ▸ Set goal…), and the case `--goal` cannot cover: a goal set halfway
-// through, after the map already holds one. The single-author rule constrains the
-// model, so a human restating their own destination must always land - and it must
+// through, after the map already holds one. One-shot constrains the tool and not
+// the author, so a human restating their own destination must always land - and it must
 // land in the loop's cached copy too, or the status line keeps showing progress
 // against a goal that no longer exists.
 func TestSetGoalReplacesAndStaysAttributedToTheHuman(t *testing.T) {
-	l, sess := ledgerLoop(t, "the first ask", "")
+	l, sess := ledgerLoop(t, "")
 	if err := l.SetGoal("actually: make it resumable"); err != nil {
 		t.Fatal(err)
 	}
@@ -653,7 +954,7 @@ func TestSetGoalReplacesAndStaysAttributedToTheHuman(t *testing.T) {
 // TestSetGoalClearsBothFieldsTogether: a destination with an author and no words
 // is a claim about who decided nothing.
 func TestSetGoalClearsBothFieldsTogether(t *testing.T) {
-	l, sess := ledgerLoop(t, "an ask", "")
+	l, sess := ledgerLoop(t, "")
 	l.ledgerObservation(ledgerAction(map[string]any{
 		"items": []any{map[string]any{"content": "a step", "status": "pending"}},
 	}))
@@ -672,7 +973,7 @@ func TestSetGoalClearsBothFieldsTogether(t *testing.T) {
 // TestSetGoalRefusesOversize: rejected, never truncated - the same rule as the
 // seeded objective, and the window has to show why nothing happened.
 func TestSetGoalRefusesOversize(t *testing.T) {
-	l, _ := ledgerLoop(t, "", "")
+	l, _ := ledgerLoop(t, "")
 	err := l.SetGoal(strings.Repeat("z", model.LedgerMaxObjective+1))
 	if err == nil {
 		t.Fatal("an over-long goal was accepted")

@@ -32,6 +32,20 @@ const (
 	LedgerAbandoned = "abandoned"
 )
 
+// Who wrote the destination. Authorship is carried rather than inferred, for the
+// same reason the opening transcript row carries it (agent/agent.go:1781-1800):
+// a map that cannot say who named its goal cannot be trusted about it.
+//
+// SetByParent is RETIRED, not deleted. Rows written while the objective was
+// seeded from the opening prompt carry it, and a resumed session must still be
+// able to say who set its goal - the rule for a stored value is docs/polya-rewrite.md
+// section 9's: retire, do not delete. Nothing writes it since the seed went away.
+const (
+	SetByHuman  = "human"
+	SetByModel  = "model"
+	SetByParent = "parent"
+)
+
 // Whose move it is. This exists because a turn with no tool call is the only way
 // the model can ask a question, and that one signal currently also means
 // "finished" - so a background job finishing can answer the model's own question
@@ -54,7 +68,7 @@ const (
 	LedgerMaxNote      = 240
 	LedgerMaxContent   = 200
 	LedgerMaxCondition = 2000
-	// LedgerMaxObjective bounds the human's own words. 4000 is the number zero
+	// LedgerMaxObjective bounds the destination, whoever wrote it. 4000 is the number zero
 	// (sessions/goal.go:10) and codex (protocol.rs:4587) arrived at separately,
 	// and both *reject* oversize rather than truncating - which is right for the
 	// objective in particular, because half a goal statement is a different goal.
@@ -75,11 +89,12 @@ type LedgerItem struct {
 // Ledger is the map. Its zero value is an empty map, which is what a session
 // that has never called the tool holds.
 type Ledger struct {
-	// Objective is the human's words, verbatim, and SetBy names who wrote them:
-	// a keyboard, or a parent session. Carried rather than derived for the same
-	// reason the opening transcript row carries authorship
-	// (agent/agent.go:1781-1800) - a child's destination was written by whoever
-	// started it, and a map that cannot say so cannot be trusted about it.
+	// Objective is the destination, stated once and never amended, and SetBy
+	// names who stated it: the human through --goal or Session > Set goal, or the
+	// model on the call that creates the map. Whoever wrote it, the second write
+	// is refused (Apply, and docs/polya-rewrite.md section 2.5) - the field is
+	// writable so that a session whose human never named a goal can still hold
+	// one, and one-shot so that a destination cannot drift.
 	Objective string       `json:"objective,omitempty"`
 	SetBy     string       `json:"set_by,omitempty"`
 	Condition string       `json:"condition,omitempty"`
@@ -154,10 +169,16 @@ func (l Ledger) Remaining() int {
 // (update_plan.go:128-132), and mini's own for timeout_s (actions.go:151-156).
 func (l *Ledger) Coerce() []string {
 	var notes []string
-	if l.Objective != "" && len(l.Objective) > LedgerMaxObjective {
-		l.Objective = l.Objective[:LedgerMaxObjective]
+	// Reported, never cut. Section 2.5 refuses a truncated objective outright,
+	// and this branch was the inconsistency it warns about ("do not copy zero's
+	// inconsistency of truncating the objective to 512 bytes on the compaction
+	// path only") while claiming the rule elsewhere. A write can no longer reach
+	// here oversize - Apply refuses one before Coerce runs - so this can only
+	// fire on a stored row, and losing half a destination is not a repair.
+	if len(l.Objective) > LedgerMaxObjective {
 		notes = append(notes, fmt.Sprintf(
-			"objective truncated to %d characters", LedgerMaxObjective))
+			"the stored objective is %d characters, over the %d limit",
+			len(l.Objective), LedgerMaxObjective))
 	}
 	if len(l.Condition) > LedgerMaxCondition {
 		l.Condition = l.Condition[:LedgerMaxCondition]
@@ -296,7 +317,7 @@ func (l Ledger) Render() string {
 		}
 		fmt.Fprintf(&b, "objective (%s): %s\n", by, l.Objective)
 	} else {
-		b.WriteString("objective: (none set - ask the human what would count as done)\n")
+		b.WriteString("objective: (none set - ask the human what the destination is, then name it in `objective`; the map accepts it only on the call that creates the route, so make it the line the session can be measured against)\n")
 	}
 	if l.Condition != "" {
 		fmt.Fprintf(&b, "condition: %s\n", l.Condition)
@@ -393,18 +414,29 @@ func nextPendingIndex(items []LedgerItem) int {
 // the one departure from full-replace in this design, and it is the part of it
 // that protects §12.2's "clarification only".
 type LedgerArgs struct {
-	Items     []LedgerItem
-	HasItems  bool
-	Condition string
-	HasCond   bool
-	Floor     string
-	HasFloor  bool
+	// Objective is writable but not amendable: Apply takes it only while the
+	// map holds none, so HasObjective means "this call is trying to name the
+	// destination", which is a different act from every other field here.
+	Objective    string
+	HasObjective bool
+	Items        []LedgerItem
+	HasItems     bool
+	Condition    string
+	HasCond      bool
+	Floor        string
+	HasFloor     bool
 }
 
 // LedgerArgsOf reads the map's model-writable half out of a tool call's
 // arguments.
 func LedgerArgsOf(args map[string]any) LedgerArgs {
 	var out LedgerArgs
+	if raw, ok := args["objective"]; ok {
+		out.HasObjective = true
+		if s, ok := raw.(string); ok {
+			out.Objective = s
+		}
+	}
 	if raw, ok := args["items"]; ok {
 		out.HasItems = true
 		out.Items = ledgerItemsOf(raw)
@@ -429,6 +461,13 @@ func LedgerArgsOf(args map[string]any) LedgerArgs {
 // written when the call is issued, before anything is merged.
 func (a LedgerArgs) Line() string {
 	parts := []string{fmt.Sprintf("%d items", len(a.Items))}
+	if a.HasObjective {
+		if strings.TrimSpace(a.Objective) == "" {
+			parts = append(parts, "objective cleared?")
+		} else {
+			parts = append(parts, "objective set")
+		}
+	}
 	if a.HasCond {
 		if strings.TrimSpace(a.Condition) == "" {
 			parts = append(parts, "condition cleared")
@@ -466,13 +505,43 @@ func ledgerItemsOf(raw any) []LedgerItem {
 }
 
 // Apply folds one tool call's arguments into the stored map and returns the
-// result plus the repairs worth reporting. The objective and `looked` are not in
-// LedgerArgs, so they survive every model write by construction rather than by
-// being re-sent.
+// result plus the repairs worth reporting. `looked` is not in LedgerArgs at all,
+// so it survives every model write by construction rather than by being re-sent.
+//
+// The objective is in LedgerArgs and is still protected, which is the part of
+// the old "no path to the field" enforcement that has to be done by hand now
+// (docs/polya-rewrite.md section 2.5, as amended): it is taken only while the map
+// holds none, so it is writable at creation and immutable afterwards. The rule
+// lives here rather than in the schema because the schema cannot see the stored
+// map - `objective` is advertised on every call, and Apply is the only place that
+// knows whether the slot is still free.
 func (l Ledger) Apply(a LedgerArgs) (Ledger, []string) {
 	next := l
 	var notes []string
 	next.Items = append([]LedgerItem(nil), l.Items...)
+	if a.HasObjective {
+		obj := strings.TrimSpace(a.Objective)
+		switch {
+		case obj == "":
+			// Clearing is the human's act, in both directions: an empty
+			// objective from the tool is a mistake, not a reset, and honouring it
+			// would make "I forgot to include the field" the way to lose the
+			// destination.
+			notes = append(notes, "an empty objective does not clear the destination: it holds whatever is already set")
+		case l.Objective != "":
+			notes = append(notes, fmt.Sprintf(
+				"the objective is already set (%s) and cannot be amended through this tool; only the human can change or clear it, with --goal or Session > Set goal",
+				oneLine(l.Objective, 120)))
+		case len(obj) > LedgerMaxObjective:
+			// Refused, not truncated: half a destination is a different
+			// destination (section 2.5).
+			notes = append(notes, fmt.Sprintf(
+				"the objective was not stored: %d characters, over the %d limit - name it in fewer words",
+				len(obj), LedgerMaxObjective))
+		default:
+			next.Objective, next.SetBy = obj, SetByModel
+		}
+	}
 	if a.HasItems {
 		next.Items = a.Items
 		if len(next.Items) == 0 && len(l.Items) > 0 {
