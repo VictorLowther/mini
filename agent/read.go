@@ -51,11 +51,23 @@ func (l *Loop) readObservation(action model.Action) env.Result {
 	if err != nil {
 		return readFailure(err)
 	}
-	// Nothing else is recorded: the header line IS the metadata (window, unit,
-	// total), the ledger row already carries the path under `command`, and an
-	// Extra map nobody renders is a second place for the same fact to go stale.
+	// The model needs nothing beside the observation: the header line IS the
+	// metadata (window, unit, total) and the ledger row already carries the path
+	// under `command`. One key is recorded anyway, for the other reader - a
+	// collapsed tool card says which file and which window without showing the
+	// body, so it needs those numbers without the text they describe. Carrying the
+	// formatted line (model.ReadResult.CardLine) rather than four integers is what
+	// keeps this from being a second place the window is spelled, and it is derived
+	// from the same res in the same statement that formats the header, so the card
+	// and the observation cannot disagree. A read that failed gets no key and so
+	// keeps its full card, which is the point: the summary exists to hide file
+	// contents, not errors.
 	view := res.Observation()
-	return env.Result{ReturnCode: 0, View: view + l.repeatsOf(path, view)}
+	return env.Result{
+		ReturnCode: 0,
+		View:       view + l.repeatsOf(path, view),
+		Extra:      map[string]any{model.ReadCardKey: res.CardLine(action.Command)},
+	}
 }
 
 // ResolvePath turns a path the model typed into the file it names. It is

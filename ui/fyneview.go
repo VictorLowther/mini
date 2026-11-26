@@ -152,6 +152,13 @@ type guiView struct {
 	inRecompute   bool
 	recalcPending bool
 
+	// expanded names the cards the human has asked to see in full, by transcript
+	// index. It is view state, not block state: the block carries both bodies and
+	// decides neither, so a resumed transcript and a mockup render the short form
+	// and only this window remembers who clicked. Indices shift when a row is
+	// removed, which retireTransient is the only place that does.
+	expanded map[int]bool
+
 	// probeW is the centre width the probe last reported, so it logs per width
 	// change rather than once per layout pass.
 	probeW float32
@@ -180,7 +187,7 @@ func (v *guiView) bottomRowSize() fyne.Size {
 }
 
 func newGUIView(g *GUI, w fyne.Window) *guiView {
-	v := &guiView{gui: g, win: w, transient: -1}
+	v := &guiView{gui: g, win: w, transient: -1, expanded: map[int]bool{}}
 	v.topPad = canvas.NewRectangle(color.Transparent)
 	v.botPad = canvas.NewRectangle(color.Transparent)
 	v.body = container.New(virtualLayout{v}, v.topPad, v.botPad)
@@ -362,17 +369,41 @@ func estimateBlockHeight(b block) float32 {
 // its cards and the inter-block spacer, wrapped so the window has one object
 // per block.
 func (v *guiView) newRow(i int) *fyne.Container {
-	b := v.committed[i]
+	b := v.shown(i)
 	cards := blockCards(b, v.gui.showReasoning())
-	v.attachCardActions(b, cards)
+	v.attachCardActions(i, cards)
 	return container.NewVBox(append(cards, blockSpacer())...)
 }
 
-// attachCardActions gives a job card its one control. Only a card still tracking a
-// running job gets one, and only when the window was handed a way to end it: a
-// button that cannot reach the registry is the lying affordance §8.6 says not to
-// ship. It is attached here rather than built in blockCards because that function
-// is a pure mapping from a block to its widgets, and the registry is neither.
+// shown is the block as this view is painting it: collapsed, unless the human
+// expanded this row. Every site that measures or rewrites a card goes through it,
+// because a height computed from the full body under a card showing three lines is a
+// scrollbar that lies, and a refresh that patches the full body into a collapsed
+// card unprompts the summary the human asked for.
+func (v *guiView) shown(i int) block {
+	if i < 0 || i >= len(v.committed) {
+		// The window is rebuilt from indices the caller just computed, so this is
+		// unreachable in anger; a zero block is the answer that cannot panic in the
+		// paint path, which is the one place a crash takes the window with it.
+		return block{}
+	}
+	if v.expanded[i] {
+		return v.committed[i]
+	}
+	return v.committed[i].collapsed()
+}
+
+// cardLines is the text the row at i should be showing right now.
+func (v *guiView) cardLines(i int) []string { return v.shown(i).transcript }
+
+// attachCardActions gives a card its controls, which are at most two: the End
+// button of a card whose job is still running, and the Expand button of a card
+// showing a short form. The first is offered only when the window was handed a way
+// to reach the registry - a button that cannot end anything is the lying affordance
+// §8.6 says not to ship - and the second only when collapsing actually hid
+// something, for the same reason. Neither is built in blockCards because that
+// function is a pure mapping from a block to its widgets, and the registry, the
+// index of a row and the human's own clicks are none of its business.
 //
 // Whether the job is running comes from the block, not from a query. This runs every
 // time a row is materialized - which is every time the visible range moves, so on
@@ -380,16 +411,52 @@ func (v *guiView) newRow(i int) *fyne.Container {
 // behind whatever the runs are writing: a scroll that waits on the registry is a
 // window that stops answering the mouse. The tick keeps the answer a second at most
 // out of date, and applyCards rebuilds the row when it changes.
-func (v *guiView) attachCardActions(b block, cards []fyne.CanvasObject) {
-	if b.job == "" || v.gui.jobEnd == nil || !b.isRunning() {
+func (v *guiView) attachCardActions(i int, cards []fyne.CanvasObject) {
+	b := v.committed[i]
+	var acts []fyne.CanvasObject
+	if b.job != "" && v.gui.jobEnd != nil && b.isRunning() {
+		acts = append(acts, v.endButton(b.job))
+	}
+	if b.expandable() {
+		acts = append(acts, v.expandButton(i, v.expanded[i]))
+	}
+	if len(acts) == 0 {
 		return
 	}
 	for _, c := range cards {
 		if a, ok := c.(*area); ok {
-			a.setActions(v.endButton(b.job))
+			a.setActions(acts...)
 			return
 		}
 	}
+}
+
+// expandButton is a card's way back to what its short form left out: the contents a
+// `read` returned, the digest a job update was collapsed from. One press in each
+// direction and no arming, because unlike ending a job this cannot cost anything -
+// and a confirmation on a control that only shows more text is the ceremony that
+// teaches people to distrust the ceremony.
+func (v *guiView) expandButton(i int, on bool) *widget.Button {
+	b := widget.NewButton(map[bool]string{true: "Collapse", false: "Expand"}[on], nil)
+	b.Importance = widget.LowImportance
+	b.OnTapped = func() { v.toggleExpand(i) }
+	return b
+}
+
+// toggleExpand flips one card between its short form and its whole body, and
+// rebuilds the row rather than patching it: the text and the control's own word both
+// change, and rewriteCardLines can do only the first. A rebuild is what a human who
+// just clicked a card is waiting for anyway; the per-second job refresh deliberately
+// does not rebuild, because that one arrives under a reader who asked for nothing.
+func (v *guiView) toggleExpand(i int) {
+	if i < 0 || i >= len(v.committed) {
+		return
+	}
+	v.expanded[i] = !v.expanded[i]
+	if i < len(v.blockH) {
+		v.blockH[i] = estimateBlockHeight(v.shown(i))
+	}
+	v.refreshCommitted()
 }
 
 // endArmWindow is how long the first press stays remembered - the same courtesy a
@@ -604,7 +671,7 @@ func (v *guiView) rewriteCardLines(i int, lines []string) bool {
 	// Not materialized: the row will be built from the numbers the caller already
 	// stored, so only the height estimate is ours to correct.
 	if i < len(v.blockH) {
-		v.blockH[i] = estimateBlockHeight(v.committed[i])
+		v.blockH[i] = estimateBlockHeight(v.shown(i))
 	}
 	return true
 }
@@ -720,7 +787,7 @@ func (v *guiView) markCardRunning(action model.Action, path string) {
 	v.committed[i].tail = t
 	lines := liveCardLines(head, path, t.text)
 	v.committed[i].transcript = lines
-	if !v.rewriteCardLines(i, lines) {
+	if !v.rewriteCardLines(i, v.cardLines(i)) {
 		v.refreshCommitted()
 		return
 	}
@@ -809,8 +876,12 @@ func (v *guiView) settleCards() {
 		}
 		b.state = "ended"
 		b.transcript = []string{head, "ended without a result"}
+		// A call that never answered has nothing a short form could hide, so the
+		// short form goes with it - an expanded card would otherwise be offering to
+		// show the body the result never produced.
+		b.short = nil
 		changed = true
-		v.rewriteCardLines(i, b.transcript)
+		v.rewriteCardLines(i, v.cardLines(i))
 	}
 	if changed {
 		v.relayoutTranscript()
@@ -854,6 +925,18 @@ func (v *guiView) retireTransient() {
 	}
 	v.committed = append(v.committed[:i], v.committed[i+1:]...)
 	v.blockH = append(v.blockH[:i], v.blockH[i+1:]...)
+	// The expanded set is keyed by index, so it shifts with the rows. Shifted
+	// rather than cleared: a card the human opened stays open, and the row that
+	// left is the one note that had no short form to expand in the first place.
+	for k := range v.expanded {
+		switch {
+		case k == i:
+			delete(v.expanded, k)
+		case k > i:
+			v.expanded[k-1] = true
+			delete(v.expanded, k)
+		}
+	}
 	v.rebuildAll()
 }
 
@@ -936,7 +1019,9 @@ func (v *guiView) repaint(o fyne.CanvasObject) {
 
 func (v *guiView) appendBlock(b block) {
 	v.committed = append(v.committed, b)
-	v.blockH = append(v.blockH, estimateBlockHeight(b))
+	// The estimate is of the row as it will be painted, which is the short form for
+	// any card that has one.
+	v.blockH = append(v.blockH, estimateBlockHeight(v.shown(len(v.committed)-1)))
 	v.afterContentChange()
 }
 
@@ -1059,14 +1144,22 @@ func (v *guiView) applyCards(asks []cardAsk) (stillRunning bool) {
 		if was != v.committed[i].isRunning() {
 			rebuilt = true
 		}
-		if equalLines(a.lines, v.committed[i].transcript) {
+		// Compared on what the card *shows*, not on what the job printed: a
+		// collapsed agent card is one line whose text does not move while the child
+		// works, and repainting it every second would shift the transcript for a
+		// difference nobody can see. The full body is stored either way, so a card
+		// the human expands shows the tail as of now, not as of the tick they
+		// happened to click on.
+		before := v.cardLines(i)
+		v.committed[i].transcript = a.lines
+		after := v.cardLines(i)
+		if equalLines(before, after) {
 			continue
 		}
-		v.committed[i].transcript = a.lines
 		// In place when the card is on screen. Evicting every row here is what
 		// made the transcript lurch once a second: the rebuild moved the
 		// scroll offset under a reader who had not touched it.
-		if !v.rewriteCardLines(i, a.lines) {
+		if !v.rewriteCardLines(i, after) {
 			rebuilt = true
 		}
 	}
@@ -1157,7 +1250,7 @@ func (v *guiView) commitBlock(b block) {
 			// say so: ask off-thread and repaint when the answer lands.
 			v.gui.refreshLiveJobsSoon()
 		}
-		if b.job != "" || !v.rewriteCardLines(i, b.transcript) {
+		if b.job != "" || !v.rewriteCardLines(i, v.cardLines(i)) {
 			v.refreshCommitted()
 			return
 		}
@@ -1407,7 +1500,7 @@ func (v *guiView) centerResized() {
 // changed them - and the window rebuilds its rows from the new state.
 func (v *guiView) rebuildAll() {
 	for i := range v.committed {
-		v.blockH[i] = estimateBlockHeight(v.committed[i])
+		v.blockH[i] = estimateBlockHeight(v.shown(i))
 	}
 	v.detachLive()
 	// Waiting cards are built by the same blockCards, so a thinking toggle that

@@ -15,6 +15,16 @@ import (
 // path: the transcript shows the stored view, the same bytes the model was
 // shown, read from the result file at its offset.
 type observation struct {
+	// Tool is which advertised tool answered: a `read` and a `bash` call are not
+	// the same event, and a card that renders them identically says "shell
+	// transcript" about a file listing. Empty on a transcript written before the
+	// tool set grew, where bash is the only thing that can have run - so the
+	// default is the old rendering, not a guess.
+	Tool string
+	// Card is a read's one-line card (model.ReadCardKey): the file and the window,
+	// with no body. Empty for every other tool, and for a read that never got far
+	// enough to produce one.
+	Card      string
 	Command   string
 	CWD       string
 	Exit      int
@@ -39,6 +49,8 @@ func observationOf(m model.Message) (observation, bool) {
 		return observation{}, false
 	}
 	o := observation{
+		Tool:      str(extra["tool"]),
+		Card:      str(extra[model.ReadCardKey]),
 		Command:   str(extra["command"]),
 		CWD:       str(extra["cwd"]),
 		Path:      str(extra["tcr_path"]),
@@ -111,9 +123,73 @@ func (o observation) lines() []string {
 	return append(out, strings.Split(body, "\n")...)
 }
 
+// summary is the collapsed card: the few lines that say what this call did without
+// showing what it printed, and nil for a call whose output is the answer to why it
+// ran. blocks.go shortForm is where these lines reach the transcript.
+//
+// The rule for earning a summary is that nothing a reader needs is hidden by it.
+//
+//   - A `read` is the clean case: the body is the file's own text, which stays one
+//     press away, and the header line already is the whole result.
+//   - A `bash` call gets none. Its output is why it ran, and the exit code and the
+//     directory it ran in are the two facts a skimming reader is looking for.
+//   - A `job_kill` names the jobs it ended, which is the whole result. The command
+//     echo, the working directory and the "exit 0" frame it and add nothing - but a
+//     nonzero exit stays on the card, because a kill that could not reach the
+//     process is the case a human has to notice.
+//   - `agent` is summarized on the block rather than here, because its short form
+//     tracks a job that is still moving.
+func (o observation) summary() []string {
+	switch o.Tool {
+	case model.ToolRead:
+		// Absent on a read that failed before it read anything, which is the
+		// signal to show the card whole: an error is not file contents.
+		if o.Card != "" {
+			return []string{o.Card}
+		}
+	case model.ToolJobKill:
+		if o.Exception != "" || o.Err != "" {
+			return nil
+		}
+		body := strings.TrimRight(o.Output, "\n")
+		if body == "" {
+			return []string{"$ " + o.Command}
+		}
+		out := strings.Split(body, "\n")
+		if o.HasExit && o.Exit != 0 {
+			out = append(out, fmt.Sprintf("exit %d", o.Exit))
+		}
+		return out
+	}
+	return nil
+}
+
 func str(v any) string {
 	s, _ := v.(string)
 	return s
+}
+
+// strList reads a list of names out of a message extra. A stored transcript is
+// JSON, so the same value arrives as []string in-process and []any after a
+// resume; anything else - including the key being absent - reads as no list,
+// which is the answer a card wants: it cannot name what it was not told, so it
+// shows the whole message instead of a summary that leaves the names out.
+func strList(v any) []string {
+	switch l := v.(type) {
+	case []string:
+		return l
+	case []any:
+		out := make([]string, 0, len(l))
+		for _, e := range l {
+			s, ok := e.(string)
+			if !ok {
+				return nil
+			}
+			out = append(out, s)
+		}
+		return out
+	}
+	return nil
 }
 
 func asInt(v any) (int, bool) {

@@ -155,6 +155,11 @@ func TestNoticeAppendsOnceOnAdd(t *testing.T) {
 	if _, typed := extra[model.UserTypedKey]; typed {
 		t.Error("the human did not type this")
 	}
+	// The names are what a card prints, so the notice has to carry them rather than
+	// leave a front end to parse them out of its own prose.
+	if names, _ := extra[model.SkillsUpdateNamesKey].([]string); len(names) != 1 || names[0] != "bugfix" {
+		t.Errorf("%s = %v, want the skill that appeared", model.SkillsUpdateNamesKey, names)
+	}
 	content, _ := m["content"].(string)
 	for _, want := range []string{"<system-notice", "bugfix", "Reproduce a reported bug"} {
 		if !strings.Contains(content, want) {
@@ -175,6 +180,10 @@ func TestNoticeAppendsOnceOnAdd(t *testing.T) {
 	gone := l.skillsNotice()
 	if len(gone) != 1 || !strings.Contains(gone[0]["content"].(string), "No longer available") {
 		t.Errorf("removal not announced: %v", gone)
+	}
+	goneExtra, _ := gone[0]["extra"].(map[string]any)
+	if names, _ := goneExtra[model.SkillsUpdateNamesKey].([]string); len(names) != 1 || names[0] != "bugfix" {
+		t.Errorf("a removed skill is still a named skill: %v", names)
 	}
 }
 

@@ -81,6 +81,18 @@ type block struct {
 	// cards for one call: the created card and its result are matched by command
 	// when there is no id to match on.
 	cmd string
+	// tool is which advertised tool this card answers, carried from the
+	// observation's extra. It is what lets a `read` card and a `bash` card say
+	// different things about themselves; empty means the card is not answering a
+	// tool call, or comes from a transcript written before the field, where bash is
+	// the only thing that can have run.
+	tool string
+	// short is the card's collapsed body - what a human needs to see of the call
+	// without asking for the whole thing - and nil when the full body already is the
+	// short answer. The full body stays on the block: the view's Expand control has
+	// to have something to show, and a refresh that rewrites a live card's text
+	// must not quietly take the hidden half with it.
+	short []string
 	// state is where a tool card is in its life: "created" when the model asked
 	// for it, "running" while it or its job is going, "finished" once its
 	// observation arrived, and "ended" for a call the run stopped without
@@ -121,6 +133,90 @@ type block struct {
 	// turn that stops mid-sentence otherwise reads as an answer that chose to be
 	// short, and the human has to guess which of the two they are looking at.
 	interrupted bool
+}
+
+// shortForm is the body a collapsed card paints in place of the whole render, and
+// nil for a card that is painted in full. See block.short for what earns one.
+func (b block) shortForm() []string {
+	if b.tool == model.ToolAgent {
+		// Derived on every paint rather than stored, because this is the one short
+		// form that outlives its own construction: a launched agent is running now
+		// and reported later, and a line written when the call returned would still
+		// say "running" on a card whose job ended an hour ago. The live answer is
+		// already on the block for the End button's sake, so the summary reads it
+		// from there rather than keeping a second copy that can go stale. A card
+		// with no job to name has nothing to summarize, and shows what it has.
+		if b.job == "" {
+			return nil
+		}
+		if b.isRunning() {
+			return []string{"job " + b.job + " \u00b7 running"}
+		}
+		return []string{"job " + b.job}
+	}
+	return b.short
+}
+
+// collapsed is the block the view paints when the human has not asked for more:
+// the same card with its body replaced by shortForm, in whichever of the two shapes
+// the card already used - the fixed-width grid of a tool call, the prose of harness
+// feedback. Nothing else moves, so the header, the outline and any control stay
+// where they were: a summary that changed what kind of card it was would be a
+// different card, and the transcript's whole vocabulary is kinds.
+func (b block) collapsed() block {
+	s := b.shortForm()
+	if len(s) == 0 {
+		return b
+	}
+	if len(b.transcript) > 0 {
+		b.transcript = s
+		return b
+	}
+	b.text = strings.Join(s, "\n")
+	return b
+}
+
+// expandable is whether collapsing this card hides anything, which is what earns it
+// an Expand control. A short form that says exactly what the body says - which is
+// where a one-line `job_kill` lands once the frame lines are gone - hides nothing,
+// and a control that reveals nothing is an affordance that lies about the card.
+func (b block) expandable() bool {
+	s := b.shortForm()
+	if len(s) == 0 {
+		return false
+	}
+	if len(b.transcript) > 0 {
+		return !equalLines(s, b.transcript)
+	}
+	return b.text != strings.Join(s, "\n")
+}
+
+// harnessSummary is the collapsed body of a harness card: the event the harness
+// caused, rather than the paragraph it wrote for the model about it.
+//
+// Only the kinds that report an event get one. The rest are read in full because
+// their text is the thing the human is checking - a rejection carries the reason the
+// human gave, a format error the sentence the model has to answer - and collapsing
+// those would hide the point of the card to save a line.
+func harnessSummary(subtype string, extra map[string]any) []string {
+	switch subtype {
+	case model.KindSkillsUpdate:
+		// The names are the event: which skills moved. A removal is listed under the
+		// same heading as an addition because the extra carries one flat list, and the
+		// notice that separates them is one press away.
+		// shortcut: one label for the whole delta; split added from gone if the card ever has to.
+		if names := strList(extra[model.SkillsUpdateNamesKey]); len(names) > 0 {
+			return []string{"Skills Updated: " + strings.Join(names, ", ")}
+		}
+	case model.KindJobUpdate:
+		if ids := strList(extra[model.JobUpdateIDsKey]); len(ids) > 0 {
+			return []string{"Jobs Finished: " + strings.Join(ids, ", ")}
+		}
+	}
+	// A transcript from before either list was recorded cannot name its own event, and
+	// a card that said "Jobs Finished:" with nothing after it is worse than the digest
+	// it replaced: it gets the whole message, as it always did.
+	return nil
 }
 
 // isRunning is whether a card's job was live the last time anyone asked, defaulting
@@ -196,6 +292,11 @@ func messageBlock(m model.Message, header, task string, clearStream func(), jobs
 		if extra, ok := m["extra"].(map[string]any); ok {
 			b.subtype, _ = extra["interrupt_type"].(string)
 			b.typed, _ = extra[userTypedKey].(bool)
+			// A card the harness authored about an event gets a short form; the
+			// human's own words never do, whatever wrapper they arrived in.
+			if !b.typed {
+				b.short = harnessSummary(b.subtype, extra)
+			}
 		}
 		if id, ok := m["tool_call_id"].(string); ok {
 			b.tcid = id
@@ -204,6 +305,8 @@ func messageBlock(m model.Message, header, task string, clearStream func(), jobs
 			b.cmd, _ = extra["command"].(string)
 		}
 		if obs, ok := observationOf(m); ok {
+			b.tool = obs.Tool
+			b.short = obs.summary()
 			if obs.Pending && obs.JobID != "" {
 				// A call that handed off is not finished, so the card tracks
 				// the job instead of printing an exit status it never got.

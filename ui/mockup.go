@@ -33,6 +33,8 @@ import (
 	"fyne.io/fyne/v2/layout"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
+
+	"github.com/VictorLowther/mini/model"
 )
 
 // mockCard is one sample area plus the kind label its outline is keyed on. The
@@ -213,6 +215,36 @@ func mockSamples() []mockCard {
 			transcript: []string{"$ grep -rn bubbleOutline ui/ | head", "ui/fyneview.go:1257:func bubbleOutline(label string) color.Color {", "exit 0"}},
 		{kind: "tool", tcid: "call_2", state: "finished",
 			transcript: longTranscript(24)},
+		// The specialized tool cards, painted collapsed the way the window paints
+		// them: a read that says which window it read, a launched agent that says
+		// which job it started, a kill that names the job it ended. The Expand
+		// control each of these carries in the window is not drawn here - it is the
+		// view's, attached in attachCardActions, and the mockup has no view.
+		{kind: "tool", tcid: "call_3", state: "finished", tool: model.ToolRead,
+			transcript: []string{"$ read config/configs/mini.yaml",
+				"read 365-409 / 438 lines", "  retry_stop_after_attempt: 10", "  observation_template: |"},
+			short: []string{"read config/configs/mini.yaml, 365-409 / 438 lines"}},
+		{kind: "tool", tcid: "call_4", state: "running", tool: model.ToolAgent,
+			job: "j2", asked: true, running: true,
+			transcript: []string{"job j2 is still running (4m12s)",
+				"  37 steps · 18204 tokens · $0.42 so far",
+				"  output: ~/.mini/trajectories/j2.log",
+				"[24 lines of the child's own transcript]"}},
+		{kind: "tool", tcid: "call_5", state: "finished", tool: model.ToolJobKill,
+			transcript: []string{"$ job_kill j2", "  in /Users/dev/src/mini", "exit 0",
+				"j2: killed", "  stopped: python train.py --epochs 90"},
+			short: []string{"j2: killed", "  stopped: python train.py --epochs 90"}},
+		// Harness feedback, collapsed to the event it reports. The prose the model
+		// was handed stays behind the same control, so the transcript can say a job
+		// ended without spending a card's height quoting the digest.
+		{kind: "user", subtype: model.KindJobUpdate,
+			text: "A background job ended while you were working on something else.\n" +
+				"-------------------- job j7 --------------------\n" +
+				"job j7 completed after 6m3s (exit 0)\nThe last lines are the answer; the file named above holds all of it.\nNothing else is running in this session.",
+			short: []string{"Jobs Finished: j7"}},
+		{kind: "user", subtype: model.KindSkillsUpdate,
+			text:  "<system-notice id=\"skills\">\nThe skill list changed since this session started.\n\nNow available:\n- afero: Go file I/O behind an interface\n- wails: desktop apps in Go",
+			short: []string{"Skills Updated: afero, wails"}},
 		{kind: "assistant",
 			reasoning: "The fills were five pale tints. Turn them into outlines and the interior still has to stay opaque, because the scroll paints stand-in rectangles under a row.",
 			text:      "The report is `docs/ux-audit-2026-11.md` - 548 lines.\n\nWhat it holds, in short:\n\n- **section 1** four owners, two front ends, one seam\n- **section 7** is where nothing will catch you\n\n```go\nsh.StrokeColor = bubbleOutline(label)\nsh.StrokeWidth = bubbleStrokeWidth(w)\n```\n\nThe hues stay; the intensity goes up.",
@@ -244,7 +276,9 @@ func mockSamples() []mockCard {
 	}
 	var out []mockCard
 	for _, b := range samples {
-		for _, o := range blockCards(b, true) {
+		// collapsed, because that is what a reader meets first: the short form of a
+		// specialized card is the design being judged here, not its expansion.
+		for _, o := range blockCards(b.collapsed(), true) {
 			if ar, ok := o.(*area); ok {
 				out = append(out, mockCard{area: ar, label: ar.label})
 			}

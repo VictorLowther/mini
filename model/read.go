@@ -190,6 +190,25 @@ func (r ReadResult) Header() string {
 	}
 }
 
+// CardLine is the one line a human-facing tool card prints for this read: the file
+// the call named, then the window that came back.
+//
+// It is Header() with the path spent on the one thing a card cannot infer, rather
+// than a second formatting of the same numbers. The two readers differ only in what
+// they already know - the model has the call above the observation, a card is one of
+// many rows the human is skimming - and the empty-file and past-the-end wordings come
+// along for free because they are not re-derived here. A card that formatted the
+// range itself could only ever disagree with the observation beside it, which is the
+// drift this repo already refuses twice (agent/read.go on the header, env/decompose.go
+// on the command).
+//
+// The path is the caller's, and the convention is to pass what the model typed rather
+// than the resolved absolute name: the card sits under a call that said `read go.mod`,
+// and a card that renamed it to /Users/…/go.mod would be the second opinion.
+func (r ReadResult) CardLine(path string) string {
+	return "read " + path + ", " + strings.TrimPrefix(r.Header(), "read ")
+}
+
 // Continue names the knob that fetches the rest, and is appended only when there is
 // a rest to fetch. goose's marker is the model for this: total, window and the retry
 // recipe in one line, so the model learns to ask narrowly instead of re-asking wide.

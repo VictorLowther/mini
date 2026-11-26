@@ -108,7 +108,20 @@ next, each sent exactly as typed;
 cancellation with no comment, format-error prompts, job updates —
 left-justified and amber, so the two never read alike), `thinking` (slate),
 `tool call` (green, fixed-width command grid), and `LLM output` (violet,
-markdown). Notes, errors and the exit marker take the neutral frame. Each
+markdown). Notes, errors and the exit marker take the neutral frame.
+
+A tool card is specialized on the tool it answers, because what a human needs from
+each is not the same: a `bash` call still shows its transcript, a `read` shows the
+file and the window it returned (`read go.mod, 1-40 / 210 lines`), an `agent`
+launch shows the job it started (`job j3 · running`), and a `job_kill` names the
+job it ended. Harness cards collapse the same way — a skill refresh is one line, a
+job ending is its ids. **Expand** in a collapsed card's header brings back the body
+the summary stood in for; the whole render stays on the block either way. None of
+it changes what the model is shown: the summaries are built from message `extra`,
+which is stripped before the request, and print mode - which has no control to
+press - still prints every card whole.
+
+Each
 area's header uses the body's own font and names its kind plus the message's
 generated token count, generation time, and cost when non-zero (`LLM output ·
 254 tok · 3.1s · $0.02`). The input box stays live whenever the harness is

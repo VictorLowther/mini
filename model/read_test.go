@@ -455,6 +455,41 @@ func TestReadResultObservation(t *testing.T) {
 	}
 }
 
+// CardLine is the collapsed tool card: the header's numbers, addressed to the
+// file the human can see. It has to keep every wording Header has - the empty
+// file, the offset past the end - because a card that invents a second spelling is
+// a card that can disagree with the observation beside it.
+func TestReadCardLineNamesTheFile(t *testing.T) {
+	cases := []struct {
+		name string
+		req  ReadRequest
+		body string
+		want string
+	}{
+		{"a window", ReadRequest{From: 10, Count: 2}, lines(500),
+			"read ui/blocks.go, 10-11 / 500 lines"},
+		{"the whole file", ReadRequest{}, lines(3),
+			"read ui/blocks.go, 1-3 / 3 lines"},
+		{"past the end", ReadRequest{From: 900, Count: 2}, lines(3),
+			"read ui/blocks.go, 900- / 3 lines (900 is past the end of the file)"},
+		{"an empty file", ReadRequest{}, "",
+			"read ui/blocks.go, empty / 0 lines (the file is empty)"},
+		{"bytes", ReadRequest{ByteMode: true, Count: 8}, lines(3),
+			"read ui/blocks.go, 0-7 / 21 bytes"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			res, err := ReadFile(write(t, "f.txt", tc.body), tc.req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := res.CardLine("ui/blocks.go"); got != tc.want {
+				t.Errorf("CardLine =\n%s\nwant\n%s", got, tc.want)
+			}
+		})
+	}
+}
+
 // The window start is found by byte arithmetic, so it has to be right at a size
 // where no single read covers the file: a head window deep into a large file
 // skips everything before it, and a tail window can only know where to start

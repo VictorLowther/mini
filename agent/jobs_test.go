@@ -592,6 +592,15 @@ func TestJobWakeClaimsEachEventOnce(t *testing.T) {
 	if !strings.Contains(text, "job "+r.ID()+" ended: completed") {
 		t.Errorf("wake = %q", text)
 	}
+	// The ids ride beside the digest so a harness card can name the jobs that
+	// ended instead of quoting the whole message at the human (ui/blocks.go
+	// harnessSummary). The count in "job_updates" answers "how many"; this answers
+	// "which", and it is extra, so it never reaches the model.
+	extra, _ := got[0]["extra"].(map[string]any)
+	ids, _ := extra[model.JobUpdateIDsKey].([]string)
+	if len(ids) != 1 || ids[0] != r.ID() {
+		t.Errorf("%s = %v, want the one job that ended", model.JobUpdateIDsKey, ids)
+	}
 	if again := l.jobWake(); again != nil {
 		t.Errorf("the same firing was offered twice")
 	}

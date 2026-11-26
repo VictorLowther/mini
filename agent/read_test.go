@@ -86,6 +86,64 @@ func TestReadWritesNoResultFile(t *testing.T) {
 // A read must NOT be re-windowed. The file path through phase 3 keeps the LAST
 // MaxViewLines, which is right for `go test` and would hand back the bottom of a
 // file with its header stripped and its first lines silently gone.
+// A collapsed tool card says which file and which window without showing the
+// body, so it needs those numbers without the text they describe. The loop records
+// one extra key for it - see ui/blocks.go, which paints it - and this is the
+// guard that the key is the card's and not the model's: extra is stripped before
+// the request, and the observation template renders only the keys it names, so a
+// read's card line must appear on the row and nowhere in the text the model read.
+func TestReadRecordsItsCardLineForTheCard(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "f.txt"), []byte("first\nsecond\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m := &model.Deterministic{CostPerCall: 1, Outputs: []model.Message{
+		turnActions("reading", readAction("f.txt", map[string]any{"path": "f.txt", "from": 1, "count": 1})),
+		done("done"),
+	}}
+	l, _ := newRecorderLoop(t, m, &env.Local{CWD: dir, Timeout: 5 * time.Second})
+	if _, err := run(t, l, "read f.txt then finish"); err != nil {
+		t.Fatal(err)
+	}
+	got := readRowExtra(t, l)[model.ReadCardKey]
+	// The path is the one that was typed rather than the resolved absolute one:
+	// the card sits under a call the human watched say `read f.txt`.
+	if want := "read f.txt, 1-1 / 2 lines"; got != want {
+		t.Errorf("%s = %v, want %q", model.ReadCardKey, got, want)
+	}
+	if obs := observations(l); len(obs) != 1 || strings.Contains(obs[0], model.ReadCardKey) {
+		t.Errorf("the card line reached the model: %q", obs)
+	}
+
+	// A read that failed records no card line. That absence is what tells the
+	// front end to keep the card whole: a refusal or a missing file is not
+	// contents worth hiding behind a summary.
+	m2 := &model.Deterministic{CostPerCall: 1, Outputs: []model.Message{
+		turnActions("reading", readAction("nope.txt", nil)),
+		done("done"),
+	}}
+	l2, _ := newRecorderLoop(t, m2, &env.Local{CWD: dir, Timeout: 5 * time.Second})
+	if _, err := run(t, l2, "read nope.txt then finish"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := readRowExtra(t, l2)[model.ReadCardKey]; ok {
+		t.Error("a failed read recorded a card line, and its card will be collapsed")
+	}
+}
+
+// readRowExtra is the extra map of the run's first tool result.
+func readRowExtra(t *testing.T, l *Loop) map[string]any {
+	t.Helper()
+	for _, msg := range l.messages {
+		if model.IsToolResult(msg) {
+			e, _ := msg["extra"].(map[string]any)
+			return e
+		}
+	}
+	t.Fatal("the run recorded no tool result")
+	return nil
+}
+
 func TestReadKeepsTheHeadNotTheTail(t *testing.T) {
 	var b strings.Builder
 	for i := 1; i <= 400; i++ {

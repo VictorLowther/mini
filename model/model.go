@@ -209,6 +209,15 @@ const (
 	KindFormatError       = "FormatError"
 	KindRepeatedFormatErr = "RepeatedFormatError"
 	KindUserInterruption  = "UserInterruption"
+	// KindJobUpdate and KindSkillsUpdate are the harness reporting an event it
+	// caused rather than answering the model: a background job ended, the skill
+	// list moved. They are named here because a front end now renders a card from
+	// each (ui/blocks.go harnessSummary), and a label the producer spells one way
+	// and the reader another is a card that silently reverts to dumping its whole
+	// message - docs/ux-audit-2026-11.md §7 lists unconstanted kind strings as the
+	// drift to avoid.
+	KindJobUpdate    = "JobUpdate"
+	KindSkillsUpdate = "SkillsUpdate"
 	// KindCancelled is a run whose context ended - the human quit, the window
 	// closed, a parent ended the child. It is not a failure, and it is not the
 	// same event as an interruption of one turn: the run is over, and nothing
@@ -223,6 +232,30 @@ const (
 // Like every other extra it never reaches the wire (Sushi.requestBody strips it)
 // - it exists for front ends reading the transcript, live or resumed.
 const UserTypedKey = "user_typed"
+
+// CardExtraKeys are the extra entries whose only reader is a front end's card. They
+// are named once for the producer and the consumer for the same reason as
+// UserTypedKey: the two sites are in different packages, and a key that arrives
+// under a spelling the reader does not ask for renders as nothing at all - not as an
+// error. Like every other extra they never reach the wire (Sushi.requestBody strips
+// it), and the observation template renders only the keys it names
+// (config/configs/mini.yaml), so none of these changes what the model is shown.
+const (
+	// ReadCardKey holds a read's one-line card, model.ReadResult.CardLine. It is
+	// recorded because the alternative is a card parsing the observation header
+	// back apart, which puts the header's format in a second package.
+	ReadCardKey = "read_card"
+	// JobUpdateIDsKey names the jobs a KindJobUpdate message is reporting, alongside the
+	// the count already in "job_updates". The count answers "how many" for the
+	// model's own bookkeeping; the names answer the human's "which one?".
+	JobUpdateIDsKey = "job_update_ids"
+	// SkillsUpdateNamesKey names the skills a KindSkillsUpdate message is reporting,
+	// in the order the notice lists them: added, changed, then gone. The notice states
+	// the delta in the model's terms; this is the same list in the shape a card prints,
+	// and the alternative is a card parsing the notice back apart - which would put the
+	// notice's format in a second package, exactly as with ReadCardKey.
+	SkillsUpdateNamesKey = "skills_update_names"
+)
 
 // Interrupt carries the messages the loop appends before reacting. It lives in
 // model (not agent) because the model raises it and the agent imports the

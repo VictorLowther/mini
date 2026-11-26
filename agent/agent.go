@@ -819,8 +819,14 @@ func (l *Loop) jobWake() []model.Message {
 	// record carries the facts the others do not - id, exit, path, counts - which
 	// is what lets a section be read on its own, quoted back, or survive a front
 	// end clipping the message, without losing which job it was about.
+	// The ids travel beside the digest so a card can name the jobs that ended
+	// without quoting the whole message at the human: extra is stripped before the
+	// request (model/sushi.go), so this is the same fact the content already states,
+	// in the shape a front end renders.
+	ids := make([]string, 0, len(fire))
 	for _, f := range fire {
 		row := f.Job
+		ids = append(ids, row.ID)
 		b.WriteString(wakeSection(row.ID))
 		b.WriteString(l.jobDelivery(&row))
 	}
@@ -838,8 +844,9 @@ func (l *Loop) jobWake() []model.Message {
 		// rather than something the human typed, and a resumed run can tell the
 		// two apart without parsing prose.
 		"extra": map[string]any{
-			"interrupt_type": "JobUpdate",
-			"job_updates":    len(fire),
+			"interrupt_type":      model.KindJobUpdate,
+			"job_updates":         len(fire),
+			model.JobUpdateIDsKey: ids,
 		},
 	}}
 }
@@ -927,14 +934,20 @@ func (l *Loop) skillsNotice() []model.Message {
 	if d.Empty() {
 		return nil
 	}
+	// The names travel beside the notice so a card can say which skills moved without
+	// quoting the delta at the human, exactly as a job update carries its ids (jobWake).
+	names := make([]string, 0, len(d.Added)+len(d.Updated)+len(d.Removed))
 	for _, sk := range d.Added {
 		l.skillAdvertised[sk.Name] = sk.Description
+		names = append(names, sk.Name)
 	}
 	for _, sk := range d.Updated {
 		l.skillAdvertised[sk.Name] = sk.Description
+		names = append(names, sk.Name)
 	}
 	for _, n := range d.Removed {
 		delete(l.skillAdvertised, n)
+		names = append(names, n)
 	}
 	return []model.Message{{
 		"role":    "user",
@@ -942,7 +955,10 @@ func (l *Loop) skillsNotice() []model.Message {
 		// Harness-authored, like a job update: the front ends put it on the
 		// feedback side, where it cannot be mistaken for something the human
 		// typed, and a resumed run can tell the two apart without parsing prose.
-		"extra": map[string]any{"interrupt_type": "SkillsUpdate"},
+		"extra": map[string]any{
+			"interrupt_type":           model.KindSkillsUpdate,
+			model.SkillsUpdateNamesKey: names,
+		},
 	}}
 }
 
@@ -2470,6 +2486,25 @@ func (l *Loop) ExecuteActions(ctx context.Context, msg model.Message) error {
 				l.logger().Error("session store: could not record tool call outcome", "err", err)
 			}
 		}
+		if tc.Path == "" && run.res.View != "" {
+			// A call with no result file has no bytes for a later reader to go and
+			// look at, so its text travels in the row's own extra - the
+			// transcript's only other source would be parsing the rendered
+			// observation back apart, which is a format dependency waiting to
+			// break. Bounded by maxKeptBytes, never larger.
+			//
+			// Recorded whatever the ledger says. This used to sit inside the
+			// `tc.Number != 0` guard below, filed beside the numbers that row
+			// owns, which made the body of a read conditional on a thing that has
+			// nothing to do with it: a run with no Recorder - a scripted test, a
+			// session whose store would not open - rendered a successful `read` as
+			// "(no output)", because nothing else carries a fileless call's text
+			// into the transcript.
+			if run.res.Extra == nil {
+				run.res.Extra = map[string]any{}
+			}
+			run.res.Extra["view"] = run.res.View
+		}
 		if tc.Number != 0 {
 			if run.res.Extra == nil {
 				run.res.Extra = map[string]any{}
@@ -2478,14 +2513,6 @@ func (l *Loop) ExecuteActions(ctx context.Context, msg model.Message) error {
 			run.res.Extra["tcr_offset"] = run.res.ViewOffset
 			run.res.Extra["tcr_bytes"] = run.res.OutputBytes
 			run.res.Extra["elided_lines"] = run.res.ElidedLines
-			if tc.Path == "" && run.res.View != "" {
-				// A call with no result file has no bytes for a later reader to
-				// go and look at, so its text travels in the row's own extra -
-				// the transcript's only other source would be parsing the
-				// rendered observation back apart, which is a format dependency
-				// waiting to break. Bounded by maxKeptBytes, never larger.
-				run.res.Extra["view"] = run.res.View
-			}
 		}
 		results[i] = run.res
 	}

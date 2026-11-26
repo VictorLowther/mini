@@ -782,3 +782,104 @@ row `User:`), so the §7 "cannot drift" gap narrows but does not close.
 `:219-233`; `ui/fyneview.go` is **unchanged**, so every `:NNNN` in §2.4, §2.5
 and §8 still resolves. §9's list of previously-corrected citations is left as
 written - it is a record of that pass, not a live index.
+
+---
+
+## 13. Amendment, 2026-11-25: a tool card is specialized on its tool
+
+Reported as a UI request, and the first one in this document about *what a card
+says* rather than how it is drawn. The complaint: every tool call rendered as a
+shell transcript, so a `read` - the most common call in a session - occupied a
+10-line scroll of file contents to report that it had read a file, and a
+harness job update quoted the whole model-facing digest at a human who wanted to
+know which job had ended.
+
+Five decisions, all of them **display-only**:
+
+1. **The short form is derived from `extra`, never from the rendered body.** A
+   card that parsed `observation.lines()` would put the transcript's format in a
+   second place; `ui/transcript.go` (`observation.summary`, `:142`) and
+   `ui/blocks.go` (`harnessSummary`, `:201`) work from the parts, and the facts
+   that were only ever in prose went into `extra` as named keys
+   (`model.ReadCardKey`, `model.JobUpdateIDsKey`, `model.SkillsUpdateNamesKey`,
+   `model/model.go:247`). `extra`
+   is stripped before the request (`model/sushi.go:359`) and the observation
+   template renders only the keys it names, so the model's bytes are unchanged -
+   which `TestReadRecordsItsCardLineForTheCard` now asserts directly, by refusing
+   the key inside the observation.
+2. **The card line is built by the type that owns the numbers.**
+   `model.ReadResult.CardLine` (`model/read.go:208`) is `Header()` with the path
+   spent on the one thing a card cannot infer, not a second formatting of the
+   window: the empty-file and past-the-end wordings come with it for free, and
+   five table cases pin that (§2.5's rule that a format lives in one function,
+   applied to a string nobody had thought to share).
+3. **Collapse is a paint-time choice, not a mutation.** The block keeps the full
+   render in `transcript` and the short form in `short`
+   (`ui/blocks.go:89-95`); `guiView.shown(i)` (`ui/fyneview.go:383`) picks per
+   row, and every site that measures or rewrites a card goes through it. Baking
+   the summary into `transcript` was the tempting version and it is wrong twice:
+   the per-second job refresh would have painted the full body back over a
+   collapsed card, and `estimateBlockHeight` would have sized a row against text
+   it was not showing.
+4. **The agent line is derived, not stored** (`shortForm`, `ui/blocks.go:140`).
+   A stored "running" written when the launch returned would still be on screen
+   an hour after the child finished; the live answer is already on the block for
+   the End button's sake, so the summary reads it from there. This is the same
+   lesson as §7's "a card that compares strings against another package's
+   spelling".
+5. **A summary that hides nothing gets no control** (`expandable`,
+   `ui/blocks.go:183`), and a card that never got a short form - every `bash`
+   call, a `jobs` listing, `job_send`, a failed `read` - renders exactly as it
+   did. §8.6's rule about a button that cannot reach the registry applies to
+   buttons that can only reveal nothing.
+
+Print mode (`ui/print.go`) still prints every card whole. That is not an
+oversight: the collapse exists because a window has an Expand control, and a
+headless transcript that elided a file's contents with no way to ask for them
+would lose the information rather than defer it. The mockup renders the
+collapsed forms - `mockSamples` runs each sample through `collapsed()` - but not
+the control, which is the view's.
+
+`retireTransient` (`ui/fyneview.go:868`) is the only place a row leaves the
+middle of the transcript, and `expanded` is keyed by index, so it shifts the set
+with the rows. Noted rather than designed around: an expansion that survives a
+scroll is worth three lines, and a stable card id is worth a change this one does
+not justify.
+
+**Tests added:** `ui/cards_test.go` (the read/agent/job_kill short forms, the
+no-short-form tools, both harness kinds, the legacy transcript with no ids, a
+refresh that must not repaint over a collapse, and the Expand control's two
+presses), plus the `CardLine` table in `model/read_test.go` and the two
+recording assertions in `agent/`. All §10-era assertions still pass unchanged:
+nothing about the bubbles, the outlines or the header moved.
+
+The end-to-end test (`TestGUIRealReadCallPaintsItsWindowNotItsBody`) earned its
+keep on the first run: it drove a real `read` through a real loop with no session
+store, and the expanded card said `(no output)`. `extra["view"]` - the only carrier
+of a fileless call's body - was being written inside the `tc.Number != 0` guard in
+`agent/agent.go`, so a run without a Recorder recorded the header to the model and
+nothing to the transcript. `TestTranscriptShowsAFileLessResult` had already been
+written for the *symptom* from the reader's side; the recording side kept the key
+filed under the wrong owner. It is now recorded whenever the call has no result
+file, whatever the ledger does.
+
+**Amendment, same day: a harness card names its subjects.** The two event cards
+were still *describing* their event - "skill list refreshed" named no skill, and a
+job card changed its wording between one id and two. Both now print the subjects and
+nothing else: `Jobs Finished: j3, j7`, `Skills Updated: afero, wails`. The skill
+names had to become the third named key of decision 1, because until then they
+existed only inside the `<system-notice>` prose, and that decision's whole argument
+is that a card does not parse prose; the singular/plural branch went with it, so the
+card's shape no longer depends on the count. A transcript from before a key was
+recorded still has no subjects to print and takes the whole message, which was
+already the rule for jobs and is now stated once for both. Removals are listed under
+`Skills Updated` because the key carries one flat list - the notice that separates
+added from changed from gone is one press away, and the limit is marked `shortcut:`
+in `harnessSummary` rather than left to be rediscovered.
+
+**Citation drift from this change:** `ui/fyneview.go` gained 99 lines and lost
+15, so every `:NNNN` in §2.4, §2.5 and §8 below `:155` sits up to 84 lines lower
+than written; `ui/blocks.go` gained 103 lines below `:89` - two fewer than the count above,
+because the amendment takes two lines out of `harnessSummary` - and
+`ui/transcript.go` 76 below `:23`, which moves §11's `blocks.go` citations down by
+the same amounts. `:201`, the only line the amendment cites, is unchanged.
