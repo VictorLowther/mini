@@ -801,6 +801,7 @@ const (
 	newSessionKind = "new session"
 	guideKind      = "Help"
 	settingsKind   = "settings"
+	goalKind       = "set goal"
 	setupKind      = "set up mini"
 )
 
@@ -876,6 +877,74 @@ func (sh *shell) newSessionForm() fyne.CanvasObject {
 	)
 	return container.NewBorder(nil, buttons, nil, nil,
 		container.NewVBox(widget.NewLabel("Open a session in this working directory:"), dir))
+}
+
+// setGoalPane is Session ▸ Set goal…, the window's way of naming the destination
+// of a conversation that is already running.
+//
+// It exists because the destination has exactly one author, and the map enforces
+// that by not offering the field to the model at all (docs/polya-rewrite.md
+// §2.5) - which is only a workable rule if the human has somewhere to put it.
+// Without this pane the sole writer would be `--goal` at launch, and a session
+// whose goal becomes clear only halfway through would have no way to say so.
+//
+// A pane rather than a prompt for the same reason the new-session form is one: the
+// human needs a Cancel that is not "press escape and hope", and the current words
+// have to be visible to be edited.
+func (sh *shell) setGoalPane() {
+	g := sh.selected()
+	if g == nil || g.loop == nil {
+		if g != nil {
+			g.v.noteLocal("no session is showing, so there is nothing to set a goal for")
+		}
+		return
+	}
+	if open := sh.pane(goalKind); open != nil {
+		sh.raisePane(open)
+		return
+	}
+	sh.showPane(newPane(goalKind, sh.goalForm(g)))
+}
+
+// goalForm is the one-field form. A multi-line entry, because a destination that
+// fits on one line is usually a task title rather than a condition.
+func (sh *shell) goalForm(g *GUI) fyne.CanvasObject {
+	entry := widget.NewMultiLineEntry()
+	entry.SetPlaceHolder("what would count as done, in your own words")
+	entry.SetText(g.loop.GoalText())
+	commit := func(text string) { go sh.applyGoal(g, text) }
+	set := func() { commit(entry.Text) }
+	entry.OnSubmitted = func(string) { set() }
+	buttons := container.NewHBox(
+		widget.NewButtonWithIcon("Set goal", theme.ConfirmIcon(), set),
+		widget.NewButtonWithIcon("Clear", theme.DeleteIcon(), func() { commit("") }),
+		widget.NewButtonWithIcon("Cancel", theme.CancelIcon(), sh.closePicker),
+	)
+	return container.NewBorder(nil, buttons, nil, nil, container.NewVBox(
+		widget.NewLabel("The destination for this session. The agent can record what it understands "+
+			"by it, but it cannot rewrite this."), entry))
+}
+
+// applyGoal writes the goal off the canvas thread - SetGoal touches the store -
+// and reports the outcome where the window reports everything else. A silent
+// success would be the worse half of this: the human has to see the words the map
+// now holds, because those are the words the session will be judged against.
+func (sh *shell) applyGoal(g *GUI, text string) {
+	err := g.loop.SetGoal(text)
+	sh.post(func() {
+		sh.restoreFocus()
+		switch {
+		case err != nil:
+			g.v.noteLocal("could not set the goal: " + err.Error())
+		default:
+			sh.closePicker()
+			if strings.TrimSpace(text) == "" {
+				g.v.noteLocal("goal cleared: the map will ask what counts as done")
+				return
+			}
+			g.v.noteLocal("goal set: " + text)
+		}
+	})
 }
 
 // openSessionAt opens one session in dir and puts it in a tab. Any goroutine: the
@@ -1915,6 +1984,7 @@ func (sh *shell) menus() *fyne.MainMenu {
 			g.export("")
 		}
 	})
+	goal := fyne.NewMenuItem("Set goal\u2026", func() { sh.setGoalPane() })
 	pause := fyne.NewMenuItem("Pause/resume this session", func() {
 		if g := sh.selected(); g != nil {
 			g.togglePause()
@@ -1959,7 +2029,7 @@ func (sh *shell) menus() *fyne.MainMenu {
 	settings := fyne.NewMenuItem("Settings\u2026", func() { sh.openSettings() })
 
 	return fyne.NewMainMenu(run, fyne.NewMenu("Edit", copyItem),
-		fyne.NewMenu("Session", newItem, next, prev, pause, export, skillsItem,
+		fyne.NewMenu("Session", newItem, next, prev, goal, pause, export, skillsItem,
 			fyne.NewMenuItemSeparator(), reopen, remove, setup, settings,
 			fyne.NewMenuItemSeparator(), endSession, closeItem),
 		fyne.NewMenu("View", thinking), fyne.NewMenu("Help", guide, commands))

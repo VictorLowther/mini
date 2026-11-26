@@ -508,15 +508,28 @@ The episode is gone; the nouns are not.
 
 ## 10. Build order
 
-Status as of 2026-11-26: **1-5, 7 and 8 are built**; 6 is half-built (the card's
-data reaches the transcript through `model.LedgerCardKey`, and the footer shows
-progress, size and `awaiting you`, but there is no `cmd/bubblemock` entry, so the
-card cannot yet be *looked at*); 9 is unbuilt. The window's own set-goal command is
-also unbuilt - `session.SetLedgerObjective` is the whole backend and is tested, and
-`--goal` covers the CLI - so `Session ▸ Set goal…` is the remaining UI gap. Measured
-cost of step 8: the system template went from 17,173 to 19,739 characters (+14.9%)
-after trimming the parts that duplicated `LEDGER_TOOL`'s description, which is the
-"one home" rule applied to the prompt and the schema.
+Status as of 2026-11-26: **1-8 are built.** 9 (the streak over identical failed
+commands) is unbuilt and stays unbuilt until the look-back and the map have earned
+it - §7's own advice is that a counter earns its keep by delivering a message, and
+there is no evidence yet about which message would help.
+
+Step 6 finished with one real gap closed on the way: `observation.summary` had no
+`ledger` case, so despite the loop recording `LedgerCardKey` every map card was
+rendering the whole map on every status tick - exactly the noise the card key
+exists to prevent, and silently, since nothing fails to compile when a switch case
+is missing. Pinned by mutation now: deleting the case fails
+`TestLedgerCardCollapsesToProgressLine`.
+
+Step 4's window half is `Session ▸ Set goal…` (`setGoalPane`), a pane rather than a
+dialog because that is how this window already takes a line of text from a human,
+and because a Cancel that is not "press escape and hope" needs somewhere to live.
+It writes through `Loop.SetGoal`, which is a loop method rather than a bare store
+call so the cached copy the status line reads moves with the row. Clearing the goal
+clears its authorship with it.
+
+Measured cost of step 8: the system template went from 17,173 to 19,739 characters
+(+14.9%) after trimming the parts that duplicated `LEDGER_TOOL`'s description, which
+is the "one home" rule applied to the prompt and the schema.
 
 1. **The document type + three columns + tests** — `ledger TEXT`, `ledger_peak INTEGER`,
    `ledger_peak_items INTEGER` (§5). No tool, no UI. Marshal, coerce, render. This is where

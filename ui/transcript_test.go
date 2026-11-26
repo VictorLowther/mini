@@ -76,3 +76,57 @@ func TestTranscriptStillReadsResultFiles(t *testing.T) {
 		t.Errorf("an elided file-backed view should say how much was elided:\n%.300s", got)
 	}
 }
+
+// TestLedgerCardCollapsesToProgressLine is the other half of the map's card.
+// Without the case in observation.summary the collapsed form silently falls back
+// to the whole map on every status tick, which is precisely the transcript noise
+// the LedgerCardKey extra exists to prevent - and nothing fails to compile.
+func TestLedgerCardCollapsesToProgressLine(t *testing.T) {
+	view := "objective (human): stop the export timing out\n\n 1 [done] bound the retry window\n" +
+		" 2 [active] probe the batch size path\n\n1/2 done · 1 active · map 122 B\n"
+	o, ok := observationOf(model.Message{
+		"role":    "tool",
+		"content": view,
+		"extra": map[string]any{
+			"command":           "2 items · condition set",
+			"tool":              model.ToolLedger,
+			"returncode":        0,
+			"view":              view,
+			model.LedgerCardKey: "1/2 done · probe the batch size path",
+		},
+	})
+	if !ok {
+		t.Fatal("a ledger result is not recognised as an observation")
+	}
+	got := o.summary()
+	if len(got) != 1 || got[0] != "1/2 done · probe the batch size path" {
+		t.Errorf("the map card did not collapse to its progress line: %v", got)
+	}
+	// The body stays reachable, since the progress line is not the map.
+	if !strings.Contains(strings.Join(o.lines(), "\n"), "bound the retry window") {
+		t.Error("the whole map is no longer one press away")
+	}
+}
+
+// A map write that failed has no progress line, and a card that printed one would
+// be reporting a state the session does not have. It keeps the full body, which is
+// where the reason lives.
+func TestFailedLedgerKeepsItsWholeCard(t *testing.T) {
+	o, ok := observationOf(model.Message{
+		"role":    "tool",
+		"content": "the map was NOT saved: session store: unknown session\n",
+		"extra": map[string]any{
+			"command":        "1 items",
+			"tool":           model.ToolLedger,
+			"returncode":     1,
+			"view":           "the map was NOT saved: session store: unknown session\n",
+			"exception_info": "session store: unknown session",
+		},
+	})
+	if !ok {
+		t.Fatal("observation not recognised")
+	}
+	if got := o.summary(); got != nil {
+		t.Errorf("a failed map write collapsed to %v; the reason must be on the card", got)
+	}
+}

@@ -148,6 +148,9 @@ func (o observation) lines() []string {
 //     echo, the working directory and the "exit 0" frame it and add nothing - but a
 //     nonzero exit stays on the card, because a kill that could not reach the
 //     process is the case a human has to notice.
+//   - A `ledger` call is `read`'s case again: the collapsed card is the map's own
+//     progress line, and the whole map is one press away. A call that failed gets
+//     no summary, so the reason is never hidden behind a progress count.
 //   - `agent` is summarized on the block rather than here, because its short form
 //     tracks a job that is still moving.
 func (o observation) summary() []string {
@@ -155,6 +158,10 @@ func (o observation) summary() []string {
 	case model.ToolRead:
 		// Absent on a read that failed before it read anything, which is the
 		// signal to show the card whole: an error is not file contents.
+		if o.Card != "" {
+			return []string{o.Card}
+		}
+	case model.ToolLedger:
 		if o.Card != "" {
 			return []string{o.Card}
 		}

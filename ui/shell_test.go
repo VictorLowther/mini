@@ -1699,3 +1699,44 @@ func TestGUIPickerCancelClosesTheTabAndLetsGo(t *testing.T) {
 	a.sh.closePicker()
 	a.sh.closePicker()
 }
+
+// TestSetGoalIsOnTheSessionMenu pins placement, not existence.
+//
+// Existence is already checked: a menu item built and never appended leaves an
+// unused local, which is a compile error - that was found the hard way while
+// adding this command, and it means the test is not the guard people would
+// assume it is. What the compiler cannot see is the item landing on the *wrong*
+// menu, which compiles, runs, and simply is not where a human looks for a
+// per-session action. Verified by mutation: moving `Set goal…` to Edit fails
+// this test with the Session menu's actual contents named.
+//
+// The second assertion is the one with no other defence. The shortcut sheet is
+// generated from these items, so a command that is placed correctly but
+// unreachable from the keyboard still shows up there - and a command that is in
+// neither is documentation the window makes a promise about and does not keep.
+func TestSetGoalIsOnTheSessionMenu(t *testing.T) {
+	p := newTestWindow(t, "confirm", "test-model")
+	var session *fyne.Menu
+	for _, top := range p.sh.menus().Items {
+		if top.Label == "Session" {
+			session = top
+		}
+	}
+	if session == nil {
+		t.Fatal("no Session menu")
+	}
+	item := findMenuItem(session.Items, "Set goal…")
+	if item == nil {
+		var got []string
+		for _, it := range session.Items {
+			got = append(got, it.Label)
+		}
+		t.Fatalf("Session ▸ Set goal… is missing; the menu holds %v", got)
+	}
+	if item.Action == nil {
+		t.Error("Set goal… has no action")
+	}
+	if sheet := shortcutsSheet(p.sh.menus()); !strings.Contains(sheet, "Set goal") {
+		t.Error("Set goal… is in the menu but not in the shortcut sheet the window shows")
+	}
+}

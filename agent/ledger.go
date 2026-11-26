@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -306,4 +307,44 @@ func (l *Loop) lookBackNote() (model.Message, bool) {
 			"where it stands, reply and stop; this is asked once per session.",
 		"extra": map[string]any{"interrupt_type": model.KindLookBack},
 	}, true
+}
+
+// SetGoal names the destination while the session is running, from the human's
+// side - the window's Session ▸ Set goal… command, and the same write --goal makes
+// at startup. It is a loop method rather than a store call because the loop holds a
+// cached copy of the map for the status line, and a goal that reached the row but
+// not the cache would show stale progress until the next turn.
+//
+// An existing objective is replaced: the single-author rule constrains the model,
+// not the author, and a human restating what they want is the reason the rule
+// exists. Over-long text is refused rather than truncated, for the reason in
+// §2.5 - half a destination is a different destination.
+func (l *Loop) SetGoal(objective string) error {
+	if l.Sess == nil {
+		return errors.New("this session has no store, so the goal has nowhere to be kept")
+	}
+	objective = strings.TrimSpace(objective)
+	if len(objective) > model.LedgerMaxObjective {
+		return fmt.Errorf("a goal must be at most %d characters; this is %d",
+			model.LedgerMaxObjective, len(objective))
+	}
+	l.ledgerMu.Lock()
+	defer l.ledgerMu.Unlock()
+	doc := l.ledger
+	if objective == "" {
+		doc.Objective, doc.SetBy = "", ""
+	} else {
+		doc.Objective, doc.SetBy = objective, "human"
+	}
+	l.Goal = objective
+	l.saveLedgerLocked(doc)
+	return nil
+}
+
+// GoalText is the destination as the map holds it, for a form that prefills the
+// current words so editing them is visibly an edit.
+func (l *Loop) GoalText() string {
+	l.ledgerMu.Lock()
+	defer l.ledgerMu.Unlock()
+	return l.ledger.Objective
 }

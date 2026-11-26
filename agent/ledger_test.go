@@ -625,3 +625,66 @@ func TestLookBackWithoutAConditionSaysWhichThingIsMissing(t *testing.T) {
 		t.Error("the look-back fired twice from the loop alone")
 	}
 }
+
+// TestSetGoalReplacesAndStaysAttributedToTheHuman is the window's write path
+// (Session ▸ Set goal…), and the case `--goal` cannot cover: a goal set halfway
+// through, after the map already holds one. The single-author rule constrains the
+// model, so a human restating their own destination must always land - and it must
+// land in the loop's cached copy too, or the status line keeps showing progress
+// against a goal that no longer exists.
+func TestSetGoalReplacesAndStaysAttributedToTheHuman(t *testing.T) {
+	l, sess := ledgerLoop(t, "the first ask", "")
+	if err := l.SetGoal("actually: make it resumable"); err != nil {
+		t.Fatal(err)
+	}
+	back, _ := sess.GetLedger()
+	if back.Objective != "actually: make it resumable" || back.SetBy != "human" {
+		t.Errorf("stored = %q / %q", back.Objective, back.SetBy)
+	}
+	if l.GoalText() != "actually: make it resumable" {
+		t.Errorf("the cached copy still says %q", l.GoalText())
+	}
+	// The route is untouched: naming the destination is not clearing the map.
+	if len(back.Items) != 0 && back.Items[0].Content == "" {
+		t.Error("setting the goal blanked a route line")
+	}
+}
+
+// TestSetGoalClearsBothFieldsTogether: a destination with an author and no words
+// is a claim about who decided nothing.
+func TestSetGoalClearsBothFieldsTogether(t *testing.T) {
+	l, sess := ledgerLoop(t, "an ask", "")
+	l.ledgerObservation(ledgerAction(map[string]any{
+		"items": []any{map[string]any{"content": "a step", "status": "pending"}},
+	}))
+	if err := l.SetGoal(""); err != nil {
+		t.Fatal(err)
+	}
+	back, _ := sess.GetLedger()
+	if back.Objective != "" || back.SetBy != "" {
+		t.Errorf("clearing left %q / %q", back.Objective, back.SetBy)
+	}
+	if len(back.Items) != 1 {
+		t.Errorf("clearing the goal disturbed the route: %+v", back.Items)
+	}
+}
+
+// TestSetGoalRefusesOversize: rejected, never truncated - the same rule as the
+// seeded objective, and the window has to show why nothing happened.
+func TestSetGoalRefusesOversize(t *testing.T) {
+	l, _ := ledgerLoop(t, "", "")
+	err := l.SetGoal(strings.Repeat("z", model.LedgerMaxObjective+1))
+	if err == nil {
+		t.Fatal("an over-long goal was accepted")
+	}
+	if !strings.Contains(err.Error(), "characters") {
+		t.Errorf("the error does not name the limit: %v", err)
+	}
+}
+
+func TestSetGoalWithoutAStoreSaysSo(t *testing.T) {
+	l := &Loop{}
+	if err := l.SetGoal("x"); err == nil {
+		t.Error("SetGoal on a loop with no store must report it, not pretend")
+	}
+}
