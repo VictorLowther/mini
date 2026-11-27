@@ -169,12 +169,14 @@ func Roots(workdir, project, stateDir, homeDir string, extra []string) []Root {
 		}
 	}
 	if stateDir != "" {
-		// Agent-authored content, keyed by project but stored outside the checkout.
-		if project != "" {
-			out = append(out, Root{Dir: filepath.Join(stateDir, "projects", ProjectSlug(project), "skills"), Origin: OriginLearned})
+		// Agent-authored content, keyed by project but stored outside the checkout. The
+		// paths come from learned.go so that the promotion between them and the archive
+		// each of them ages into cannot spell a different join from the one scanned here.
+		if l := (Learned{StateDir: stateDir, Project: project}); l.ProjectRoot() != "" {
+			out = append(out, Root{Dir: l.ProjectRoot(), Origin: OriginLearned})
 		}
 		out = append(out,
-			Root{Dir: filepath.Join(stateDir, "skills-learned"), Origin: OriginLearned},
+			Root{Dir: LearnedRoot(stateDir), Origin: OriginLearned},
 			// Shipped content. Its precedence is last on purpose: this directory is
 			// re-extracted from the binary at startup, so it cannot be the place a
 			// user puts an override — the override has to be a file they own.
@@ -790,16 +792,33 @@ func (s *Set) Loaded(commands []string) map[string]bool {
 	}
 	for _, sk := range s.all {
 		for _, cmd := range commands {
-			// The file, or the directory treated as a directory — cd, ls, a
-			// bundled script. Matching the file alone would leave a skill showing
-			// as unread while its own script is executing.
-			if containsPath(cmd, sk.Path) || containsPath(cmd, sk.Dir) {
+			if sk.credits(cmd) {
 				out[sk.Name] = true
 				break
 			}
 		}
 	}
 	return out
+}
+
+// credits reports whether cmd names this skill: its SKILL.md, its own directory, or
+// anything inside that directory.
+//
+// It is the whole of "this session read that skill", and it has one owner because two
+// things ask the question and must not disagree about one path: /skills reports a skill
+// as read by this predicate, and the disuse sweep ages by it, so a store-side or
+// caller-side approximation means a status line calling a skill read while the sweep
+// renames it out of the catalog. session/callhistory.go makes the same argument against
+// answering it in SQL.
+//
+// The sweep asks it per skill and keys its fold by directory rather than by name, because
+// unlike the catalog it walks the shadowed entries too, and a shadowed skill shares its
+// name with whatever beat it.
+func (sk *Skill) credits(cmd string) bool {
+	// The file, or the directory treated as a directory — cd, ls, a
+	// bundled script. Matching the file alone would leave a skill showing
+	// as unread while its own script is executing.
+	return containsPath(cmd, sk.Path) || containsPath(cmd, sk.Dir)
 }
 
 // containsPath reports whether path appears in cmd as a whole path token: not
