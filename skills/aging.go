@@ -347,11 +347,11 @@ func (s *Set) SweepAged(a Aging) (SweepResult, error) {
 		if _, err := os.Lstat(to); err == nil {
 			// The realistic case is the agent re-learning a name it had already
 			// archived, which is a fact a human needs to see rather than a reason to
-			// merge two directories under one name. os.Rename would fail on it here too
-			// (measured: EEXIST onto an existing directory, source left in place);
-			// naming the destination is what makes the notice actionable instead of a
-			// syscall error, and it is the check that also covers the empty-directory
-			// case POSIX lets rename replace.
+			// merge two directories under one name. The syscall is not the guard here:
+			// measured, os.Rename onto an empty directory succeeds and replaces it, so
+			// without this check an empty archive entry would vanish and the notice
+			// would say nothing. Naming the destination also makes the line actionable
+			// instead of a bare "file exists".
 			res.Refused = append(res.Refused, fmt.Sprintf("%s: %s is already there", sk.Name, to))
 			continue
 		} else if !errors.Is(err, os.ErrNotExist) {
