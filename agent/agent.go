@@ -25,6 +25,7 @@ import (
 	minictx "github.com/VictorLowther/mini/context"
 	"github.com/VictorLowther/mini/env"
 	"github.com/VictorLowther/mini/job"
+	"github.com/VictorLowther/mini/memory"
 	"github.com/VictorLowther/mini/model"
 	"github.com/VictorLowther/mini/session"
 	"github.com/VictorLowther/mini/skills"
@@ -338,6 +339,11 @@ type Loop struct {
 	// so a session with no instruction files renders a prompt byte-identical to the
 	// one this feature shipped without.
 	Instructions *minictx.Set
+	// Memory is this project's remembered context (§7.8), loaded when the session was
+	// built. Nil is normal: a project with no memory renders no section, and Block is
+	// nil-safe, which is what lets the template variable be supplied unconditionally
+	// under missingkey=error.
+	Memory *memory.Memory
 	// Handler receives streamed reasoning/content while Model.Query runs.
 	Handler *model.Handler
 	Logger  *slog.Logger
@@ -1155,7 +1161,7 @@ func announcedSkills(v any) map[string]string {
 // the constant moving with it, which is the same lesson extraction already learned the
 // hard way: a fingerprint over content alone stays current for the wrong reason, and
 // every install made by the old build keeps its old result forever.
-const PromptVersion = 3
+const PromptVersion = 4
 
 // refreshPromptIfStale re-renders a resumed session onto the current prompt revision,
 // and reports whether it did.
@@ -2061,6 +2067,7 @@ func (l *Loop) TemplateVars(kwargs ...map[string]any) map[string]any {
 			// Supplied unconditionally, empty when there is nothing: the template renders under
 			// missingkey=error, so an absent key fails the whole prompt at startup.
 			"instruction_files": l.Instructions.Render(),
+			"memory_block":      l.Memory.Block(),
 			// No has_jobs gate: `bash` promotes a command that outlives its
 			// timeout into a job, so the job tools are a consequence of the shell
 			// rather than an optional capability a session might lack. Gating the

@@ -314,6 +314,10 @@ agent:
 
     {{.instruction_files}}
     {{- end}}
+    {{- if .memory_block}}
+
+    {{.memory_block}}
+    {{- end}}
   # confirm asks before each batch, yolo never asks, human runs what you type
   # instead of asking the model. Anything else is refused at startup rather than
   # silently disabling the prompts. See: mini help modes.

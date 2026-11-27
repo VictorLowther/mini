@@ -210,7 +210,7 @@ func TestPromptVersionWithoutASessionRowIsANoOp(t *testing.T) {
 // The template source and not the rendered prompt, because rendering varies with the
 // tool set and the catalog: the thing that must earn a bump is a change to what the
 // loop tells the model, and that is what this string is.
-const shippedPromptDigest = "sha256:" + "f5b935c7f165bbda9f21ac2dc7eee0c71daaa360dd9e20fe5429c1b2a91cb5b5"
+const shippedPromptDigest = "sha256:" + "ce6b7285ba9461a0c536568163042ab9579de730a71728a415ca4e5c08b5a74b"
 
 func TestShippedPromptRevisionMatchesItsTemplate(t *testing.T) {
 	m, err := config.Embedded("mini")

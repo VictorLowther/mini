@@ -45,6 +45,7 @@ import (
 	minictx "github.com/VictorLowther/mini/context"
 	"github.com/VictorLowther/mini/env"
 	"github.com/VictorLowther/mini/job"
+	"github.com/VictorLowther/mini/memory"
 	"github.com/VictorLowther/mini/model"
 	"github.com/VictorLowther/mini/session"
 	"github.com/VictorLowther/mini/skills"
@@ -499,6 +500,17 @@ func (p *Process) Open(spec Spec) (*Session, error) {
 		log.Warn("instructions: " + w)
 	}
 	l.Instructions = instructions
+
+	// Remembered context (§7.8), project-keyed and project-external so a project's
+	// learned skills and its memory are one deletable subtree. Loaded once, like the
+	// catalog and the instruction files: its contents come back inside the system
+	// prompt, so the protection is at the render boundary and the cadence is a
+	// documented staleness rather than a bug.
+	mem := memory.Load(memory.Root(config.StateDir(), sess.Project))
+	for _, w := range mem.Warnings() {
+		log.Warn("memory: " + w)
+	}
+	l.Memory = mem
 
 	// The read path policy, compiled once per session. It is built after the
 	// skill scan because the roots a session may read for free are exactly the

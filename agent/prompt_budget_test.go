@@ -103,6 +103,9 @@ func TestShippedPromptFitsItsCeiling(t *testing.T) {
 	// instruction block is conditional payload rather than loop prose, and on a
 	// machine where the checkout carries an AGENTS.md the ceiling would silently
 	// start measuring this repository's own instruction files.
+	if strings.Contains(top, "# Memory") {
+		t.Fatal("a memory block leaked into the measured prompt; this ceiling bounds the loop alone")
+	}
 	if strings.Contains(top, "## Instruction files") {
 		t.Fatal("an instruction block leaked into the measured prompt; this ceiling bounds the loop alone")
 	}
