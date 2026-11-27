@@ -19,6 +19,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -452,6 +453,75 @@ func TestRunScriptPlansWithoutRunning(t *testing.T) {
 	_, after := os.Stat(".work/state")
 	if os.IsNotExist(before) && after == nil {
 		t.Error("--dry-run created the state directory; it must touch nothing")
+	}
+}
+
+// TestAllSessionsGuardFlagsSessionsOlderThanTheCatalog covers the failure that a first
+// reading of this harness walked straight into: a table of rates, quoted as evidence about
+// ten descriptions, computed entirely from sessions that started before those descriptions
+// existed. The guard has to state the eligible count, because "0 hits" over an
+// unmeasurable population reads exactly like "the skill never triggers".
+//
+// The fixture is dated relative to the real bound rather than to a constant, so it keeps
+// working as the catalog ages: three sessions before it, two after.
+func TestAllSessionsGuardFlagsSessionsOlderThanTheCatalog(t *testing.T) {
+	out, err := exec.Command("git", "log", "--reverse", "--format=%ct", "--",
+		filepath.Join("..", "skills", "builtin")).Output()
+	if err != nil {
+		t.Skipf("no git history for skills/builtin here: %v", err)
+	}
+	lines := strings.Fields(string(out))
+	if len(lines) == 0 {
+		t.Skip("skills/builtin has no commits to date against")
+	}
+	ct, err := strconv.ParseInt(lines[0], 10, 64)
+	if err != nil {
+		t.Fatalf("parse commit time %q: %v", lines[0], err)
+	}
+	const day = int64(86400)
+
+	dbPath := filepath.Join(t.TempDir(), "sessions.db")
+	st, err := session.Open(dbPath, filepath.Join(t.TempDir(), "tcr"))
+	if err != nil {
+		t.Fatalf("session.Open: %v", err)
+	}
+	mk := func(age int64) {
+		if _, err := st.Create(session.Row{ID: uuid.New(), Kind: session.KindTop,
+			Project: "/repo/mini", CreatedAt: (ct + age) * 1000, UpdatedAt: (ct + age) * 1000}); err != nil {
+			t.Fatalf("create session: %v", err)
+		}
+	}
+	for range 3 {
+		mk(-30 * day)
+	}
+	for range 2 {
+		mk(+1 * day)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatalf("close store: %v", err)
+	}
+
+	got, err := exec.Command("bash", "run.sh", "--all-sessions", "--state", t.TempDir(),
+		"--db", dbPath).CombinedOutput()
+	if err != nil {
+		t.Fatalf("run.sh --all-sessions: %v\n%s", err, got)
+	}
+	text := string(got)
+	// The counts, in the order the guard earns them: total, eligible, then the warning
+	// naming the ineligible majority. 2 of 5 is the assertion that matters - a guard that
+	// only ever counted sessions, or only ever warned, would pass a weaker check.
+	for _, want := range []string{
+		"5 top-level",
+		"2 of 5 postdate the catalog",
+		"WARNING  3 of these 5 sessions started before any builtin shipped",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("guard output missing %q:\n%s", want, text)
+		}
+	}
+	// Labelling, not suppressing: the table still has to be there.
+	if !strings.Contains(text, "adjudicating-findings") {
+		t.Errorf("guard suppressed the rates instead of labelling them:\n%s", text)
 	}
 }
 
