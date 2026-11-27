@@ -402,9 +402,26 @@ writing a directory with bash, guided by the prompt, and the only enforcement is
 human's skill always wins a shared name, so a learned skill that collides is hidden and
 reported rather than run.
 
-Not built: explicit skill invocation, promotion from a project's learned skills up to
-the global ones, and aging a stale learned skill out. Those two directories are scanned
-and labelled today, so adding the operations changes nothing about discovery.`,
+Session ▸ Promote moves one of the session's own project skills up to the general
+learned root, which is the step every other harness in the survey omits. It refuses
+rather than overwrite, and it refuses a move that would silently change which file wins
+a name inside the destination; a promotion that a human skill will still shadow by name
+goes ahead and says so, because precedence there is stable and blocking it would only
+stop you moving the file out of a project's deletable subtree.
+
+A skill that is neither read nor edited for agent.skills_learn_ttl days (90, and 0
+switches this off) is renamed into the skills-archived/ sibling of the root it came
+from. Nothing is ever deleted, only advertised no more, and Session ▸ Promote lists
+what is sitting there so the archive is not discoverable only from a startup log line.
+Age counts the newest of the directory, the SKILL.md inside it, and the last time any
+session's recorded commands named it - the file timestamp matters because editing a
+skill rewrites the file and leaves the directory's own mtime untouched, so the
+two-term formula this replaced would archive the skill a session had just polished.
+A sweep that cannot see the record of past reads declines to run at all, because
+mtime alone condemns exactly the skills that get read every day.
+
+Still not built: explicit skill invocation. The model reads a description and opens a
+file; there is no command that forces a skill on.`,
 	},
 	{
 		Name:    "gui",

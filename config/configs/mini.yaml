@@ -54,6 +54,15 @@ agent:
   # built-in skills change behaviour, and a behaviour change you cannot switch off
   # has no baseline to be measured against (§12.4).
   skills_enabled: true
+
+  # How long a learned skill may go unread and unedited before the disuse sweep
+  # renames it into the skills-archived/ sibling of the root it came from
+  # (docs/skills-memory-survey.md §7.10 Rule 3). Days; qwen's number. 0 or negative
+  # turns the sweep off, which is also what a host with no store open gets. Nothing
+  # is ever deleted, and a skill with the mini-learned marker is the only thing the
+  # sweep may touch: a file you dropped in one of those directories yourself is left
+  # where you put it.
+  skills_learn_ttl: 90
   # The instructions every session opens with. Rendered once, at Run, and a
   # resumed session replays the copy the store kept, so an upgrade that changes
   # this does not silently rewrite the middle of a conversation someone is having.

@@ -2059,6 +2059,8 @@ func (sh *shell) menus() *fyne.MainMenu {
 	// say "no session is open" in one place instead of three greyed lines.
 	memoryItem := fyne.NewMenuItem("Memory", nil)
 	memoryItem.ChildMenu = fyne.NewMenu("Memory", sh.memoryItems()...)
+	promoteItem := fyne.NewMenuItem("Promote", nil)
+	promoteItem.ChildMenu = fyne.NewMenu("Promote", sh.promoteItems()...)
 	closeItem := fyne.NewMenuItem("Close session", func() {
 		if g := sh.selected(); g != nil {
 			sh.closeTab(g.item)
@@ -2082,7 +2084,7 @@ func (sh *shell) menus() *fyne.MainMenu {
 	settings := fyne.NewMenuItem("Settings\u2026", func() { sh.openSettings() })
 
 	return fyne.NewMainMenu(run, fyne.NewMenu("Edit", copyItem),
-		fyne.NewMenu("Session", newItem, next, prev, goal, pause, export, skillsItem, memoryItem,
+		fyne.NewMenu("Session", newItem, next, prev, goal, pause, export, skillsItem, memoryItem, promoteItem,
 			fyne.NewMenuItemSeparator(), reopen, remove, setup, settings,
 			fyne.NewMenuItemSeparator(), endSession, closeItem),
 		fyne.NewMenu("View", thinking), fyne.NewMenu("Help", guide, commands))

@@ -481,9 +481,35 @@ func (p *Process) Open(spec Spec) (*Session, error) {
 	agentSection := config.Sub(spec.Config, "agent")
 	if config.Bool(agentSection, "skills_enabled", true) {
 		home, _ := os.UserHomeDir()
+		learned := skills.Learned{StateDir: config.StateDir(), Project: sess.Project}
+		l.LearnedRoots = learned
 		set := skills.Discover(skills.Roots(
 			e.CWD, sess.Project, config.StateDir(), home,
 			config.StringSlice(agentSection, "skill_dirs")))
+
+		// Age out what this session has stopped using before it advertises anything,
+		// so a directory the sweep has just moved is never in the catalog the model
+		// is shown (§7.10 Rule 3). The ledger walk is the expensive half, so
+		// SweepAged declines to take it unless something is already past the TTL by
+		// its own timestamps: an ordinary start pays a few stats. A refusal or a
+		// failure is a warning and never stops the session - a preference layer must
+		// not be able to prevent a conversation (§7.3.3) - and the set is rescanned
+		// either way, because whatever the sweep decided before failing is already
+		// on disk.
+		res, err := set.SweepAged(skills.Aging{
+			Learned: learned,
+			TTL: time.Duration(config.Int(agentSection, "skills_learn_ttl",
+				int(skills.DefaultLearnTTL/(24*time.Hour)))) * 24 * time.Hour,
+			Ledger: p.skillReads(),
+		})
+		if err != nil {
+			log.Warn("skills: disuse sweep did not finish", "err", err)
+			set = set.Rescan()
+		} else if !res.Empty() {
+			log.Info("skills: " + res.Notice())
+			set = set.Rescan()
+		}
+
 		for _, w := range set.Warnings() {
 			log.Warn("skills: " + w)
 		}
@@ -906,4 +932,20 @@ func NewEnvironment(cfg map[string]any) *env.Local {
 		l.Env[k] = fmt.Sprint(v)
 	}
 	return l
+}
+
+// skillReads hands the disuse sweep the tool-call ledger as skills understands it.
+// Unix milliseconds are the store's units and time.Time is the API's, and skills has
+// no business naming a store: the seam is a callback for the same reason Spawner and
+// Recorder are, and because session's own tests import skills, so the package
+// dependency is unavailable in principle, not merely by taste.
+func (p *Process) skillReads() skills.ReadLedger {
+	if p.Store == nil {
+		return nil
+	}
+	return func(project string, since time.Time, fn func(skills.ReadCall) error) error {
+		return p.Store.WalkToolCalls(project, since.UnixMilli(), func(r session.ToolCallRef) error {
+			return fn(skills.ReadCall{Tool: r.Name, Command: r.Command, At: time.UnixMilli(r.CreatedAt)})
+		})
+	}
 }

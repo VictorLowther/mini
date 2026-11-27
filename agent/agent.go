@@ -344,6 +344,12 @@ type Loop struct {
 	// nil-safe, which is what lets the template variable be supplied unconditionally
 	// under missingkey=error.
 	Memory *memory.Memory
+	// LearnedRoots are the two directories a session may author skills into (§7.10),
+	// handed over by host for the same reason Skills is: knowing where state lives is
+	// a product rule about checkouts and the state tree, which is host's business and
+	// not the loop's. The window reads it to offer promotion; a zero value simply
+	// means there is nothing to offer, and Promote refuses rather than guessing.
+	LearnedRoots skills.Learned
 	// Handler receives streamed reasoning/content while Model.Query runs.
 	Handler *model.Handler
 	Logger  *slog.Logger
