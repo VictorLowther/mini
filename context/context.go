@@ -62,6 +62,11 @@ var FileNames = []string{"AGENTS.md", "CLAUDE.md"}
 // context, and the operators here run at half a million or more. A cap tuned to a
 // 32k-class budget spends the same 0.8% to discard 56% of a file.
 //
+// The memory block keeps a token budget and this package deliberately does not, which
+// is an asymmetry rather than an oversight: a budget on content that accretes forces
+// someone to re-prioritise it, while a budget on instructions someone authored only
+// withholds the tail of them. The argument is on the constants in memory/memory.go.
+//
 // And what it discards is the expensive part. The cut falls at the end, and an
 // AGENTS.md is conventionally front matter, then prose, then the rules - so the cap
 // kept the introduction and dropped the instructions. That is worse than reading

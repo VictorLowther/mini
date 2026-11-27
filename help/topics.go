@@ -357,6 +357,19 @@ whether the lesson was a duplicate, whether it was shortened, and how many fell 
 the end of the 100-entry cap, because an eviction nobody reports is a memory that
 quietly disappears.
 
+Those caps are deliberate pressure, not a token saving. Memory accumulates, and what
+matters in it changes as the work does, so an unbounded store never forces anyone to
+decide what is still true - it only grows, with the oldest and least relevant lines
+still at the top. A bounded one runs out, says so in the prompt, and the only way to put
+the important thing back in front of the model is to consolidate or prune. Nothing is
+lost when it evicts, because the files still hold every lesson, so the budget costs
+attention rather than information.
+
+That is also why the instruction files stopped being capped and this did not. An
+AGENTS.md was written by someone who decided what belongs in it, so truncating one
+prioritises nothing and merely withholds its tail; memory accretes, and something has to
+make it be re-read.
+
 Session ▸ Memory ▸ Show the memory files names both paths. There is no editor to open:
 the window is a GUI and this is a desktop, so it gives you the paths and the files stay
 ordinary files, editable by anything you point at them. That is also the per-entry

@@ -41,7 +41,30 @@ const (
 	SummaryFile = "summary.md"
 )
 
-// The bounds, all three taken from oh-my-pi so the port is a port (§9.1, §9.2).
+// The bounds. The numbers come from oh-my-pi (§9.1, §9.2) so the port is a port, but
+// that is provenance and not a reason; the reason is below, and it is why these were
+// kept when the instruction files' caps were removed in db6b493.
+//
+// A memory budget is not a cost measure here. Memory is where facts that must survive
+// across sessions - and, for the general root, across projects - accumulate, and what
+// matters in it changes as the work changes. An unbounded store never forces anyone to
+// decide: it only grows, and the oldest and often least relevant lines sit at the front
+// of the read order forever. A bounded one turns the budget into pressure - the block
+// runs out, says so, and the only way to get the important thing back in front of the
+// model is to consolidate the summary or prune learned.md. Forcing that reevaluation is
+// the feature.
+//
+// So the three bounds do different jobs and only one of them is that pressure:
+// MaxLessons is the accumulation ceiling that makes curation necessary, the token
+// budget is what the model actually feels when it reads past it, and MaxLineChars stops
+// one verbose entry crowding out everything else.
+//
+// The instruction files are the opposite case and got the opposite answer, which is why
+// context.MaxFileBytes is a read guard rather than a budget. An AGENTS.md is authored
+// deliberately by someone who decided what belongs in it, so cutting it prioritises
+// nothing - it just withholds the tail, and the tail of an instruction file is where
+// the rules conventionally live. Memory is not authored once with intent; it accretes,
+// and something has to make it be re-read.
 const (
 	// MaxLessons is the file-wide lesson cap. §9.2 item 1: the counter counts any line
 	// starting with "- ", so grouping lessons under headings protects nothing, and this
@@ -52,12 +75,16 @@ const (
 	MaxLineChars = 2000
 	// MaxContextChars bounds the _(context: …)_ suffix.
 	MaxContextChars = 400
-	// DefaultLimitTokens is the block's own budget. §7.1 constraint 8 and §7.3.4 say
-	// mini does not ration the static prefix with an *aggregate* over skills and memory
-	// and project files together - that proposal is explicitly dropped. What survives is
-	// omp's single number for this one block, because the remainder rule needs it, and
-	// because the number is what makes a runaway generated summary visible instead of
-	// free.
+	// DefaultLimitTokens is the block's own budget, and the pressure described above.
+	// §7.1 constraint 8 deletes the *aggregate* that would ration skills, memory and
+	// project files from one shared allowance; this is a single block's limit, which
+	// survives that ruling, and the remainder rule that gives the summary first and the
+	// lessons the rest depends on it existing.
+	//
+	// Raising it loses no data - learned.md keeps everything - but it removes the only
+	// thing that makes consolidation a need rather than a nicety. Raise it deliberately,
+	// not because 5,000 looked small beside a modern window; the cost half is already
+	// handled, since eviction here is announced rather than silent.
 	DefaultLimitTokens = 5000
 	// CharsPerToken is the conversion omp uses everywhere: limit*4 chars, and a /4 when
 	// turning a measured length back into tokens.
