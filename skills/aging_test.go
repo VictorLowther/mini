@@ -276,27 +276,37 @@ func TestSweepKeepsASkillWhoseFileWasEditedInPlace(t *testing.T) {
 	}
 }
 
-// TestSweepStopsAtTheTTLBoundary keeps the inequality in one place: an entry whose newest
-// evidence is exactly the TTL old is still advertised, and one second older is not. The
-// direction matters because a sweep that flips it ages anything the config default
-// describes, which for a 90d TTL means anything not touched this quarter.
+// TestSweepStopsAtTheTTLBoundary keeps the two age comparisons in their places. An entry
+// is aged when it is *older* than the TTL, so evidence landing exactly on the cutoff stays
+// advertised and one nanosecond older does not. Both need their own case because the
+// candidate gate only ever sees the directory: a skill rescued or condemned by its newest
+// read is decided by the second comparison, and flipping either one ages everything the
+// config default describes - which for a 90d TTL means anything not touched this quarter.
 //
-// Red on: comparing with <= instead of < in the candidate gate or in the final test.
+// Red on: flipping the interval in either comparison (both call olderThan, so a flip there
+// lands on all four cases at once).
 func TestSweepStopsAtTheTTLBoundary(t *testing.T) {
 	now := time.Now()
 	for _, tc := range []struct {
 		name     string
-		ago      time.Duration
+		dirAge   time.Duration
+		readAge  time.Duration // negative means no read row at all
 		archived bool
 	}{
-		{"exactly the TTL old", 90 * day, false},
-		{"one second past it", 90*day + time.Second, true},
+		{"directory exactly the TTL old", 90 * day, -1, false},
+		{"directory one nanosecond older", 90*day + time.Nanosecond, -1, true},
+		{"read exactly at the cutoff", 200 * day, 90 * day, false},
+		{"read one nanosecond past it", 200 * day, 90*day + time.Nanosecond, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			l := newLayout(t)
 			dir := mark(t, l.generalRoot, "own", "own")
-			aged(t, dir, tc.ago)
-			res, err := l.scan().SweepAged(Aging{Learned: l.learned, TTL: 90 * day, Now: now, Ledger: emptyLedger()})
+			stamp(t, dir, now.Add(-tc.dirAge))
+			led := emptyLedger()
+			if tc.readAge >= 0 {
+				led = rowsLedger(readRow(filepath.Join(dir, FileName), now.Add(-tc.readAge)))
+			}
+			res, err := l.scan().SweepAged(Aging{Learned: l.learned, TTL: 90 * day, Now: now, Ledger: led})
 			if err != nil {
 				t.Fatalf("sweep: %v", err)
 			}
@@ -552,14 +562,25 @@ func TestArchivedSkillIsInertAfterTheMove(t *testing.T) {
 // TestSweepIncludesAShadowedLearnedSkill: a learned skill that lost its name is advertised
 // nowhere, so the model is never handed its path and it can never accrue a read. Aging it
 // on mtime is honest in a way that keeping it forever is not - it is the dead weight
-// Rule 3 names - and Rule 1's promise is about a scan, which still reports it right up
-// until the sweep files it.
+// Rule 3 names - and Rule 1's promise is about a scan, which reports it right up until the
+// sweep files it.
+//
+// The winner has to be a human skill. Two learned copies of one name resolve by scope, so a
+// project copy learned against a general one *wins* and is advertised; writing that setup
+// leaves the test sweeping an ordinary visible skill and saying it swept a hidden one,
+// which is how this file was wrong the first time.
 //
 // Red on: sweeping Set.All() only.
 func TestSweepIncludesAShadowedLearnedSkill(t *testing.T) {
 	l := newLayout(t)
-	mark(t, l.generalRoot, "deploy", "deploy")                // the winner inside the class
+	plain(t, l.userRoot, "deploy", "deploy", "the human's own deploy procedure")
 	hidden := mark(t, l.projectRoot, "auto-deploy", "deploy") // §7.10's own shape, hidden
+	if sk := advertised(l.scan(), "deploy"); sk == nil || sk.Origin != OriginUser {
+		t.Fatalf("the setup is wrong: the human's copy should win the name, got %+v", sk)
+	}
+	if len(l.scan().Shadowed()) != 1 {
+		t.Fatalf("the agent's copy should be the hidden one: %v", l.scan().Shadowed())
+	}
 	aged(t, hidden, 200*day)
 	res, err := l.scan().SweepAged(Aging{Learned: l.learned, TTL: 90 * day, Now: time.Now(), Ledger: emptyLedger()})
 	if err != nil {
@@ -568,8 +589,11 @@ func TestSweepIncludesAShadowedLearnedSkill(t *testing.T) {
 	if len(res.Archived) != 1 || res.Archived[0].From != hidden {
 		t.Fatalf("archived %+v, want the hidden project copy", res.Archived)
 	}
-	if sk := advertised(l.scan(), "deploy"); sk == nil || sk.Root != l.generalRoot {
-		t.Errorf("the winner moved with the loser: %+v", sk)
+	if sk := advertised(l.scan(), "deploy"); sk == nil || sk.Origin != OriginUser {
+		t.Errorf("the human's skill moved with the agent's: %+v", sk)
+	}
+	if _, err := os.Stat(filepath.Join(l.projectRoot, "auto-deploy", FileName)); !os.IsNotExist(err) {
+		t.Errorf("the hidden skill is still in the learned root: %v", err)
 	}
 }
 
@@ -582,21 +606,26 @@ func TestSweepIncludesAShadowedLearnedSkill(t *testing.T) {
 // the row matched.
 func TestSweepKeysReadsByDirectoryNotName(t *testing.T) {
 	l := newLayout(t)
-	winner := mark(t, l.generalRoot, "deploy", "deploy")
-	loser := mark(t, l.projectRoot, "auto-deploy", "deploy")
-	for _, d := range []string{winner, loser} {
+	// Both are the agent's own, so both are candidates; only the project one wins the
+	// name, and the read below is of the skill the model was actually handed.
+	read := mark(t, l.projectRoot, "deploy", "deploy")
+	hidden := mark(t, l.generalRoot, "other-deploy", "deploy")
+	if len(l.scan().Shadowed()) != 1 {
+		t.Fatalf("the general copy should be the hidden one: %v", l.scan().Shadowed())
+	}
+	for _, d := range []string{read, hidden} {
 		aged(t, d, 200*day)
 	}
 	now := time.Now()
 	res, err := l.scan().SweepAged(Aging{Learned: l.learned, TTL: 90 * day, Now: now,
-		Ledger: rowsLedger(readRow(filepath.Join(winner, FileName), now.Add(-1*day)))})
+		Ledger: rowsLedger(readRow(filepath.Join(read, FileName), now.Add(-1*day)))})
 	if err != nil {
 		t.Fatalf("sweep: %v", err)
 	}
-	if len(res.Archived) != 1 || res.Archived[0].From != loser {
-		t.Fatalf("archived %+v, want the shadowed copy and not the skill that was read", res.Archived)
+	if len(res.Archived) != 1 || res.Archived[0].From != hidden {
+		t.Fatalf("archived %+v, want the hidden copy and not the skill that was read", res.Archived)
 	}
-	if _, err := os.Stat(filepath.Join(winner, FileName)); err != nil {
+	if _, err := os.Stat(filepath.Join(read, FileName)); err != nil {
 		t.Errorf("the read skill moved: %v", err)
 	}
 }

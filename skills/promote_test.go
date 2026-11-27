@@ -367,6 +367,14 @@ func TestPromotableAgreesWithPromote(t *testing.T) {
 			mark(t, l.projectRoot, "auto-deploy", "deploy")
 			mark(t, l.generalRoot, "deploy-old", "deploy")
 		}, nil},
+		// The path collision on its own: distinct frontmatter names, so only the
+		// directory test can see it. Without this case the path and name tests are one
+		// assertion wearing two hats, and dropping either test from Promotable goes
+		// unnoticed.
+		{"a directory the destination holds is not", func(t *testing.T, l layout) {
+			mark(t, l.projectRoot, "auto-deploy", "learned-deploy")
+			mark(t, l.generalRoot, "auto-deploy", "general-deploy")
+		}, nil},
 		{"a human root's skill is not", func(t *testing.T, l layout) {
 			write(t, l.userRoot, "own", "name: own\ndescription: d\nmetadata: {origin: mini-learned}\n", "b")
 		}, nil},

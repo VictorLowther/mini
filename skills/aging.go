@@ -265,7 +265,8 @@ func (s *Set) SweepAged(a Aging) (SweepResult, error) {
 		if !sk.AgentAuthored() {
 			continue
 		}
-		if mt, err := dirMtime(sk.Dir); err != nil || !mt.Before(cutoff) {
+		mt, err := dirMtime(sk.Dir)
+		if err != nil || !olderThan(mt, cutoff) {
 			continue
 		}
 		cands = append(cands, sk)
@@ -302,7 +303,7 @@ func (s *Set) SweepAged(a Aging) (SweepResult, error) {
 
 	for _, sk := range cands {
 		at := lastActivity(sk, reads[sk.Dir])
-		if !at.Before(cutoff) {
+		if !olderThan(at, cutoff) {
 			continue // a read, or an edit, inside the window kept it alive
 		}
 		arch := ArchivedRoot(sk.Root)
@@ -401,6 +402,16 @@ func lastActivity(sk *Skill, lastRead time.Time) time.Time {
 		at = st.ModTime()
 	}
 	return at
+}
+
+// olderThan is "at least the TTL old", and it is one function because the sweep compares
+// the age twice - once at the gate in front of the ledger and once at the decision after
+// it - and the two have to agree about the boundary instant. An entry whose newest
+// evidence is exactly the cutoff stays advertised: "after agent.skills_learn_ttl" means
+// older than it. Two half-open intervals, one of which is open on the other side, is the
+// kind of difference that only shows up as a skill that vanished a day early.
+func olderThan(at, cutoff time.Time) bool {
+	return at.Before(cutoff)
 }
 
 // dirMtime is the filesystem half of the age signal, and the cheap gate in front of the

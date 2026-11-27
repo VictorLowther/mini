@@ -85,6 +85,20 @@ func aged(t *testing.T, dir string, ago time.Duration) {
 	agedDirOnly(t, dir, ago)
 }
 
+// stamp sets both of a skill directory's timestamps to an absolute instant, which is how
+// a test hits the TTL boundary exactly. `aged` measures backwards from its own call to
+// time.Now() and the sweep measures forwards from the Now it was handed, so the two
+// differ by microseconds and a boundary case lands beside the boundary instead of on it.
+func stamp(t *testing.T, dir string, when time.Time) {
+	t.Helper()
+	if err := os.Chtimes(filepath.Join(dir, FileName), when, when); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(dir, when, when); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // agedDirOnly stamps the directory and leaves its SKILL.md alone: the shape a skill takes
 // when its text was rewritten in place, which is Rule 4's authoring path and the reason
 // the sweep reads the file's mtime as well as the directory's.
