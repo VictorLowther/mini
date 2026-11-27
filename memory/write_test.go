@@ -94,7 +94,8 @@ func TestRememberLeavesForeignLinesExactlyWhereTheyWere(t *testing.T) {
 	// structure has to survive a machine write or the file stops being theirs.
 	before := "# Build\n\nuse make, not bazel\n\n- make takes 4m\n\n## Notes\nsee docs/foo.md\n"
 	dir := write(t, "", before)
-	if _, err := Load(dir).Remember("new thing", ""); err != nil {
+	res, err := Load(dir).Remember("new thing", "")
+	if err != nil {
 		t.Fatal(err)
 	}
 	after := mustRead(t, filepath.Join(dir, LearnedFile))
@@ -114,6 +115,18 @@ func TestRememberLeavesForeignLinesExactlyWhereTheyWere(t *testing.T) {
 	// The final newline is the human's, not ours to normalise.
 	if !strings.HasSuffix(after, "see docs/foo.md\n") {
 		t.Errorf("trailing newline changed:\n%q", after)
+	}
+	// Count and Total are both on the result for one reason: the cap counts bullets, while
+	// a human reading "there are 100 lessons" wants to know the file is 9 lines longer than
+	// that. Red if they collapse to the same number - the reply would then misreport the
+	// file's size while counting the cap correctly.
+	// Non-blank lines, counted off the fixture: "# Build", "use make, not bazel",
+	// "- new thing", "- make takes 4m", "## Notes", "see docs/foo.md".
+	if res.Count != 2 || res.Total != 6 {
+		t.Errorf("Count/Total: got %d/%d want 2/6 (2 bullets, 6 non-blank lines)\n%s", res.Count, res.Total, after)
+	}
+	if res.Path != filepath.Join(dir, LearnedFile) {
+		t.Errorf("Path: got %q want %q", res.Path, filepath.Join(dir, LearnedFile))
 	}
 }
 
@@ -180,6 +193,11 @@ func TestRememberDeduplicatesAnIdenticalLesson(t *testing.T) {
 	}
 	if !res.Moved {
 		t.Error("an existing identical lesson was not reported as moved")
+	}
+	// The bool is not enough: §7.8 wants the eviction and the dedupe in the *reply*, so a
+	// caller printing Message() must be told the line was moved rather than added.
+	if !strings.Contains(res.Message(), "moved to the top") {
+		t.Errorf("Message does not say the lesson was deduped: %q", res.Message())
 	}
 	// Asserted on what the reader parses, not on a substring count: "-  a" with a double
 	// space does not contain "- a", so strings.Count saw one copy and reported success while
@@ -353,6 +371,12 @@ func TestWriteSummaryReplacesWholeAndScrubsLines(t *testing.T) {
 	if res.Was != "OLD\n" {
 		t.Errorf("Was: got %q", res.Was)
 	}
+	// Runes is what the budget guard measured, so it must be the length of the scrubbed
+	// document rather than of the argument - the two differ exactly when the scrub bites,
+	// which is when the number matters.
+	if res.Runes != len([]rune(got)) {
+		t.Errorf("Runes: got %d want %d", res.Runes, len([]rune(got)))
+	}
 	// Written bytes must equal rendered bytes: the file cannot hold something the reader
 	// will shorten again on every load.
 	if s := Load(dir).Summary(); !strings.Contains(s, "[redacted]") || strings.Contains(s, "AKIA") {
@@ -435,5 +459,46 @@ func TestRememberNeverOpensTheHumanFileForWriting(t *testing.T) {
 		t.Fatal(err)
 	} else if len(entries) != 2 {
 		t.Errorf("the memory root holds %d entries after one write, want the lesson file and the probe", len(entries))
+	}
+}
+
+func TestRememberBoundsALongLessonOnce(t *testing.T) {
+	// The write side of §9.2 item 2 has no coverage anywhere else: omp slices characters
+	// with no ellipsis, and this package's answer is a bound plus a marker plus a notice.
+	// Red if the write bound is dropped (the file then holds an unbounded line the reader
+	// shortens on *every* load), or if it is applied twice (the marker would be charged
+	// against the cap again and the lesson would shrink each round trip).
+	dir := write(t, "", "")
+	m := Load(dir)
+	long := strings.Repeat("a", MaxLineChars+500)
+	res, err := m.Remember(long, strings.Repeat("c", MaxContextChars+50))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.Cut {
+		t.Error("Cut was false for a lesson far over the limit")
+	}
+	line := mustRead(t, filepath.Join(dir, LearnedFile))
+	// render() closes the context suffix with ")_", so a truncated lesson ends
+	// "…[truncated])_" + newline: the marker must be in the stored bytes, not only in the
+	// Lesson the reader hands back.
+	if !strings.HasSuffix(line, ")_\n") || !strings.Contains(line, Marker) {
+		t.Errorf("the stored line is not a marked bullet: …%q", line[max(0, len(line)-30):])
+	}
+	// Exactly the cap, not the cap plus the marker, and not shorter.
+	l := Load(dir).Lessons()[0]
+	if n := len([]rune(l.Content)); n != MaxLineChars {
+		t.Errorf("stored content is %d runes, want the cap %d", n, MaxLineChars)
+	}
+	if n := len([]rune(l.Context)); n != MaxContextChars {
+		t.Errorf("stored context is %d runes, want %d", n, MaxContextChars)
+	}
+	if !strings.Contains(res.Message(), "shortened") {
+		t.Errorf("the reply does not say the lesson was shortened: %s", res.Message())
+	}
+	// The file is already in canonical form: loading it shortens nothing further, so the
+	// counts the block prints stay stable across sessions.
+	if w := Load(dir).Warnings(); len(w) != 0 {
+		t.Errorf("the reader complains about what the writer wrote: %v", w)
 	}
 }
