@@ -287,6 +287,38 @@ next step boundary, telling the model to call ledger and read the map. It quotes
 event and not the objective, and it fires once per change.`,
 	},
 	{
+		Name:    "instructions",
+		Summary: "AGENTS.md and CLAUDE.md files mini reads beside the code",
+		Body: `Instruction files
+
+mini reads AGENTS.md and CLAUDE.md from the repository before it renders a prompt, and
+concatenates every one it finds: the operator's own ~/.mini/AGENTS.md first, then from
+the git root down to the directory the session started in, so the file nearer the code
+is the one read last. Both names are read when both exist; there is no MINI.md, because
+a third name would ask a repository to maintain a file for one tool, which is the cost
+AGENTS.md exists to avoid.
+
+They are capped at 8 KiB per file and 32 KiB in total, cut on a character boundary and
+marked where cut, because this is the one part of the system prompt mini does not
+control. Read once per session, like the skill catalog: editing a file mid-session
+changes nothing until the next one, since the prompt a session carries is its cache
+prefix and is never rewritten underneath it.
+
+None of this grants anything. An instruction file is prose written by people, and the
+block says so in the text the model reads: where it conflicts with mini's own
+operating instructions, mini's win; where project files conflict with the user file,
+the project wins. A repository that wants to redefine what confirmation means cannot do
+it by committing a markdown file.
+
+If a repository has no agent-specific instructions at all, mini falls back to its
+top-level documentation - README, CONTRIBUTING, BUILDING and a few peers, at the
+repository root only, never a docs/ crawl. The fallback is a substitute rather than an
+addition: a repo that wrote an AGENTS.md gets that and nothing else. When it does fire
+the block says plainly that what follows is documentation written for humans and not
+rules for this session, because a README formatted like an instruction file will
+otherwise be obeyed as one.`,
+	},
+	{
 		Name:    "memory",
 		Summary: "what mini remembers about this project between sessions",
 		Body: `Memory

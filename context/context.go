@@ -74,7 +74,32 @@ const userDirName = ".mini"
 const (
 	OriginUser    = "user"    // ~/.mini/AGENTS.md, the operator's own
 	OriginProject = "project" // found by walking the checkout
+	// OriginDocs is not an author of instructions, it is a different kind of
+	// content: repository documentation read as a fallback. It exists so the
+	// renderer can say so, because "the README says run make" is a description of
+	// what humans do and "always run make" is an instruction, and collapsing the
+	// two is how a documentation file quietly becomes policy.
+	OriginDocs = "docs"
 )
+
+// fallbackPrefixes are the top-level documentation names read only when the
+// repository has no agent-specific instructions at all. Narrow on purpose: a repo
+// with an AGENTS.md has told us how to work in it and needs nothing else, and the
+// files below are prose written for humans skimming a project page.
+//
+// Only the top level is examined - no docs/ crawl, no recursion. This repository's
+// own docs/ directory is 1.2 MB across 15 files, which is the entire argument for
+// stopping at the root: the interesting thing is usually one README, and everything
+// past it is reachable from there by a reader who needs it.
+var fallbackPrefixes = []string{
+	"README", "CONTRIBUTING", "BUILDING", "DEVELOPMENT", "HACKING", "INSTALL", "USAGE",
+}
+
+// fallbackMaxFiles bounds how many documentation files one session reads. A busy
+// repository root has README, CONTRIBUTING, CHANGELOG, CODE_OF_CONDUCT, LICENSE,
+// AUTHORS and SECURITY.md, and only some of those say anything about how to build
+// or change the code. Beyond a few the marginal file is boilerplate.
+const fallbackMaxFiles = 4
 
 // Candidate is one path that might hold instructions, in the order it would be
 // rendered. Separating the candidate list from reading it is what makes the ordering
@@ -109,7 +134,17 @@ type File struct {
 type Set struct {
 	files    []File
 	warnings []string
+	// used is the budget already spent, so a second pass continues the first rather
+	// than starting a fresh 32 KiB allowance.
+	used int
+	// fallback records that the block contains repository documentation rather than
+	// instruction files, which the renderer has to say out loud.
+	fallback bool
 }
+
+// Fallback reports whether the block was filled from repository documentation
+// because no agent-specific instruction file existed.
+func (s *Set) Fallback() bool { return s != nil && s.fallback }
 
 // Discover finds and reads the instruction files for one session.
 //
@@ -118,7 +153,91 @@ type Set struct {
 // here: the same reason skills.Roots takes them, so a test can aim at a sandbox
 // instead of at whoever runs the suite.
 func Discover(workdir, project, homeDir string) *Set {
-	return Load(Candidates(workdir, project, homeDir))
+	s := Load(Candidates(workdir, project, homeDir))
+	if s.hasProjectFile() {
+		return s
+	}
+	// Nothing in the checkout claims to be instructions for an agent. The operator's
+	// own file, if any, is kept: it says how they like to work, which is true of this
+	// repository but was not written for it. What is missing is repository-specific
+	// context, and the only honest source for that is the documentation the
+	// repository maintains for humans.
+	//
+	// The trigger is repository scope rather than "the block is empty", because a
+	// ~/.mini/AGENTS.md that exists while the repo says nothing would otherwise
+	// suppress the only description of what this project is.
+	s.fallback = true
+	s.load(DocumentationCandidates(project, workdir))
+	return s
+}
+
+// hasProjectFile reports whether any project-scoped file was actually read. Not
+// whether one was a candidate: Candidates keeps missing files in the list because
+// three misses per directory is normal, so asking the list would make the fallback
+// dead code on every repository.
+func (s *Set) hasProjectFile() bool {
+	for _, f := range s.files {
+		if f.Origin == OriginProject {
+			return true
+		}
+	}
+	return false
+}
+
+// DocumentationCandidates lists the top-level documentation of one repository, in the
+// order a reader would want it: the entry point first, then how to build it, then how
+// to contribute. Extensions are matched rather than full names because README sits
+// equally often as .md, .rst, .txt or nothing at all, and matching the bare stem is
+// what makes the list survive a repo that chose reStructuredText.
+func DocumentationCandidates(project, workdir string) []Candidate {
+	dir := project
+	if dir == "" {
+		dir = workdir
+	}
+	if dir == "" {
+		return nil
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		// No readable root is not a finding: there is nothing to fall back to
+		// either, and a warning here would fire on every session started from a
+		// deleted directory.
+		return nil
+	}
+	var out []Candidate
+	for _, prefix := range fallbackPrefixes {
+		for _, e := range entries {
+			if e.IsDir() || !documentationNamed(prefix, e.Name()) {
+				continue
+			}
+			out = append(out, Candidate{filepath.Join(dir, e.Name()), OriginDocs})
+			if len(out) >= fallbackMaxFiles {
+				return out
+			}
+		}
+	}
+	return out
+}
+
+// documentationNamed matches a directory entry against one prefix, ignoring case and
+// requiring a recognised documentation extension or none. The extension test is why
+// this is not a simple HasPrefix: "README.md" and "readme" both count, and a source
+// file called readme.go does not.
+func documentationNamed(prefix, name string) bool {
+	stem := name
+	switch ext := strings.ToLower(filepath.Ext(name)); ext {
+	case ".md", ".rst", ".txt", ".adoc", ".markdown", "":
+		stem = strings.TrimSuffix(name, filepath.Ext(name))
+	default:
+		return false
+	}
+	if !strings.EqualFold(stem, prefix) && !strings.HasPrefix(strings.ToUpper(stem), prefix+"-") &&
+		!strings.HasPrefix(strings.ToUpper(stem), prefix+"_") {
+		return false
+	}
+	// CHANGELOG, CODE_OF_CONDUCT and friends are excluded by the prefix list, but
+	// README.dev.md-style variants should not sneak past on the stem alone.
+	return true
 }
 
 // Candidates lists the paths to read, user file first and then the walk from the
@@ -223,9 +342,16 @@ func dedupe(in []Candidate) []Candidate {
 // Load reads candidates in order under the two caps.
 func Load(candidates []Candidate) *Set {
 	s := &Set{}
-	used := 0
+	s.load(candidates)
+	return s
+}
+
+// load appends candidates to an existing Set under the same budget. Split out of Load
+// because Discover may read twice - instruction files, then documentation if there
+// were none - and two independent 32 KiB allowances would quietly double the cap.
+func (s *Set) load(candidates []Candidate) {
 	for _, c := range candidates {
-		remaining := TotalCap - used
+		remaining := TotalCap - s.used
 		if remaining <= len(TruncationMarker) {
 			// Not even room for the marker that would say so. Say it once per
 			// dropped file: the file exists and a human can see it, and silence
@@ -238,13 +364,12 @@ func Load(candidates []Candidate) *Set {
 		if !ok {
 			continue
 		}
-		used += len(body)
+		s.used += len(body)
 		if truncated {
-			used += len(TruncationMarker)
+			s.used += len(TruncationMarker)
 		}
 		s.files = append(s.files, File{Path: c.Path, Origin: c.Origin, Body: body, Truncated: truncated})
 	}
-	return s
 }
 
 // read takes at most budget bytes of one candidate, after normalising line endings.
