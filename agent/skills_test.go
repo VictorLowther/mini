@@ -386,3 +386,39 @@ func TestLoadedSkillsDerivesFromTheTranscript(t *testing.T) {
 		t.Error("SkillsSet and the prompt catalog disagree")
 	}
 }
+
+// A session whose stored system prompt carries no <available_skills> block has, as far as
+// the prompt goes, never been shown a catalog — which is every conversation that predates
+// skills, and now every conversation that predates the builtins. The first resume should
+// announce them. It should not announce them again on the second, and the only thing that
+// can know it already did is the notice sitting in the history: the prompt alone is the
+// same prompt it always was.
+func TestResumeAnnouncesNewSkillsOnce(t *testing.T) {
+	dir := t.TempDir()
+	sk := filepath.Join(dir, "probe")
+	if err := os.MkdirAll(sk, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sk, "SKILL.md"),
+		[]byte("---\nname: probe\ndescription: Use when probing.\n---\nbody\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	set := skills.Discover([]skills.Root{{Dir: dir, Origin: skills.OriginBuiltin}})
+
+	history := []map[string]any{{"role": "system", "content": "sys, no catalog"}}
+	for i := 1; i <= 3; i++ {
+		l := &Loop{messages: history, Skills: set}
+		l.skillAdvertised = l.advertisedBaseline()
+		got := l.skillsNotice()
+		if i == 1 {
+			if len(got) != 1 {
+				t.Fatalf("the first resume announced nothing; the model would resume with skills on disk and no catalog in its context")
+			}
+			history = append(history, got[0])
+			continue
+		}
+		if len(got) != 0 {
+			t.Fatalf("resume %d re-announced a catalog the history already carries: %s", i, got[0]["content"])
+		}
+	}
+}

@@ -294,6 +294,12 @@ const (
 	// and the alternative is a card parsing the notice back apart - which would put the
 	// notice's format in a second package, exactly as with ReadCardKey.
 	SkillsUpdateNamesKey = "skills_update_names"
+	// SkillsUpdateSnapshotKey carries the descriptions the notice announced, name to
+	// description, so a later resume can seed its diff base from what the model has
+	// actually been shown. The names list says which skills moved; this says what they
+	// said about themselves at the time, which is the only way to know not to say it
+	// again.
+	SkillsUpdateSnapshotKey = "skills_update_snapshot"
 	// GoalUpdateSetKey says which half of the event a KindGoalUpdate message
 	// reports: true when the human named a destination, false when they cleared
 	// it. The card needs the difference to say "Goal set" rather than "Goal

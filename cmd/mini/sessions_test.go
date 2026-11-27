@@ -371,7 +371,12 @@ func TestResumeAfterMidCommandCrash(t *testing.T) {
 		t.Fatal("the resumed run never queried the model")
 	}
 	first := wire[0]
-	want := []string{"system", "user", "assistant", "tool", "user"}
+	// The sixth message is the skills notice, not a second task. The seeded prompt
+	// above says "sys" and carries no <available_skills> block, so as far as that
+	// session knows it was never shown a catalog, and mini now ships one: the loop
+	// appends what appeared. It fires on the first resume only - see
+	// TestResumeAnnouncesNewSkillsOnce - so this list does not grow with resumes.
+	want := []string{"system", "user", "assistant", "tool", "user", "user"}
 	if len(first) != len(want) {
 		t.Fatalf("resumed request roles = %v, want %v", first, want)
 	}

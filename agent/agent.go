@@ -1025,12 +1025,15 @@ func (l *Loop) skillsNotice() []model.Message {
 	// The names travel beside the notice so a card can say which skills moved without
 	// quoting the delta at the human, exactly as a job update carries its ids (jobWake).
 	names := make([]string, 0, len(d.Added)+len(d.Updated)+len(d.Removed))
+	snapshot := map[string]string{}
 	for _, sk := range d.Added {
 		l.skillAdvertised[sk.Name] = sk.Description
+		snapshot[sk.Name] = sk.Description
 		names = append(names, sk.Name)
 	}
 	for _, sk := range d.Updated {
 		l.skillAdvertised[sk.Name] = sk.Description
+		snapshot[sk.Name] = sk.Description
 		names = append(names, sk.Name)
 	}
 	for _, n := range d.Removed {
@@ -1044,8 +1047,9 @@ func (l *Loop) skillsNotice() []model.Message {
 		// feedback side, where it cannot be mistaken for something the human
 		// typed, and a resumed run can tell the two apart without parsing prose.
 		"extra": map[string]any{
-			"interrupt_type":           model.KindSkillsUpdate,
-			model.SkillsUpdateNamesKey: names,
+			"interrupt_type":              model.KindSkillsUpdate,
+			model.SkillsUpdateNamesKey:    names,
+			model.SkillsUpdateSnapshotKey: snapshot,
 		},
 	}}
 }
@@ -1065,20 +1069,58 @@ func (l *Loop) skillsNotice() []model.Message {
 // hypothetical; it is every long conversation on the day this ships, and it is
 // invisible from the outside.
 func (l *Loop) advertisedBaseline() map[string]string {
+	base := map[string]string{}
+	seenSystem := false
 	for _, m := range l.messages {
-		if role, _ := m["role"].(string); role != "system" {
-			continue
+		role, _ := m["role"].(string)
+		switch role {
+		case "system":
+			if seenSystem {
+				continue // only the prompt the session actually started with
+			}
+			seenSystem = true
+			content, _ := m["content"].(string)
+			if found, ok := parseAdvertisedSkills(content); ok {
+				for k, v := range found {
+					base[k] = v
+				}
+			}
+		case "user":
+			// A notice already in the history was shown to the model, and on the
+			// next resume the prompt alone cannot say so. Without this the diff
+			// base is rebuilt from a prompt that predates the catalog, every
+			// skill on disk reads as brand new, and the same "Now available"
+			// block is appended once per resume, forever.
+			extra, _ := m["extra"].(map[string]any)
+			if kind, _ := extra["interrupt_type"].(string); kind != model.KindSkillsUpdate {
+				continue
+			}
+			for k, v := range announcedSkills(extra[model.SkillsUpdateSnapshotKey]) {
+				base[k] = v
+			}
 		}
-		content, _ := m["content"].(string)
-		if base, ok := parseAdvertisedSkills(content); ok {
-			return base
-		}
-		break
 	}
-	// No catalog in the prompt the model is actually reading: it knows nothing.
-	// An empty base against an empty disk is still an empty diff, so a session
-	// with no skills stays quiet either way.
-	return map[string]string{}
+	return base
+}
+
+// announcedSkills reads a notice's snapshot back out of message extra, which arrives as
+// map[string]string inside the process and as map[string]any once it has been through the
+// store's JSON. A missing or malformed snapshot reads as nothing announced, so the worst
+// case is the redundant notice this replaces.
+func announcedSkills(v any) map[string]string {
+	switch m := v.(type) {
+	case map[string]string:
+		return m
+	case map[string]any:
+		out := make(map[string]string, len(m))
+		for k, val := range m {
+			if s, ok := val.(string); ok {
+				out[k] = s
+			}
+		}
+		return out
+	}
+	return nil
 }
 
 // parseAdvertisedSkills reads the name/description pairs out of an
