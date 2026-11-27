@@ -30,12 +30,20 @@ import (
 	"unicode/utf8"
 )
 
-// The two file names tried in every directory of the walk, general to specific. Both
-// are read when both exist (§4.1: concatenation is unanimous; oh-my-pi's stop at the
-// first non-empty file is the one dissenting rule and it is not followed). AGENTS.md is
-// first because it is the cross-agent convention and the more likely to carry prose
-// written for every tool rather than for mini.
-var FileNames = []string{"AGENTS.md", "MINI.md"}
+// The file names tried in every directory of the walk, general to specific. Both are
+// read when both exist (§4.1: concatenation is unanimous; oh-my-pi's stop at the
+// first non-empty file is the one dissenting rule and it is not followed).
+//
+// AGENTS.md first because every agent except Claude has standardised on it, and it is
+// the one likely to carry prose written for every tool rather than for one of them;
+// CLAUDE.md second because it is the other name a real repository actually ships, and
+// a repository that wrote instructions for Claude should have them read here too.
+//
+// There is deliberately no MINI.md. A third name would be a mini-only convention asking
+// a repository to maintain a file for one tool, which is the cost AGENTS.md exists to
+// avoid, and it would compete with the two that already exist for the same job. Repos
+// that want to say "and here is how to drive mini" say it in AGENTS.md.
+var FileNames = []string{"AGENTS.md", "CLAUDE.md"}
 
 // The caps, from zero - the only numbers in the survey that are both stated and
 // defended (§4.1, §7.5). They bound the cost of somebody else's markdown, which is the

@@ -137,7 +137,7 @@ func TestNilSetRendersNothing(t *testing.T) {
 }
 
 // TestCandidateOrderIsUserFileThenGeneralToSpecific pins §7.5's walk: the user file
-// first, then git root down to cwd, AGENTS.md before MINI.md in each directory.
+// first, then git root down to cwd, AGENTS.md before CLAUDE.md in each directory.
 //
 // Red if: the walk direction is inverted (specific first, so the root's advice lands as
 // an afterthought and the precedence sentence in the block starts lying), or the two
@@ -148,11 +148,11 @@ func TestCandidateOrderIsUserFileThenGeneralToSpecific(t *testing.T) {
 	want := []string{
 		l.userFile(),
 		filepath.Join(l.root, "AGENTS.md"),
-		filepath.Join(l.root, "MINI.md"),
+		filepath.Join(l.root, "CLAUDE.md"),
 		filepath.Join(l.mid, "AGENTS.md"),
-		filepath.Join(l.mid, "MINI.md"),
+		filepath.Join(l.mid, "CLAUDE.md"),
 		filepath.Join(l.cwd, "AGENTS.md"),
-		filepath.Join(l.cwd, "MINI.md"),
+		filepath.Join(l.cwd, "CLAUDE.md"),
 	}
 	if len(got) != len(want) {
 		t.Fatalf("got %d candidates, want %d: %v", len(got), len(want), got)
@@ -180,7 +180,7 @@ func TestNoGitRootReadsOneDirectoryOnly(t *testing.T) {
 	want := []string{
 		l.userFile(),
 		filepath.Join(l.cwd, "AGENTS.md"),
-		filepath.Join(l.cwd, "MINI.md"),
+		filepath.Join(l.cwd, "CLAUDE.md"),
 	}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Errorf("no-root candidates =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
@@ -209,27 +209,27 @@ func TestUnrelatedGitRootReadsOneDirectoryOnly(t *testing.T) {
 // survey explicitly declines to copy is oh-my-pi's stop at the first non-empty file.
 //
 // Red if: Discover starts short-circuiting once a directory yields a hit, which drops
-// the team's MINI.md the moment anyone adds an AGENTS.md beside it.
+// the team's CLAUDE.md the moment anyone adds an AGENTS.md beside it.
 func TestEveryMatchIsConcatenated(t *testing.T) {
 	l := newLayout(t)
 	l.put(t, l.root, "AGENTS.md", "root agents")
-	l.put(t, l.root, "MINI.md", "root mini")
+	l.put(t, l.root, "CLAUDE.md", "root claude")
 	l.put(t, l.mid, "AGENTS.md", "mid agents")
-	l.put(t, l.cwd, "MINI.md", "leaf mini")
+	l.put(t, l.cwd, "CLAUDE.md", "leaf claude")
 
 	s := Discover(l.cwd, l.root, l.home)
 	got := s.Files()
 	if len(got) != 4 {
 		t.Fatalf("want all 4 files concatenated, got %d: %v", len(got), s.Warnings())
 	}
-	var wantOrder = []string{"root agents", "root mini", "mid agents", "leaf mini"}
+	var wantOrder = []string{"root agents", "root claude", "mid agents", "leaf claude"}
 	for i, want := range wantOrder {
 		if got[i].Body != want {
 			t.Errorf("file %d body = %q, want %q", i, got[i].Body, want)
 		}
 	}
 	block := s.Render()
-	if strings.Index(block, "root agents") > strings.Index(block, "leaf mini") {
+	if strings.Index(block, "root agents") > strings.Index(block, "leaf claude") {
 		t.Error("files are not rendered general-to-specific")
 	}
 }
@@ -384,10 +384,10 @@ func TestFourFullFilesSpendTheTotalExactly(t *testing.T) {
 	l := newLayout(t)
 	l.put(t, filepath.Join(l.home, ".mini"), "AGENTS.md", bytes(8192))
 	l.put(t, l.root, "AGENTS.md", bytes(8192))
-	l.put(t, l.root, "MINI.md", bytes(8192))
+	l.put(t, l.root, "CLAUDE.md", bytes(8192))
 	l.put(t, l.mid, "AGENTS.md", bytes(8192))
 	// 32768 spent. These two must not appear.
-	l.put(t, l.mid, "MINI.md", "x")
+	l.put(t, l.mid, "CLAUDE.md", "x")
 	l.put(t, l.cwd, "AGENTS.md", "y")
 
 	s := Discover(l.cwd, l.root, l.home)
@@ -404,7 +404,7 @@ func TestFourFullFilesSpendTheTotalExactly(t *testing.T) {
 		t.Errorf("injected %d bytes, want exactly %d", used, TotalCap)
 	}
 	w := strings.Join(s.Warnings(), "\n")
-	for _, name := range []string{"MINI.md", "AGENTS.md"} {
+	for _, name := range []string{"CLAUDE.md", "AGENTS.md"} {
 		if !strings.Contains(w, filepath.Join(l.mid, name)) && !strings.Contains(w, filepath.Join(l.cwd, name)) {
 			t.Errorf("a dropped file was not reported (%s): %q", name, w)
 		}
@@ -426,9 +426,9 @@ func TestTotalBindsBeforeThePerFileCap(t *testing.T) {
 	l := newLayout(t)
 	l.put(t, filepath.Join(l.home, ".mini"), "AGENTS.md", bytes(8100))
 	l.put(t, l.root, "AGENTS.md", bytes(8100))
-	l.put(t, l.root, "MINI.md", bytes(8100))
+	l.put(t, l.root, "CLAUDE.md", bytes(8100))
 	l.put(t, l.mid, "AGENTS.md", bytes(8100))
-	victim := l.put(t, l.mid, "MINI.md", bytes(1000))
+	victim := l.put(t, l.mid, "CLAUDE.md", bytes(1000))
 	l.put(t, l.cwd, "AGENTS.md", bytes(50))
 
 	s := Discover(l.cwd, l.root, l.home)
@@ -496,11 +496,11 @@ func TestDirectoryNamedAGENTSmdIsNotRead(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(dir, "inner"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	l.put(t, l.cwd, "MINI.md", "fine")
+	l.put(t, l.cwd, "CLAUDE.md", "fine")
 
 	s := Discover(l.cwd, l.root, l.home)
 	if got := s.Files(); len(got) != 1 || got[0].Body != "fine" {
-		t.Fatalf("want only the MINI.md, got %+v", got)
+		t.Fatalf("want only the CLAUDE.md, got %+v", got)
 	}
 	if w := strings.Join(s.Warnings(), " "); !strings.Contains(w, "directory") {
 		t.Errorf("want a warning naming the directory, got %q", w)
@@ -603,10 +603,10 @@ func TestPrecedenceSentenceIsInTheBlock(t *testing.T) {
 // TestBlockNamesBothCandidateFiles keeps the prose tied to FileNames: a third name
 // added to the walk has to show up in the text the model is told to trust.
 //
-// Red if: the preamble hard-codes "AGENTS.md and MINI.md" instead of deriving them.
+// Red if: the preamble hard-codes "AGENTS.md and CLAUDE.md" instead of deriving them.
 func TestBlockNamesBothCandidateFiles(t *testing.T) {
 	l := newLayout(t)
-	l.put(t, l.root, "MINI.md", "p")
+	l.put(t, l.root, "CLAUDE.md", "p")
 
 	block := Discover(l.cwd, l.root, l.home).Render()
 	for _, name := range FileNames {
@@ -649,7 +649,7 @@ func TestDiscoverOnARealTreeIsTheCompositionOfCandidatesAndLoad(t *testing.T) {
 	l := newLayout(t)
 	l.put(t, filepath.Join(l.home, ".mini"), "AGENTS.md", "u")
 	l.put(t, l.root, "AGENTS.md", "r1")
-	l.put(t, l.mid, "MINI.md", "m2")
+	l.put(t, l.mid, "CLAUDE.md", "m2")
 
 	d := Discover(l.cwd, l.root, l.home)
 	c := Load(Candidates(l.cwd, l.root, l.home))
@@ -672,9 +672,9 @@ func TestDiscoverOnARealTreeIsTheCompositionOfCandidatesAndLoad(t *testing.T) {
 func TestTooLittleRoomLeftToSaySo(t *testing.T) {
 	l := newLayout(t)
 	l.put(t, l.root, "AGENTS.md", bytes(8192))
-	l.put(t, l.root, "MINI.md", bytes(8192))
+	l.put(t, l.root, "CLAUDE.md", bytes(8192))
 	l.put(t, l.mid, "AGENTS.md", bytes(8192)) // 24576
-	l.put(t, l.mid, "MINI.md", bytes(8182))   // 32758, ten bytes from the ceiling
+	l.put(t, l.mid, "CLAUDE.md", bytes(8182)) // 32758, ten bytes from the ceiling
 	victim := l.put(t, l.cwd, "AGENTS.md", bytes(50))
 
 	s := Discover(l.cwd, l.root, l.home)
@@ -755,9 +755,9 @@ func TestSymlinkedAGENTSmdIsNotRead(t *testing.T) {
 func TestBudgetShrunkByNormalisation(t *testing.T) {
 	l := newLayout(t)
 	l.put(t, l.root, "AGENTS.md", bytes(8192))
-	l.put(t, l.root, "MINI.md", bytes(8192))
+	l.put(t, l.root, "CLAUDE.md", bytes(8192))
 	l.put(t, l.mid, "AGENTS.md", bytes(8192))
-	l.put(t, l.mid, "MINI.md", bytes(8158)) // 32734 spent, 34 left
+	l.put(t, l.mid, "CLAUDE.md", bytes(8158)) // 32734 spent, 34 left
 	path := l.put(t, l.cwd, "AGENTS.md", "\ufeff"+strings.Repeat("\r\n", 16))
 
 	s := Discover(l.cwd, l.root, l.home)
@@ -805,7 +805,7 @@ func TestMixedPathSpellingsReadTheFileOnce(t *testing.T) {
 	if n := strings.Count(s.Render(), "only once"); n != 1 {
 		t.Errorf("the body appears %d times, want once", n)
 	}
-	// The candidate list keeps its two entries, because MINI.md does not exist and a
+	// The candidate list keeps its two entries, because CLAUDE.md does not exist and a
 	// missing file is not a duplicate of anything. What must not happen is AGENTS.md
 	// appearing under both spellings.
 	n := 0
@@ -816,5 +816,33 @@ func TestMixedPathSpellingsReadTheFileOnce(t *testing.T) {
 	}
 	if n != 1 {
 		t.Errorf("%d AGENTS.md candidates, want 1: %v", n, paths(Candidates(userDir, userDir, l.home)))
+	}
+}
+
+// TestClaudeMDIsReadAndMiniMDIsNot is the rename pinned in both directions. Reading
+// CLAUDE.md is the point; refusing MINI.md is the half someone would later undo
+// "helpfully", since it looks like a harmless extra name, and the only evidence it is
+// gone deliberately is that a file by that name is invisible.
+//
+// Red if: MINI.md returns to FileNames, or CLAUDE.md is dropped from it, or the two
+// swap places within a directory.
+func TestClaudeMDIsReadAndMiniMDIsNot(t *testing.T) {
+	l := newLayout(t)
+	l.put(t, l.root, "AGENTS.md", "from agents")
+	l.put(t, l.root, "CLAUDE.md", "from claude")
+	l.put(t, l.root, "MINI.md", "from mini")
+
+	got := Discover(l.cwd, l.root, l.home).Render()
+	for _, want := range []string{"from agents", "from claude"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("the block is missing %q", want)
+		}
+	}
+	if strings.Contains(got, "from mini") || strings.Contains(got, "MINI.md") {
+		t.Error("MINI.md was read; it is deliberately not a candidate name any more")
+	}
+	// Order is the only precedence these two have within one directory.
+	if strings.Index(got, "from agents") > strings.Index(got, "from claude") {
+		t.Error("CLAUDE.md rendered before AGENTS.md; the cross-agent name goes first")
 	}
 }

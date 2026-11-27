@@ -333,7 +333,7 @@ type Loop struct {
 	// Recorder and the terminal is for Hooks. Rescan keeps the roots inside
 	// the value, so a mid-session refresh needs no path knowledge here.
 	Skills *skills.Set
-	// Instructions is the AGENTS.md / MINI.md block, already read when the session
+	// Instructions is the AGENTS.md / CLAUDE.md block, already read when the session
 	// was built (§7.5). Nil means this session has none, which is a normal state and
 	// not a degraded one: Render is nil-safe and the template section is conditional,
 	// so a session with no instruction files renders a prompt byte-identical to the

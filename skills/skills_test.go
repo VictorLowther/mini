@@ -538,3 +538,53 @@ func TestCatalogEscapesStructureNotPunctuation(t *testing.T) {
 		t.Errorf("catalog has %d closing tags, want 1: a description escaped its way out", n)
 	}
 }
+
+// TestClaudeSkillsAreScannedAndLoseANameToAgents covers the second vendor directory.
+// It fails if .claude/skills stops being read at either scope, and separately if the
+// two disagree about who wins a shared name: reading a directory is not the same as
+// ranking it, and the ranking is the only reason .agents is listed first.
+func TestClaudeSkillsAreScannedAndLoseANameToAgents(t *testing.T) {
+	base := t.TempDir()
+	home := filepath.Join(base, "home")
+	repo := filepath.Join(base, "repo")
+	for _, d := range []string{
+		filepath.Join(repo, ".agents", "skills", "shared"),
+		filepath.Join(repo, ".claude", "skills", "shared"),
+		filepath.Join(repo, ".claude", "skills", "claudeonly"),
+		filepath.Join(home, ".claude", "skills", "userclaude"),
+	} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(d, FileName),
+			[]byte("---\nname: "+filepath.Base(d)+"\ndescription: Use when testing.\n---\nb\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	set := Discover(Roots(repo, repo, filepath.Join(base, "state"), home, nil))
+	got := map[string]string{}
+	for _, sk := range set.All() {
+		got[sk.Name] = sk.Path
+	}
+	if !strings.HasSuffix(got["claudeonly"], filepath.Join(".claude", "skills", "claudeonly", FileName)) {
+		t.Errorf("a .claude-only skill was not discovered: %q", got["claudeonly"])
+	}
+	if !strings.HasSuffix(got["userclaude"], filepath.Join(".claude", "skills", "userclaude", FileName)) {
+		t.Errorf("a user-scope .claude skill was not discovered: %q", got["userclaude"])
+	}
+	if !strings.Contains(got["shared"], filepath.Join(".agents", "skills")) {
+		t.Errorf("shared resolved to %q; .agents must win the name over .claude", got["shared"])
+	}
+	// The loser is kept and reported rather than silently dropped: a skill that is
+	// installed and invisible is indistinguishable from one that failed to load.
+	var warned bool
+	for _, w := range set.Warnings() {
+		if strings.Contains(w, "shared") && strings.Contains(w, "shadowed") {
+			warned = true
+		}
+	}
+	if !warned {
+		t.Error("the .claude copy lost the name without a warning naming it")
+	}
+}

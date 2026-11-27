@@ -153,12 +153,22 @@ func Roots(workdir, project, stateDir, homeDir string, extra []string) []Root {
 	// something once the walk order is stated. Capped so a deep tree cannot make the
 	// startup scan unbounded (the guide's own advice, §7.3.1).
 	for _, d := range projectAncestors(workdir, project, maxRootAncestors) {
-		out = append(out, Root{Dir: filepath.Join(d, agentsDir, "skills"), Origin: OriginProject})
+		// Both vendor directories at every level, .agents first so that a skill
+		// published under the cross-agent convention wins the name over a copy of
+		// the same skill installed for one tool. The order is the only place that
+		// claim is made, and the comment on skillDirNames says why it is that way
+		// round.
+		for _, sub := range skillDirNames {
+			out = append(out, Root{Dir: filepath.Join(d, sub, "skills"), Origin: OriginProject})
+		}
 	}
 	if homeDir != "" {
-		// The cross-agent user collection. This is where skills installed by other
-		// compliant agents land, and where the user's own collection lives.
-		out = append(out, Root{Dir: filepath.Join(homeDir, agentsDir, "skills"), Origin: OriginUser})
+		// The user's own collections, same order and same reason: this is where
+		// skills installed by other compliant agents land, and a Claude-scoped
+		// collection is the one most of our peer set actually populates today.
+		for _, sub := range skillDirNames {
+			out = append(out, Root{Dir: filepath.Join(homeDir, sub, "skills"), Origin: OriginUser})
+		}
 	}
 	for _, e := range extra {
 		if e == "" {
@@ -190,6 +200,19 @@ func Roots(workdir, project, stateDir, homeDir string, extra []string) []Root {
 // convention for cross-client skill sharing", and scanning it is what makes an installed
 // skill visible to every compliant agent rather than only to the one that put it there.
 const agentsDir = ".agents"
+
+// claudeDir is the other directory a real checkout ships skills in. It is not a
+// convention mini endorses - it is one vendor's private path - but it is by far the
+// most populated skills directory on a machine with any agent history on it, and a
+// skill someone has already installed and paid for should not be invisible because it
+// arrived through a different door. Reading it costs a stat per root that is absent.
+const claudeDir = ".claude"
+
+// skillDirNames is the scan order inside one scope: the cross-agent directory wins a
+// shared name over the vendor one. Listed once so the project walk and the user scope
+// cannot drift into disagreeing about precedence, which is the same failure
+// learned.go's roots exist to prevent between promotion and the archive.
+var skillDirNames = []string{agentsDir, claudeDir}
 
 // maxRootAncestors bounds the project walk. Four is enough for a monorepo package
 // several levels below the root without turning startup into a walk of the filesystem.
