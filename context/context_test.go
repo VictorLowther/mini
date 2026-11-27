@@ -6,7 +6,8 @@ package context
 // from an accident.
 //
 // The byte arithmetic is derived from the spec rather than read out of a run:
-// PerFileCap = 8 KiB = 8192, TotalCap = 32 KiB = 32768 (zero's numbers, §4.1), and
+// Content is no longer rationed (§7.5's caps were zero's, sized for zero's small-context
+// target); MaxFileBytes is a read guard, and these tests derive their arithmetic from it:
 // TruncationMarker = "\n… (truncated)" = 1 + 3 + 1 + 1 + 9 + 1 = 16 bytes, since the
 // ellipsis is U+2026 and takes three. The marker is paid for inside the cap, so a file
 // cut by the per-file cap yields 8192 - 16 = 8176 bytes of content.
@@ -14,6 +15,7 @@ package context
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -58,47 +60,12 @@ func (l layout) put(t *testing.T, dir, name, content string) string {
 
 func bytes(n int) string { return strings.Repeat("a", n) }
 
-// injected counts the bytes this Set puts in front of the model, marker included: the
-// number both caps are about.
-func injected(s *Set) int {
-	n := 0
-	for _, f := range s.Files() {
-		n += len(f.Body)
-		if f.Truncated {
-			n += len(TruncationMarker)
-		}
-	}
-	return n
-}
-
 func paths(cs []Candidate) []string {
 	out := make([]string, len(cs))
 	for i, c := range cs {
 		out[i] = c.Path
 	}
 	return out
-}
-
-// TestCapsAreZerosNumbers keeps the two caps tied to the values §7.5 cites, and pins
-// the relationship the total-bound tests derive from: four full-size files spend the
-// total exactly, which is only true because 32768 = 4 × 8192.
-//
-// Red if: either cap is edited. That is a decision about somebody else's prose budget
-// and it should have to pass through a test that says where the number came from.
-func TestCapsAreZerosNumbers(t *testing.T) {
-	if PerFileCap != 8192 || TotalCap != 32768 {
-		t.Errorf("caps = %d/%d, want 8192/32768 (§4.1, zero)", PerFileCap, TotalCap)
-	}
-	if TotalCap != 4*PerFileCap {
-		t.Errorf("TotalCap is not a whole number of per-file caps (%d %% %d = %d): the four-files-fill-the-total case stops being exact",
-			TotalCap, PerFileCap, TotalCap%PerFileCap)
-	}
-	if len(TruncationMarker) != 16 {
-		t.Errorf("len(marker) = %d, want 16", len(TruncationMarker))
-	}
-	if !utf8.ValidString(TruncationMarker) {
-		t.Errorf("marker %q is not valid UTF-8, so reserving its bytes can strand a rune", TruncationMarker)
-	}
 }
 
 // TestNothingOnDiskCostsTheSessionNothing is the §7.5 requirement that a session with
@@ -274,186 +241,6 @@ func TestWorkingInsideTheUserDirectoryReadsItsFileOnce(t *testing.T) {
 	}
 	if n := strings.Count(s.Render(), "only once"); n != 1 {
 		t.Errorf("body appears %d times in the block, want once", n)
-	}
-}
-
-// TestFileExactlyAtThePerFileCapIsUntouched pins the boundary from below: 8192 bytes
-// is *at* the cap, not over it, so the whole file is injected and nothing warns.
-//
-// Red if: the comparison becomes `>=`, which truncates the one file that fits exactly
-// and costs 16 bytes of content to say so.
-func TestFileExactlyAtThePerFileCapIsUntouched(t *testing.T) {
-	l := newLayout(t)
-	want := bytes(PerFileCap) // 8192 bytes, exactly the cap
-	l.put(t, l.cwd, "AGENTS.md", want)
-
-	s := Discover(l.cwd, l.root, l.home)
-	got := s.Files()
-	if len(got) != 1 {
-		t.Fatalf("want 1 file, got %d", len(got))
-	}
-	if got[0].Body != want || got[0].Truncated {
-		t.Errorf("an exactly-at-cap file was altered: len=%d truncated=%v", len(got[0].Body), got[0].Truncated)
-	}
-	if w := s.Warnings(); len(w) != 0 {
-		t.Errorf("a file at the cap warned: %v", w)
-	}
-	if strings.Contains(s.Render(), TruncationMarker) {
-		t.Error("the marker appeared on a file that was not truncated")
-	}
-}
-
-// TestOneByteOverThePerFileCapLosesTheMarkerWidth is the boundary from above: an 8193
-// byte file is over the cap, and what gets injected is 8192 - 16 = 8176 bytes plus the
-// marker, so the bytes that leave this package never exceed the cap. The asymmetry with
-// the test above is the point: the cap counts the marker, because a limit a marker can
-// push past is not a limit.
-//
-// Red if: the marker is appended outside the budget, or the cut lands on budget rather
-// than budget-len(marker). The total then drifts 16 bytes past 32 KiB per truncated
-// file, and four truncated files no longer fit the invariant the next test derives.
-func TestOneByteOverThePerFileCapLosesTheMarkerWidth(t *testing.T) {
-	l := newLayout(t)
-	l.put(t, l.cwd, "AGENTS.md", bytes(PerFileCap+1)) // 8193 bytes
-
-	s := Discover(l.cwd, l.root, l.home)
-	got := s.Files()
-	if len(got) != 1 || !got[0].Truncated {
-		t.Fatalf("want one truncated file, got %+v", got)
-	}
-	if len(got[0].Body) != 8176 {
-		t.Errorf("body = %d bytes, want 8176 = 8192 cap - 16 marker", len(got[0].Body))
-	}
-	if !strings.HasPrefix(got[0].Body, bytes(4096)) {
-		t.Error("truncation kept the tail instead of the head")
-	}
-	if !strings.HasSuffix(s.Render(), TruncationMarker) {
-		t.Errorf("block does not end with the marker: %q", s.Render()[len(s.Render())-40:])
-	}
-	w := s.Warnings()
-	if len(w) != 1 || !strings.Contains(w[0], "8193 bytes") || !strings.Contains(w[0], "8176") ||
-		!strings.Contains(w[0], "8192-byte cap") {
-		t.Errorf("want one warning naming 8193, 8176 and the 8192-byte cap, got %v", w)
-	}
-}
-
-// TestTruncationDoesNotSplitARune is §7.5's rune-safe requirement, tested against a
-// real four-byte emoji rather than against ASCII, where any byte cut looks valid.
-//
-// The file is 8173 'a' + "😀" (4 bytes, indices 8173..8176) + 20 'c' = 8197 bytes. The
-// cut is 8192 - 16 = 8176, which lands on the emoji's fourth byte, so a byte-indexed
-// cut emits "a"×8173 followed by the rune's first three bytes.
-//
-// Red if: the RuneStart backoff is removed, or the cut is computed on the raw prefix
-// before normalising. The block then contains invalid UTF-8 - which is not a cosmetic
-// problem: it is rejected by some servers' JSON layer, and it costs the model a token
-// boundary in the middle of a block it is being asked to obey.
-func TestTruncationDoesNotSplitARune(t *testing.T) {
-	l := newLayout(t)
-	l.put(t, l.cwd, "AGENTS.md", bytes(8173)+"😀"+bytes(20))
-
-	s := Discover(l.cwd, l.root, l.home)
-	got := s.Files()
-	if len(got) != 1 || !got[0].Truncated {
-		t.Fatalf("want one truncated file, got %+v", got)
-	}
-	if got[0].Body != bytes(8173) {
-		t.Errorf("body = %q… len %d, want 8173 'a's and no partial rune", got[0].Body[:min(40, len(got[0].Body))], len(got[0].Body))
-	}
-	if !utf8.ValidString(got[0].Body) {
-		t.Error("Body is invalid UTF-8")
-	}
-	block := s.Render()
-	if !utf8.ValidString(block) {
-		t.Error("the rendered block is invalid UTF-8")
-	}
-	if st, err := os.Stat(filepath.Join(l.cwd, "AGENTS.md")); err != nil {
-		t.Fatal(err)
-	} else if st.Size() != 8197 {
-		t.Fatalf("fixture is %d bytes, not the 8197 the arithmetic above assumes", st.Size())
-	}
-}
-
-// TestFourFullFilesSpendTheTotalExactly is the case the caps only make sense checked
-// at: 4 × 8192 = 32768 = TotalCap, so four at-cap files fill the total with nothing left
-// over, and the fifth - one byte long - is not read at all.
-//
-// Red if: the total is compared with `>` instead of `>=`, or the marker is booked
-// outside the budget: either way the block exceeds 32 KiB or a fifth file squeezes in.
-func TestFourFullFilesSpendTheTotalExactly(t *testing.T) {
-	l := newLayout(t)
-	l.put(t, filepath.Join(l.home, ".mini"), "AGENTS.md", bytes(8192))
-	l.put(t, l.root, "AGENTS.md", bytes(8192))
-	l.put(t, l.root, "CLAUDE.md", bytes(8192))
-	l.put(t, l.mid, "AGENTS.md", bytes(8192))
-	// 32768 spent. These two must not appear.
-	l.put(t, l.mid, "CLAUDE.md", "x")
-	l.put(t, l.cwd, "AGENTS.md", "y")
-
-	s := Discover(l.cwd, l.root, l.home)
-	got := s.Files()
-	if len(got) != 4 {
-		t.Fatalf("want 4 files, got %d: %+v", len(got), got)
-	}
-	for _, f := range got {
-		if f.Truncated {
-			t.Errorf("%s truncated at the total boundary, want four exact fits", f.Path)
-		}
-	}
-	if used := injected(s); used != TotalCap {
-		t.Errorf("injected %d bytes, want exactly %d", used, TotalCap)
-	}
-	w := strings.Join(s.Warnings(), "\n")
-	for _, name := range []string{"CLAUDE.md", "AGENTS.md"} {
-		if !strings.Contains(w, filepath.Join(l.mid, name)) && !strings.Contains(w, filepath.Join(l.cwd, name)) {
-			t.Errorf("a dropped file was not reported (%s): %q", name, w)
-		}
-	}
-	if !strings.Contains(w, "total") {
-		t.Errorf("the drops should say why: %q", w)
-	}
-}
-
-// TestTotalBindsBeforeThePerFileCap is zero's "shrinking the per-file limit to the
-// remaining total", with numbers chosen so the total runs out mid-file rather than at a
-// boundary: four files of 8100 bytes spend 32400, leaving 32768 - 32400 = 368. The fifth
-// file is 1000 bytes - nowhere near the per-file cap - and still loses everything past
-// 368 - 16 = 352 bytes.
-//
-// Red if: each file is measured against PerFileCap alone. The block would then be 8192
-// bytes longer than the total, i.e. 40 KiB of somebody else's markdown in every prompt.
-func TestTotalBindsBeforeThePerFileCap(t *testing.T) {
-	l := newLayout(t)
-	l.put(t, filepath.Join(l.home, ".mini"), "AGENTS.md", bytes(8100))
-	l.put(t, l.root, "AGENTS.md", bytes(8100))
-	l.put(t, l.root, "CLAUDE.md", bytes(8100))
-	l.put(t, l.mid, "AGENTS.md", bytes(8100))
-	victim := l.put(t, l.mid, "CLAUDE.md", bytes(1000))
-	l.put(t, l.cwd, "AGENTS.md", bytes(50))
-
-	s := Discover(l.cwd, l.root, l.home)
-	got := s.Files()
-	if len(got) != 5 {
-		t.Fatalf("want 5 files, got %d", len(got))
-	}
-	last := got[4]
-	if last.Path != victim || !last.Truncated {
-		t.Fatalf("the 5th file should be the 1000-byte one, truncated: %+v", last)
-	}
-	if len(last.Body) != 352 {
-		t.Errorf("body = %d bytes, want 352 = (32768 - 32400) - 16", len(last.Body))
-	}
-	if used := injected(s); used != TotalCap {
-		t.Errorf("injected %d bytes, want exactly %d: the total must be a ceiling, not a target", used, TotalCap)
-	}
-	w := strings.Join(s.Warnings(), "\n")
-	if !strings.Contains(w, filepath.Join(l.cwd, "AGENTS.md")) {
-		t.Errorf("the 6th file was dropped silently: %q", w)
-	}
-	// The 5th file is nowhere near the per-file cap, so blaming that cap would send
-	// a reader to the wrong file to fix.
-	if !strings.Contains(w, "total for instruction files had only 368 left") {
-		t.Errorf("want the truncation to be blamed on the total, with the 368 bytes that were left: %q", w)
 	}
 }
 
@@ -661,38 +448,6 @@ func TestDiscoverOnARealTreeIsTheCompositionOfCandidatesAndLoad(t *testing.T) {
 	}
 }
 
-// TestTooLittleRoomLeftToSaySo covers the window between 1 byte and the 16-byte marker
-// at the total, which the exact-fit cases miss: three files at the per-file cap spend
-// 24576, one of 8182 spends 32758, and 32768 - 32758 = 10 bytes are left. Ten bytes
-// cannot hold content and a marker, so the file is dropped and reported instead of
-// rendering a heading over an empty body.
-//
-// Red if: the guard compares against 0 rather than the marker width - the block then
-// goes 6 bytes past the cap and gains a heading that says nothing.
-func TestTooLittleRoomLeftToSaySo(t *testing.T) {
-	l := newLayout(t)
-	l.put(t, l.root, "AGENTS.md", bytes(8192))
-	l.put(t, l.root, "CLAUDE.md", bytes(8192))
-	l.put(t, l.mid, "AGENTS.md", bytes(8192)) // 24576
-	l.put(t, l.mid, "CLAUDE.md", bytes(8182)) // 32758, ten bytes from the ceiling
-	victim := l.put(t, l.cwd, "AGENTS.md", bytes(50))
-
-	s := Discover(l.cwd, l.root, l.home)
-	if got := len(s.Files()); got != 4 {
-		t.Fatalf("want 4 files, got %d: %+v", got, s.Files())
-	}
-	if used := injected(s); used != 32758 {
-		t.Errorf("injected %d bytes, want 32758 = 3 × 8192 + 8182", used)
-	}
-	w := strings.Join(s.Warnings(), " ")
-	if !strings.Contains(w, victim) || !strings.Contains(w, "total") {
-		t.Errorf("want the 10-byte-over case reported as a total-cap skip: %q", w)
-	}
-	if n := strings.Count(s.Render(), "\n### "); n != 4 {
-		t.Errorf("block has %d headings, want 4 - a file with no room left must not render one", n)
-	}
-}
-
 // TestNoWorkingDirectoryStillOffersTheUserFile: host hands over a resolved cwd, but a
 // caller that has not resolved one yet must still get the operator's own instructions
 // rather than a nil Set with no explanation.
@@ -738,39 +493,42 @@ func TestSymlinkedAGENTSmdIsNotRead(t *testing.T) {
 	}
 }
 
-// TestBudgetShrunkByNormalisation is the case the clamp in read exists for, and the
-// proof that its comment is not fiction: the caps are counted in bytes of *file*, but
-// normalising a BOM and CRLF line endings shrinks the text that goes out, so a budget
-// of 34 bytes can arrive holding only 16. Cutting at 34 - 16 = 18 would index past the
-// text.
+// TestBoundShrunkByNormalisation is the case the clamp in read exists for, and the
+// proof that its comment is not fiction: the bound counts bytes of *file*, but
+// normalising a BOM and CRLF line endings shrinks the text that goes out, so cutting
+// at bound-16 can index past what is left.
 //
-// The fixture is a repository whose 5th file is nothing but line endings. Numbers:
-// three files at 8192 spend 24576, one of 8158 spends 32734, leaving 34. The file is a
-// BOM plus 16 CRLF pairs = 3 + 32 = 35 bytes, so it is over a 34-byte budget and
-// normalises to 16 bytes of "\n".
+// The fixture is a file of nothing but line endings, just over MaxFileBytes: a BOM plus
+// 524,290 CRLF pairs is 1,048,583 bytes, over the 1,048,576 bound, and normalises to
+// 524,290 bytes of "\n" - far below the 1,048,560 cut point.
 //
-// Red if: the clamp is removed (index out of range, on the prompt-render path), or the
-// caps start being measured before normalisation, which makes a file's budget depend on
+// Red if: the clamp is removed (index out of range on the prompt-render path), or the
+// bound is measured after normalisation, which would make a file's treatment depend on
 // how it was saved.
-func TestBudgetShrunkByNormalisation(t *testing.T) {
+func TestBoundShrunkByNormalisation(t *testing.T) {
 	l := newLayout(t)
-	l.put(t, l.root, "AGENTS.md", bytes(8192))
-	l.put(t, l.root, "CLAUDE.md", bytes(8192))
-	l.put(t, l.mid, "AGENTS.md", bytes(8192))
-	l.put(t, l.mid, "CLAUDE.md", bytes(8158)) // 32734 spent, 34 left
-	path := l.put(t, l.cwd, "AGENTS.md", "\ufeff"+strings.Repeat("\r\n", 16))
+	path := l.put(t, l.cwd, "AGENTS.md", "\ufeff"+strings.Repeat("\r\n", 524290))
 
 	s := Discover(l.cwd, l.root, l.home)
 	got := s.Files()
-	if len(got) != 5 {
-		t.Fatalf("want 5 files, got %d: %+v", len(got), got)
+	if len(got) != 1 {
+		t.Fatalf("want 1 file, got %d", len(got))
 	}
-	last := got[4]
-	if last.Path != path || !last.Truncated || last.Body != strings.Repeat("\n", 16) {
-		t.Errorf("want the whole normalised 16 bytes marked truncated, got %+v", last)
+	last := got[0]
+	if last.Path != path || !last.Truncated {
+		t.Fatalf("want the oversized file marked truncated, got %+v", last)
 	}
-	if used := injected(s); used != 32766 {
-		t.Errorf("injected %d bytes, want 32766 = 32734 + 16 content + 16 marker", used)
+	// Derived, not observed. readPrefix takes MaxFileBytes of the file: 3 of those
+	// are the BOM, leaving (MaxFileBytes-3) bytes of alternating CR LF, which is
+	// (MaxFileBytes-3)/2 whole pairs, each normalising to one "\n", plus one
+	// dangling CR that normalises on its own. Nothing is cut at bound-16 because
+	// normalisation already shrank the text far below that - which is the clamp.
+	want := (MaxFileBytes - 3) / 2
+	if got := len(last.Body); got != want+1 {
+		t.Errorf("body = %d bytes, want %d = (bound-3)/2 pairs + the dangling CR", got, want+1)
+	}
+	if strings.ContainsRune(last.Body, '\r') {
+		t.Error("a CR survived normalisation")
 	}
 	if !utf8.ValidString(s.Render()) {
 		t.Error("the block is not valid UTF-8")
@@ -961,41 +719,119 @@ func TestFallbackStaysAtTheTopLevel(t *testing.T) {
 	}
 }
 
-// Two passes must share one allowance. Read independently, Discover would permit
-// 64 KiB of somebody else's prose in a session that has no AGENTS.md.
+// filler is n bytes of ordinary text, long enough to hit the per-file cap.
+func filler(n int) string { return strings.Repeat("x", n) }
+
+// TestNoCapTruncatesRealisticFiles is the point of removing zero's caps: prose a
+// repository actually maintains arrives whole. 400 KiB is far past any real AGENTS.md
+// and far inside any window mini targets, and five such files is a walk no total cap
+// is allowed to truncate.
 //
-// The arithmetic is the test. Every file here is 8,300 bytes, so each costs exactly
-// PerFileCap once the 16-byte truncation marker is counted: 8,176 bytes of content
-// plus the marker. The user file spends 8,192 of TotalCap, leaving 24,576, which is
-// room for exactly three documentation files. A second pass with a budget of its own
-// would admit a fourth, so the count discriminates rather than merely looking plausible.
-func TestFallbackSharesTheInstructionBudget(t *testing.T) {
+// Red if: a token cap comes back, or the read bound is set low enough to bite.
+func TestNoCapTruncatesRealisticFiles(t *testing.T) {
 	l := newLayout(t)
-	l.put(t, l.home, filepath.Join(".mini", "AGENTS.md"), filler(8300))
-	for _, n := range []string{"README", "CONTRIBUTING", "BUILDING", "DEVELOPMENT", "HACKING", "INSTALL", "USAGE"} {
-		l.put(t, l.root, n+".md", filler(8300))
+	const size = 400 << 10 // 400 KiB, well beyond any plausible instruction file
+	big := bytes(size)
+	for _, d := range []string{filepath.Join(l.home, ".mini"), l.root, l.mid, l.cwd} {
+		l.put(t, d, "AGENTS.md", big)
 	}
+	l.put(t, l.root, "CLAUDE.md", big)
 
 	s := Discover(l.cwd, l.root, l.home)
-	docs := 0
-	for _, f := range s.Files() {
-		if f.Origin == OriginDocs {
-			docs++
+	got := s.Files()
+	if len(got) != 5 {
+		t.Fatalf("read %d files, want all 5: a total cap is back", len(got))
+	}
+	for _, f := range got {
+		if f.Truncated {
+			t.Errorf("%s was truncated at %d bytes", f.Path, len(f.Body))
+		}
+		if len(f.Body) != size {
+			t.Errorf("body = %d bytes, want the whole %d", len(f.Body), size)
 		}
 	}
-	if docs != 3 {
-		t.Errorf("the fallback admitted %d documentation files, want 3; a fresh budget would admit 4", docs)
-	}
-	warned := false
-	for _, w := range s.Warnings() {
-		if strings.Contains(w, "already spent") {
-			warned = true
+	// Nothing rationed it, so the cost has to be said out loud instead.
+	w := strings.Join(s.Warnings(), "\n")
+	for _, f := range got {
+		if !strings.Contains(w, strconv.Itoa(size)+" bytes of instruction text in full") {
+			t.Errorf("no notice named the size of %s; got: %s", f.Path, w)
+			break
 		}
-	}
-	if !warned {
-		t.Error("files dropped by the budget were not reported")
 	}
 }
 
-// filler is n bytes of ordinary text, long enough to hit the per-file cap.
-func filler(n int) string { return strings.Repeat("x", n) }
+// TestTheReadBoundLosesTheMarkerWidth is the pathological-file guard: a file past
+// MaxFileBytes is cut so that the bytes leaving this package never exceed the bound,
+// marker included. The asymmetry with the test above is deliberate - a limit a marker
+// can push past is not a limit.
+//
+// Red if: the marker is appended outside the bound, or the cut lands on the bound
+// rather than bound-len(marker).
+func TestTheReadBoundLosesTheMarkerWidth(t *testing.T) {
+	l := newLayout(t)
+	l.put(t, l.cwd, "AGENTS.md", bytes(MaxFileBytes+1))
+
+	s := Discover(l.cwd, l.root, l.home)
+	got := s.Files()
+	if len(got) != 1 || !got[0].Truncated {
+		t.Fatalf("want one truncated file, got %+v", got)
+	}
+	want := MaxFileBytes - len(TruncationMarker)
+	if len(got[0].Body) != want {
+		t.Errorf("body = %d bytes, want %d = bound - %d marker", len(got[0].Body), want, len(TruncationMarker))
+	}
+	if !strings.HasPrefix(got[0].Body, bytes(4096)) {
+		t.Error("the cut kept the tail instead of the head")
+	}
+	if !strings.HasSuffix(s.Render(), TruncationMarker) {
+		t.Error("the block does not end with the marker, so nothing says content is missing")
+	}
+	w := s.Warnings()
+	if len(w) != 1 || !strings.Contains(w[0], "limit on reading one file") {
+		t.Errorf("want one warning naming the read limit, got %v", w)
+	}
+}
+
+// TestTruncationDoesNotSplitARune keeps §7.5's rune-safe requirement alive at its new
+// boundary, tested against a real four-byte emoji rather than ASCII, where any byte
+// cut looks valid.
+//
+// The file is (bound-19) 'a' + 4-byte emoji + 20 'c'. The cut at bound-16 lands on the
+// emoji's fourth byte, so a byte-indexed cut would emit the rune's first three bytes.
+//
+// Red if: the RuneStart backoff is removed, or the cut is computed on the raw prefix
+// before normalising. Invalid UTF-8 in the block is not cosmetic: some servers reject
+// it at the JSON layer, and it costs a token boundary inside text the model is being
+// asked to obey.
+func TestTruncationDoesNotSplitARune(t *testing.T) {
+	l := newLayout(t)
+	head := MaxFileBytes - 16 - 3 // leave the emoji straddling the cut
+	l.put(t, l.cwd, "AGENTS.md", bytes(head)+"\U0001F600"+bytes(20))
+
+	s := Discover(l.cwd, l.root, l.home)
+	got := s.Files()
+	if len(got) != 1 || !got[0].Truncated {
+		t.Fatalf("want one truncated file, got %+v", got)
+	}
+	if len(got[0].Body) != head {
+		t.Errorf("body = %d bytes, want %d: the cut should back off to the rune start", len(got[0].Body), head)
+	}
+	if !utf8.ValidString(got[0].Body) || !utf8.ValidString(s.Render()) {
+		t.Error("the block contains invalid UTF-8")
+	}
+}
+
+// TestMarkerIsValidUTF8AndSixteenBytes: the bound's arithmetic reserves exactly this
+// many bytes, so a change to the marker silently changes how much content is dropped.
+func TestMarkerIsValidUTF8AndSixteenBytes(t *testing.T) {
+	if len(TruncationMarker) != 16 {
+		t.Errorf("len(marker) = %d, want 16", len(TruncationMarker))
+	}
+	if !utf8.ValidString(TruncationMarker) {
+		t.Errorf("marker %q is not valid UTF-8, so reserving its bytes can strand a rune", TruncationMarker)
+	}
+	if MaxFileBytes < 1<<20 {
+		t.Errorf("MaxFileBytes = %d; the bound is a read guard against a pathological file, "+
+			"not a token budget, and setting it low re-introduces the truncation this replaced", MaxFileBytes)
+	}
+}

@@ -45,22 +45,46 @@ import (
 // that want to say "and here is how to drive mini" say it in AGENTS.md.
 var FileNames = []string{"AGENTS.md", "CLAUDE.md"}
 
-// The caps, from zero - the only numbers in the survey that are both stated and
-// defended (§4.1, §7.5). They bound the cost of somebody else's markdown, which is the
-// one part of the system prompt mini does not control. crush has no size limit at all.
+// MaxFileBytes bounds how much of one file is ever read. It is not a prompt budget and
+// is deliberately three orders of magnitude above anything a repository checks in,
+// which is the same distinction skills.maxBodyRead draws: a bound that stops a symlink
+// at a multi-gigabyte log from being slurped at startup, and nothing more.
+//
+// There is no longer a per-file or total token cap, and this is a departure from §7.5
+// rather than a correction to it. The 8 KiB / 32 KiB figures are zero's, and zero's
+// design goal is packing the most functionality into the smallest context it can get
+// away with - for which a hard cap on uncontrolled prose is exactly the right answer,
+// which is why §7.8 kept per-item caps deliberately after deleting the aggregate
+// budget ("mini does not ration the static prefix, so each block gets its own per-item
+// validity cap and nothing else"). What does not transfer is the premise. mini runs
+// local models on windows that are not the scarce resource: even the pessimistic
+// DefaultContextWindow of 262144 makes this repository's 18 KB README 0.8% of the
+// context, and the operators here run at half a million or more. A cap tuned to a
+// 32k-class budget spends the same 0.8% to discard 56% of a file.
+//
+// And what it discards is the expensive part. The cut falls at the end, and an
+// AGENTS.md is conventionally front matter, then prose, then the rules - so the cap
+// kept the introduction and dropped the instructions. That is worse than reading
+// nothing, because the block still asserts that it delivered the file.
+//
+// If mini ever ships a small-context target, this is the place it comes back, and it
+// should come back as a per-block cap on the *narrative* parts rather than a blunt
+// tail cut.
+//
+// What replaces the caps is reporting: the harness does not ration, it says what a file
+// cost, so the number is available to whoever wrote it (§7.3.4 - the author measures,
+// the harness reports).
 const (
-	// PerFileCap is the most one file contributes, in bytes, truncation marker
-	// included: a file cut by this cap yields 8192 - 16 = 8176 bytes of content.
-	PerFileCap = 8 << 10
-	// TotalCap is the most the whole block contributes, in bytes. It binds before
-	// PerFileCap does: four full-size files spend it exactly (4 × 8192 = 32768),
-	// so a fifth is never read. The caps count bytes taken from the files, not the
-	// bytes of the rendered block - the labels and the precedence sentence add a few
-	// hundred on top, and pretending otherwise would make the interesting number
-	// harder to check by eye.
-	TotalCap = 32 << 10
+	MaxFileBytes = 1 << 20
+	// SizeNoticeBytes is the threshold above which a fully-read file is named in the
+	// log. Below it the number is noise; above it somebody should know, because
+	// nothing stops it any more.
+	SizeNoticeBytes = 64 << 10
 )
 
+// FallbackNames are the top-level documentation files read when a repository has no
+// agent-specific instructions. Bounded by the list itself, not by a count: a repo
+// that maintains all of these has that much to say about building it.
 // userDirName is mini's own state directory name. The user file is found under
 // $HOME/.mini rather than under config.StateDir() on purpose: MINI_STATE_DIR is a
 // development and test redirect, and an operator's standing instructions should not
@@ -134,9 +158,6 @@ type File struct {
 type Set struct {
 	files    []File
 	warnings []string
-	// used is the budget already spent, so a second pass continues the first rather
-	// than starting a fresh 32 KiB allowance.
-	used int
 	// fallback records that the block contains repository documentation rather than
 	// instruction files, which the renderer has to say out loud.
 	fallback bool
@@ -211,9 +232,6 @@ func DocumentationCandidates(project, workdir string) []Candidate {
 				continue
 			}
 			out = append(out, Candidate{filepath.Join(dir, e.Name()), OriginDocs})
-			if len(out) >= fallbackMaxFiles {
-				return out
-			}
 		}
 	}
 	return out
@@ -351,28 +369,17 @@ func Load(candidates []Candidate) *Set {
 // were none - and two independent 32 KiB allowances would quietly double the cap.
 func (s *Set) load(candidates []Candidate) {
 	for _, c := range candidates {
-		remaining := TotalCap - s.used
-		if remaining <= len(TruncationMarker) {
-			// Not even room for the marker that would say so. Say it once per
-			// dropped file: the file exists and a human can see it, and silence
-			// is how §7.7's "a skill that failed to load and said nothing"
-			// mistake gets repeated here.
-			s.warnf("skipped %s: the %d-byte total for instruction files is already spent", c.Path, TotalCap)
-			continue
-		}
-		body, truncated, ok := s.read(c.Path, min(PerFileCap, remaining))
+		body, truncated, ok := s.read(c.Path, MaxFileBytes)
 		if !ok {
 			continue
-		}
-		s.used += len(body)
-		if truncated {
-			s.used += len(TruncationMarker)
 		}
 		s.files = append(s.files, File{Path: c.Path, Origin: c.Origin, Body: body, Truncated: truncated})
 	}
 }
 
-// read takes at most budget bytes of one candidate, after normalising line endings.
+// read takes at most budget bytes of one candidate, after normalising line
+// endings. budget is always MaxFileBytes at the call sites; it is a parameter so the
+// marker-width arithmetic below reads as bound-minus-marker.
 //
 // The read is bounded rather than read-then-refuse: a file is not looked at beyond the
 // budget plus the one byte that proves it is longer, so an AGENTS.md symlinked at a
@@ -408,13 +415,18 @@ func (s *Set) read(path string, budget int) (body string, truncated, ok bool) {
 	}
 	text := normalize(raw)
 	if !more {
+		if st.Size() >= SizeNoticeBytes {
+			// Nothing truncates it, so nothing is lost - but this many bytes now
+			// sit in every prompt this project builds, subagents included, and
+			// the only way anyone finds out is if something says so.
+			s.warnf("%s contributed %d bytes of instruction text in full", path, st.Size())
+		}
 		return text, false, true
 	}
-	// Truncated. The marker is paid for out of the budget rather than added to it,
-	// so the running total is a ceiling on the bytes that actually go out: a cap a
-	// marker can push past is not a cap. The budget the caller passes is already
-	// min(PerFileCap, remaining), which is zero's "shrinking the per-file limit to
-	// the remaining total" and costs this function nothing extra.
+	// Truncated - which now only happens past MaxFileBytes. The marker is paid for
+	// out of the bound rather than added to it, so the bound is a ceiling on the
+	// bytes that actually leave this package: a limit a marker can push past is not
+	// a limit.
 	cut := budget - len(TruncationMarker)
 	// The caller never offers a budget smaller than the marker, so cut cannot go
 	// negative; it can still sit past the text, because normalising CRLF and
@@ -431,16 +443,11 @@ func (s *Set) read(path string, budget int) (body string, truncated, ok bool) {
 	for cut > 0 && cut < len(text) && !utf8.RuneStart(text[cut]) {
 		cut--
 	}
-	// Report which of the two caps did it, because the advice differs: over the
-	// per-file cap means this one file is too long, and a budget shrunk by the
-	// total means the files above it ate the room.
-	if budget < PerFileCap {
-		s.warnf("%s is %d bytes; %d were read, because the %d-byte total for instruction files had only %d left for it",
-			path, st.Size(), cut, TotalCap, budget)
-	} else {
-		s.warnf("%s is %d bytes, over the %d-byte cap for one instruction file; %d were read",
-			path, st.Size(), PerFileCap, cut)
-	}
+	// The only way to arrive here is a file over MaxFileBytes, which is not a size
+	// anyone writes on purpose. Say so plainly, because content really is being lost
+	// and there is no longer any other cap that could have caused it.
+	s.warnf("%s is %d bytes, over the %d-byte limit on reading one file; %d were read",
+		path, st.Size(), MaxFileBytes, cut)
 	return text[:cut], true, true
 }
 

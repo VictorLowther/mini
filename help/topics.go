@@ -298,11 +298,25 @@ is the one read last. Both names are read when both exist; there is no MINI.md, 
 a third name would ask a repository to maintain a file for one tool, which is the cost
 AGENTS.md exists to avoid.
 
-They are capped at 8 KiB per file and 32 KiB in total, cut on a character boundary and
-marked where cut, because this is the one part of the system prompt mini does not
-control. Read once per session, like the skill catalog: editing a file mid-session
-changes nothing until the next one, since the prompt a session carries is its cache
-prefix and is never rewritten underneath it.
+Nothing truncates them. The whole file is read, however long it is, and the session
+pays for it - the one part of the system prompt mini does not author. A file only gets
+cut past 1 MiB, which is a guard against a symlink aimed at a log file rather than a
+budget, and the block says plainly when it happens. What mini does instead of rationing
+is report: a file over 64 KiB is named in the startup log with the bytes it contributed,
+so the cost is visible to whoever wrote it rather than silently clipped by the harness.
+
+Those figures are a departure from the plan. The 8 KiB and 32 KiB caps this feature
+shipped with are zero's, and zero exists to pack the most capability into the smallest
+context it can get away with, where a hard cap on uncontrolled prose is the right
+answer. What does not transfer is the premise: on a window measured in hundreds of
+thousands of tokens, clipping an 18 KB README saves under one percent of it and discards
+the tail of the file, which is where an instruction file conventionally puts its rules.
+The cap then kept the introduction, dropped the instructions, and still told the model it
+had delivered the file.
+
+Read once per session, like the skill catalog: editing a file mid-session changes nothing
+until the next one, since the prompt a session carries is its cache prefix and is never
+rewritten underneath it.
 
 None of this grants anything. An instruction file is prose written by people, and the
 block says so in the text the model reads: where it conflicts with mini's own
