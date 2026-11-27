@@ -160,12 +160,8 @@ func (r SweepResult) Notice() string {
 		if n != 1 {
 			word = "skills"
 		}
-		names := make([]string, n)
-		for i, a := range r.Archived {
-			names[i] = a.Name
-		}
 		fmt.Fprintf(&b, "aged %d learned %s with no read or edit in %s into %s (%s); nothing was deleted, and mv moves %s back",
-			n, word, humanTTL(r.TTL), strings.Join(r.destinations(), " and "), strings.Join(names, ", "), pronoun(n))
+			n, word, humanTTL(r.TTL), strings.Join(r.destinations(), " and "), strings.Join(r.named(n), ", "), pronoun(n))
 	}
 	for _, refused := range r.Refused {
 		if b.Len() > 0 {
@@ -176,6 +172,26 @@ func (r SweepResult) Notice() string {
 		b.WriteString("not archived: " + refused)
 	}
 	return b.String()
+}
+
+// noticeNames is how many of the moved skills the line names. A first sweep after an
+// upgrade, or after a TTL that was configured but never read, finds every learned skill on
+// the machine at once - and a notice that recites forty names is not one line in any sense
+// that matters, when the count is already the first three words of the sentence and the
+// report the caller can print in full has every path.
+const noticeNames = 4
+
+// named is the first noticeNames moved skills, with the remainder counted instead of
+// listed.
+func (r SweepResult) named(n int) []string {
+	names := make([]string, 0, noticeNames+1)
+	for i, a := range r.Archived {
+		if i == noticeNames {
+			return append(names, fmt.Sprintf("and %d more", n-noticeNames))
+		}
+		names = append(names, a.Name)
+	}
+	return names
 }
 
 // destinations is the distinct archive directories anything moved into, sorted. A sweep

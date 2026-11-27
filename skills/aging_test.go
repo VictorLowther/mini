@@ -12,6 +12,7 @@ package skills
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -315,6 +316,45 @@ func TestSweepStopsAtTheTTLBoundary(t *testing.T) {
 				t.Fatalf("archived = %v, want %v (%+v)", got, tc.archived, res)
 			}
 		})
+	}
+}
+
+// TestNoticeStaysOneLineWhenTheWholeDirectoryAges is that first-sweep case: a TTL that has
+// not run in a year finds every skill in the root at once.
+//
+// Red on: listing r.Archived unconditionally in Notice.
+func TestNoticeStaysOneLineWhenTheWholeDirectoryAges(t *testing.T) {
+	l := newLayout(t)
+	const n = 40
+	var names []string
+	for i := range n {
+		name := fmt.Sprintf("skill-%02d", i)
+		dir := mark(t, l.generalRoot, name, name)
+		aged(t, dir, 200*day)
+		names = append(names, name)
+	}
+	res, err := l.scan().SweepAged(Aging{Learned: l.learned, TTL: 90 * day, Now: time.Now(), Ledger: emptyLedger()})
+	if err != nil {
+		t.Fatalf("sweep: %v", err)
+	}
+	if len(res.Archived) != n {
+		t.Fatalf("archived %d of %d", len(res.Archived), n)
+	}
+	line := res.Notice()
+	if strings.Contains(line, "\n") {
+		t.Errorf("the notice ran to %d lines", strings.Count(line, "\n")+1)
+	}
+	if !strings.HasPrefix(line, "aged 40 learned skills") {
+		t.Errorf("the notice should lead with the count: %q", line)
+	}
+	if !strings.Contains(line, "and 36 more") || strings.Contains(line, "skill-20") {
+		t.Errorf("the notice lists forty names instead of counting them: %q", line)
+	}
+	// Every one of them is still in the report, which is where the paths belong.
+	for i, a := range res.Archived {
+		if a.Name != names[i] {
+			t.Errorf("report entry %d = %s, want %s", i, a.Name, names[i])
+		}
 	}
 }
 
