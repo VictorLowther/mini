@@ -87,7 +87,12 @@ type shell struct {
 	startDir string
 	// setup is the wizard's seam: write this provider out. The pane asks and
 	// validates; only the caller knows which file and which keys mean "configured".
-	setup func(SetupProvider) error
+	// reveal hands one memory file to the desktop's default handler. It is a seam for the
+	// same reason opener and exporter are: without it, the only way to test the Memory pane's
+	// Open button is to actually launch the desktop application on the machine running the
+	// tests. Production gets revealFile; a test gets a recorder.
+	reveal func(path string) error
+	setup  func(SetupProvider) error
 	// setupCurrent is what mini would run with today, which is what the wizard
 	// pre-fills. Plain data rather than a getter because it is read once, at the
 	// moment the window is assembled, from a config nobody can change under it.
@@ -223,6 +228,7 @@ func newShell(o GUIOptions) *shell {
 		settingsEdits:  o.SettingsEdits,
 		settingsForm:   o.SettingsSections,
 		resolveProject: o.ResolveProject,
+		reveal:         revealFile,
 	}
 	sh.window = a.NewWindow("mini")
 	sh.tabs = container.NewDocTabs()
@@ -843,6 +849,8 @@ const (
 	settingsKind   = "settings"
 	goalKind       = "set goal"
 	setupKind      = "set up mini"
+	rememberKind   = "remember"
+	memoryKind     = "memory"
 )
 
 // createTab is the strip's "+", and it returns a *picker* tab rather than a
@@ -2046,6 +2054,11 @@ func (sh *shell) menus() *fyne.MainMenu {
 	})
 	skillsItem := fyne.NewMenuItem("Skills", nil)
 	skillsItem.ChildMenu = fyne.NewMenu("Skills", sh.skillItems()...)
+	// Memory is a submenu rather than three flat items for the same reason Skills is:
+	// its contents describe whoever is in front, so they belong behind one door that can
+	// say "no session is open" in one place instead of three greyed lines.
+	memoryItem := fyne.NewMenuItem("Memory", nil)
+	memoryItem.ChildMenu = fyne.NewMenu("Memory", sh.memoryItems()...)
 	closeItem := fyne.NewMenuItem("Close session", func() {
 		if g := sh.selected(); g != nil {
 			sh.closeTab(g.item)
@@ -2069,7 +2082,7 @@ func (sh *shell) menus() *fyne.MainMenu {
 	settings := fyne.NewMenuItem("Settings\u2026", func() { sh.openSettings() })
 
 	return fyne.NewMainMenu(run, fyne.NewMenu("Edit", copyItem),
-		fyne.NewMenu("Session", newItem, next, prev, goal, pause, export, skillsItem,
+		fyne.NewMenu("Session", newItem, next, prev, goal, pause, export, skillsItem, memoryItem,
 			fyne.NewMenuItemSeparator(), reopen, remove, setup, settings,
 			fyne.NewMenuItemSeparator(), endSession, closeItem),
 		fyne.NewMenu("View", thinking), fyne.NewMenu("Help", guide, commands))

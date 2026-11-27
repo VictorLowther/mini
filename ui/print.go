@@ -414,7 +414,7 @@ func (p *Print) Ask(ctx context.Context, q Question) (Answer, error) {
 			p.toggleThinking()
 			continue // re-prompt: a toggle is not an answer to the question
 		}
-		text, reprompt := slash(p.Cfg, line, p.Out, func() string { return p.readMultiline(ctx) })
+		text, reprompt := slash(ctx, p.Cfg, p.Loop, line, p.Out, func() string { return p.readMultiline(ctx) })
 		if reprompt {
 			continue
 		}
