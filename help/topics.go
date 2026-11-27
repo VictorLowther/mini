@@ -233,7 +233,8 @@ the database still holds every word.`,
 mini gives the model these, and no file-editing verbs:
 
   bash        run a command; long work moves to the background rather than being killed
-  read        read a file by line or byte range; the first 100 lines by default
+  read        read a file by line or byte range; 100 lines by default, 5000
+              inside a skill location, so a skill is read whole rather than paged
   jobs        list this session's jobs and where their output is accumulating
   job_kill    end a job, or all of them
   agent       delegate one task to a subagent, then wait for its report
@@ -349,6 +350,20 @@ what you typed (right, blue), what the harness said about an exchange — a reje
 cancellation, a job result, a skills change (left, amber), the model's thinking, its
 tool calls, and its prose. The interior stays the theme surface; the outline is what
 says which kind a card is.
+
+Beside the transcript stands the rail: the live state of whichever session is in
+front, so that what is still running, how far the plan has got, and which skills this
+session actually read never require scrolling back through history to check. It holds
+three sections - background jobs (a subagent included, with its steps and tokens),
+the map drawn by the ledger tool, and the skills read - and a section with nothing
+to show says why rather than going blank. The rail is never hidden by the program:
+its width, and the height of the input box below the transcript, are yours to set by
+dragging the two dividers, and both are remembered as proportions so that the layout
+you chose survives a restart in a differently sized window. The input starts at three
+lines and cannot be dragged smaller than that, and dragging the rail wide stops
+before the transcript falls below about eighty columns - when the window is too
+narrow for both, the divider stays where you left it rather than snapping to make
+room.
 
 The input box is live whenever the harness is waiting, including at the "Agent is
 ready" prompt, where the next thing you type continues the conversation. Enter sends;

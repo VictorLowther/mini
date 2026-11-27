@@ -190,7 +190,12 @@ func (l *Loop) LedgerStatus() string {
 		// only a byte count for it would read like a stalled counter.
 		parts = append(parts, "no route yet")
 	}
-	if pending > 0 && l.ledger.Floor == model.FloorHuman {
+	// "awaiting you" is the one thing here that a running turn contradicts: the
+	// model owns the declaration and can leave it standing after the question is
+	// moot, and a footer asking for the human while the session is mid-step is a
+	// footer that gets ignored. Behaviour is unaffected - the loop still honours the
+	// declared floor when it decides whether to resume (LedgerFloor).
+	if pending > 0 && l.ledger.Floor == model.FloorHuman && !l.Running() {
 		parts = append(parts, "awaiting you")
 	}
 	// The size the map is *now*, not its peak: the peak is what the row's counters
@@ -388,4 +393,58 @@ func (l *Loop) GoalText() string {
 	l.ledgerMu.Lock()
 	defer l.ledgerMu.Unlock()
 	return l.ledger.Objective
+}
+
+// LedgerMap is the map as it stands, for a front end that shows it live rather
+// than as the record of one call. It answers from the copy the loop already holds
+// under its own lock, which is the same reason LedgerStatus does: the paint path
+// may not run a statement with a disk behind it (see GUI.liveJobs).
+//
+// The result shares its item slice with the loop's copy. That is deliberate and it
+// is a read-only promise: Apply builds a whole new slice per write, so a reader
+// that never writes cannot see a half-applied map, and a front end that sorted or
+// edited what it got would be editing the session's map. Render, Summary and
+// CardLine are the ways to say something about it.
+func (l *Loop) LedgerMap() model.Ledger {
+	l.ledgerMu.Lock()
+	defer l.ledgerMu.Unlock()
+	return l.ledger
+}
+
+// ClearHumanFloor retires a declared wait on the human, because the human has just
+// moved.
+//
+// The `ledger` tool tells the model to bring the floor back to `none` itself when its
+// question no longer needs asking, and that stays the right default - the model owns
+// the claim. But relying on it alone leaves the map lying in the ordinary case where
+// the human simply answered: the model takes the next step, the window is visibly
+// working, and the one field that exists to say whose move it is still says
+// "awaiting you". A field that contradicts what is on screen is worse than no field,
+// and this needs no inference to fix: a message the human typed is the human moving.
+//
+// Only that clears it. A job firing, a goal notice, a skill refresh and a parent's
+// message to a child all arrive with role user and none of them is an answer to a
+// question - conflating the two is the failure docs/polya-rewrite.md §5 exists to
+// prevent, and it is why the harness stops rather than resumes when the floor is the
+// human's. So the discriminator is model.TypedByHuman, the same rule the window uses
+// to decide which side of the transcript a card belongs on.
+//
+// The read goes to the store rather than to the loop's cached copy, as
+// ledgerObservation's does: the map has two authors, and writing a stale copy back
+// here would overwrite whatever the model changed in between.
+func (l *Loop) ClearHumanFloor() {
+	if l.Sess == nil {
+		return
+	}
+	l.ledgerMu.Lock()
+	defer l.ledgerMu.Unlock()
+	doc, err := l.Sess.GetLedger()
+	if err != nil {
+		return // an unreadable map is left as its author left it
+	}
+	if doc.Floor != model.FloorHuman {
+		return // nothing to retire, and no write to make
+	}
+	doc.Floor = model.FloorNone
+	l.saveLedgerLocked(doc)
 }

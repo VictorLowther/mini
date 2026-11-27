@@ -1,0 +1,320 @@
+package ui
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/container"
+)
+
+// The rail and its two dividers are promises about geometry and about honesty when
+// there is nothing to show, so they are tested as geometry and as text: what the
+// clamps do to real sizes, and what a region says when it is empty.
+
+// railDivider builds the same assembly the shell builds, at a size a test can name.
+func railDivider() (*container.Split, *fyne.Container, *rail) {
+	r := newRail(&shell{})
+	split := container.NewHSplit(container.NewVBox(), nil)
+	side := container.New(&railSide{split: split}, r.content())
+	split.Trailing = side
+	split.SetOffset(defaultSplitOffset)
+	return split, side, r
+}
+
+// TestInputOpensAtThreeLines is the promise behind inputMinLines, checked as
+// pixels: the entry's height is at least three lines of this theme's text, and the
+// divider that decides it is the one nobody has touched.
+func TestInputOpensAtThreeLines(t *testing.T) {
+	a := newTestWindow(t, "yolo", "alpha")
+	v := a.v
+	if v.inputSplit == nil {
+		t.Fatal("the session view has no input divider")
+	}
+	if got := v.inputSplit.Offset; got != defaultSplitOffset {
+		t.Errorf("an untouched input divider sits at %.2f; 1.0 is what leaves the entry at its minimum", got)
+	}
+	want := float32(inputMinLines) * railLineHeight()
+	if got := v.editor.Size().Height; got < want {
+		t.Errorf("the input opened %.0f tall, want at least %.0f (%d lines)", got, want, inputMinLines)
+	}
+}
+
+// TestInputCannotBeDraggedBelowThreeLines states the same floor from the other
+// side: dragging the divider at the input is what grows it, and dragging it the
+// other way stops rather than eating the conversation.
+func TestInputCannotBeDraggedBelowThreeLines(t *testing.T) {
+	a := newTestWindow(t, "yolo", "alpha")
+	v := a.v
+	v.inputSplit.SetOffset(0)
+	v.inputSplit.Resize(v.inputSplit.Size())
+	want := float32(inputMinLines) * railLineHeight()
+	if got := v.editor.Size().Height; got < want {
+		t.Errorf("offset 0 squeezed the input to %.0f tall; the floor is %.0f", got, want)
+	}
+	// And dragging it the other way grows the entry itself, not the empty space
+	// under it. This is the assertion that a weaker one missed: a VBox resizes every
+	// child to its own MinSize and discards the slack, so the region was growing
+	// while the entry stayed three lines tall - which looks, on screen, like the
+	// input sliding upward instead of resizing.
+	// Back to the untouched position before measuring growth: offset 0 above left
+	// the entry occupying most of the window, which is a splitter behaving normally
+	// (the clamp floors each side at its own minimum; it does not cap the other).
+	v.inputSplit.SetOffset(defaultSplitOffset)
+	v.inputSplit.Resize(fyne.NewSize(v.inputSplit.Size().Width+2, v.inputSplit.Size().Height))
+	before := v.editor.Size().Height
+	v.inputSplit.SetOffset(0.8)
+	v.inputSplit.Resize(fyne.NewSize(v.inputSplit.Size().Width+1, v.inputSplit.Size().Height))
+	grown := v.editor.Size().Height
+	if grown < before+50 {
+		t.Errorf("dragging the divider left the entry %.0f tall (was %.0f); the entry must absorb the slack",
+			grown, before)
+	}
+	if v.row.Size().Height != grown {
+		t.Errorf("the input region is %.0f tall but the entry is %.0f: the difference is dead space",
+			v.row.Size().Height, grown)
+	}
+}
+
+// TestRailCapKeepsTheConversationReadable is the 80-column floor. It is enforced by
+// clamping the divider at layout time (railCap) rather than by claiming a minimum,
+// because a minimum on this side would become the window's minimum and the driver
+// would grow the OS window to meet it - the effect panelScroll exists to avoid.
+func TestRailCapKeepsTheConversationReadable(t *testing.T) {
+	split, side, _ := railDivider()
+	split.Resize(fyne.NewSize(1200, 700))
+	floor := eightyColumns()
+
+	// Drag the rail as wide as it will go. A drag sets the offset, the split then
+	// resizes the rail to match, and that resize is what runs the cap - so asking
+	// for offset 0 must end at the clamp rather than at a vanished transcript.
+	_ = side
+	split.SetOffset(0)
+
+	if got := split.Leading.Size().Width; got < floor {
+		t.Errorf("rail dragged wide left the conversation %.0f wide, want at least %.0f", got, floor)
+	}
+	if got := split.Trailing.Size().Width; got > 1200-floor {
+		t.Errorf("the rail grew to %.0f, past what an %.0f-column transcript leaves", got, floor)
+	}
+	if split.Offset == 0 {
+		t.Error("the cap did not move the divider back off a zero-width transcript")
+	}
+
+	// A window narrower than the floor plus the rail must still work: the cap asks
+	// for what exists rather than for what it would like, so nothing collapses.
+	split.Resize(fyne.NewSize(420, 500))
+	if got := split.Leading.Size().Width; got <= 0 {
+		t.Errorf("a narrow window collapsed the conversation to %.0f wide", got)
+	}
+}
+
+// railLister is a registry that can answer the rail's question. It is separate from
+// stubJobs on purpose: the per-card and per-set questions are different
+// capabilities, and a stub that answers both would hide a front end that only asks
+// one of them.
+type railLister struct{ cards []JobCard }
+
+func (r railLister) JobCard(id string) (JobCard, bool) {
+	for _, c := range r.cards {
+		if c.ID == id {
+			return c, true
+		}
+	}
+	return JobCard{ID: id}, false
+}
+func (r railLister) LiveJobs() (int, error) {
+	n := 0
+	for _, c := range r.cards {
+		if c.Running {
+			n++
+		}
+	}
+	return n, nil
+}
+func (r railLister) JobCards() []JobCard { return r.cards }
+
+// TestRailNamesWhyARegionIsEmpty: the rail never hides itself, so an empty region is
+// a state a human sees every session and each one has to say which it is. "Nothing
+// is running" and "I cannot ask" are different facts and neither is a blank box.
+func TestRailNamesWhyARegionIsEmpty(t *testing.T) {
+	a := newTestWindow(t, "yolo", "alpha")
+	a.sh.rail = newRail(a.sh)
+	a.sh.rail.refresh()
+	// A test GUI has no registry attached, so the honest answer is that it cannot
+	// ask - which must not be dressed up as "nothing is running".
+	text := transcriptText(a.sh.rail.content())
+	for _, want := range []string{"cannot say what is running", "No map yet", "No skills installed"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("the rail did not say %q; it said:\n%s", want, text)
+		}
+	}
+	// A window with no registry attached must say that, not claim nothing runs.
+	b := newTestWindow(t, "yolo", "beta")
+	b.jobs = nil
+	b.refreshLiveJobs()
+	r := newRail(b.sh)
+	if got, _ := r.jobLines(b); !strings.Contains(transcriptText(got), "cannot say what is running") {
+		t.Errorf("without a registry the rail claimed: %q", transcriptText(got))
+	}
+	// With one attached and empty, it says the honest thing instead.
+	c := newTestWindow(t, "yolo", "gamma")
+	c.jobs = railLister{}
+	c.refreshLiveJobs()
+	if got, _ := newRail(c.sh).jobLines(c); !strings.Contains(transcriptText(got), "Nothing is running") {
+		t.Errorf("with an empty registry the rail claimed: %q", transcriptText(got))
+	}
+	// A running job appears; a finished-but-unreported one appears; a delivered
+	// one retires behind a count, so the region shows the present, not the session's
+	// whole history.
+	c.jobs = railLister{cards: []JobCard{
+		{ID: "aa", Running: true, Label: "build", Elapsed: seconds(42)},
+		{ID: "bb", State: "completed", Notified: true, Label: "test"},
+		{ID: "cc", State: "completed", Label: "old"},
+	}}
+	c.refreshLiveJobs()
+	shown := transcriptText(mustObj(newRail(c.sh).jobLines(c)))
+	for _, want := range []string{"build", "test", "1 finished earlier"} {
+		if !strings.Contains(shown, want) {
+			t.Errorf("job rail missing %q, showed:\n%s", want, shown)
+		}
+	}
+	if strings.Contains(shown, "old") {
+		t.Errorf("a delivered job stayed in the rail:\n%s", shown)
+	}
+}
+
+// TestRailRefreshIgnoresAnUnchangedSecond reads the discipline that lets the tick
+// call this once a second: a session that has not moved does not rebuild.
+func TestRailRefreshIgnoresAnUnchangedSecond(t *testing.T) {
+	a := newTestWindow(t, "yolo", "alpha")
+	a.sh.rail = newRail(a.sh)
+	a.sh.rail.refresh()
+	first := a.sh.rail.last
+	a.sh.rail.refresh()
+	if a.sh.rail.last != first {
+		t.Error("an idle second produced different rail content")
+	}
+}
+
+func TestDividerRatioRoundTrip(t *testing.T) {
+	s := newMemSettings()
+	if _, chosen := loadRatio(s, settingRailOffset); chosen {
+		t.Error("a fresh store reports a divider the human chose")
+	}
+	if r, _ := loadRatio(s, settingRailOffset); r != defaultSplitOffset {
+		t.Errorf("an unset divider reads %.2f, want the trailing-at-minimum default", r)
+	}
+	// A position nobody dragged is not a preference, so it must not be written:
+	// pinning it now would freeze this version's opening layout in place forever
+	// (the rule saveWindowSize already applies to the window).
+	saveRatio(s, settingRailOffset, defaultSplitOffset)
+	if _, stored := s.rows[settingRailOffset]; stored {
+		t.Error("an untouched default was stored as a preference")
+	}
+	saveRatio(s, settingInputOffset, 0.75)
+	if got, chosen := loadRatio(s, settingInputOffset); !chosen || got != 0.75 {
+		t.Errorf("a dragged divider read back %.4f (chosen=%v), want 0.75", got, chosen)
+	}
+	// Out of range is a corrupted row, not an extreme preference.
+	for _, junk := range []string{"3", "-1", "nan-ish"} {
+		bad := newMemSettings(settingRailOffset, junk)
+		if r, chosen := loadRatio(bad, settingRailOffset); chosen || r != defaultSplitOffset {
+			t.Errorf("stored %q read back %.2f (chosen=%v); nonsense must fall back", junk, r, chosen)
+		}
+	}
+}
+
+// seconds is a duration spelled the way the tests around it spell time.
+func seconds(n int) time.Duration { return time.Duration(n) * time.Second }
+
+// mustObj unwraps the object a rail renderer returns alongside its key.
+func mustObj(o fyne.CanvasObject, _ string) fyne.CanvasObject { return o }
+
+// TestNarrowWindowKeepsTheChosenRatio is the other half of the floor: when the
+// window cannot afford eighty columns and a rail, the divider must stay exactly
+// where the human put it rather than snapping to the rail's minimum, which is what
+// a naive clamp computes (floor of 1.0) and what reads as the layout being
+// forgotten.
+func TestNarrowWindowKeepsTheChosenRatio(t *testing.T) {
+	split, side, _ := railDivider()
+	split.Resize(fyne.NewSize(600, 700))
+	split.SetOffset(0.6)
+	side.Resize(fyne.NewSize(240, 700))
+	if got := split.Offset; got != 0.6 {
+		t.Errorf("a 600-wide window moved the divider from 0.600 to %.3f", got)
+	}
+}
+
+// TestRailContentNeverMovesTheDivider is the bug where populating the rail widened
+// it and then grew the window: a body whose MinSize is as wide as its text became
+// the rail's minimum, the split's minimum, and so the window's, and glfw grows an OS
+// window to meet a minimum it cannot fit.
+//
+// The body here is deliberately the transcript's unwrapped monoRT rather than the
+// rail's own railMono: rail text is truncated, which caps its minimum on its own, so
+// only an unbounded widget proves the rail's side is what refuses to inherit - which
+// is what makes the guarantee hold for whatever section is added next.
+func TestRailContentNeverMovesTheDivider(t *testing.T) {
+	split, side, _ := railDivider()
+	split.Resize(fyne.NewSize(1200, 700))
+	split.SetOffset(0.7)
+	before := split.Trailing.Size().Width
+
+	long := "active survey nine peer harnesses for the progress tool and land on a map"
+	long += " instead of a list, then reconcile it against one window and one scroll column"
+	wide := monoRT([]string{long, long, long})
+	if got := wide.MinSize().Width; got < 1200 {
+		t.Fatalf("sample is only %.0f wide; this test needs a body wider than the split", got)
+	}
+	body := container.NewVScroll(wide)
+	body.SetMinSize(fyne.NewSize(0, float32(railLedgerRows)*railLineHeight()))
+	side.Objects[0] = body
+	side.Resize(fyne.NewSize(before, 700))
+
+	if got := split.Trailing.Size().Width; got != before {
+		t.Errorf("populating the rail moved the divider: %.0f -> %.0f", before, got)
+	}
+	if got := split.MinSize().Width; got > 1000 {
+		t.Errorf("the rail's content pushed the split's minimum to %.0f; the window would grow to meet it", got)
+	}
+}
+
+// TestRailPopulatesOnAttachWithoutATick: a reopened window has to show the map and
+// the skills on its first frame. Both read the loop in memory, so a single refresh
+// at attach is enough, and waiting for the tick instead produced a rail that looked
+// like it had failed to load for a second after every restart.
+func TestRailPopulatesOnAttachWithoutATick(t *testing.T) {
+	a := newTestWindow(t, "yolo", "alpha")
+	b := openSession(t, a, "yolo", "beta")
+	// No tick has run since b attached, and selection is what the rail follows.
+	if b.label() == "" {
+		t.Fatal("test setup gave the second session no label")
+	}
+	if a.sh.rail.last == "" {
+		t.Error("the rail said nothing after attaching a session; it refreshes at attach now")
+	}
+	if got := transcriptText(a.sh.rail.content()); strings.Contains(got, "No session is open") {
+		t.Errorf("the rail still claims no session is open after one attached:\n%s", got)
+	}
+}
+
+// TestRailJobSectionUpdatesWithoutATick covers the other half: the job list comes
+// from the store, so it arrives off-thread and the rail must repaint when it lands,
+// rather than waiting for the next second.
+func TestRailJobSectionUpdatesWithoutATick(t *testing.T) {
+	a := newTestWindow(t, "yolo", "alpha")
+	a.jobs = railLister{cards: []JobCard{{ID: "aa", Running: true, Label: "make -j8"}}}
+	a.refreshLiveJobsSoon()
+	// The read is off the canvas by design, so the assertion waits for the rail to
+	// catch up rather than sleeping: a rail that only fills in on the next tick is
+	// the bug this guards, and the fix is asynchronous either way.
+	waitFor(t, "the rail to show the running job", func() bool {
+		return strings.Contains(transcriptText(a.sh.rail.content()), "make -j8")
+	})
+	got := transcriptText(a.sh.rail.content())
+	if !strings.Contains(got, "make -j8") {
+		t.Errorf("the rail did not show the running job after its read landed:\n%s", got)
+	}
+}

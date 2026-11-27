@@ -360,7 +360,28 @@ func (l Ledger) Render() string {
 // Summary is the one-line footer: counts, floor, and the size the map has grown
 // to. The size is here because the soft cap only works if the model can see it
 // moving (docs/polya-rewrite.md §13).
-func (l Ledger) Summary() string {
+func (l Ledger) Summary() string { return l.summary(false) }
+
+// SummaryWhen is the footer with the floor clause dropped while a turn is in
+// flight.
+//
+// A human floor means "only the human can move", and a session that is generating a
+// step, running a command or waiting on a model call is visibly not that. The model
+// owns the declaration and the tool tells it to retire the floor when the question no
+// longer needs asking, but a model that declares a wait and then carries on is not
+// going to correct itself on the same turn it got it wrong - and a rail that says
+// "waiting on the human" over a transcript of work in progress is a rail nobody
+// believes afterwards. So the front end that can see the loop prefers what it can
+// see. Summary keeps the clause for the observation, where the model is being shown
+// its own declaration back and needs to see it stand.
+//
+// This is display only. The loop's use of Floor - stopping rather than letting a job
+// delivery answer a question (docs/polya-rewrite.md §5) - reads the field itself and is
+// deliberately untouched, so retiring a stale claim from the screen never changes
+// whether a run resumes.
+func (l Ledger) SummaryWhen(turnActive bool) string { return l.summary(turnActive) }
+
+func (l Ledger) summary(turnActive bool) string {
 	done, active, pending, abandoned := l.Counts()
 	parts := []string{}
 	if n := len(l.Items); n > 0 {
@@ -377,11 +398,13 @@ func (l Ledger) Summary() string {
 	if abandoned > 0 {
 		parts = append(parts, fmt.Sprintf("%d abandoned", abandoned))
 	}
-	switch l.Floor {
-	case FloorHuman:
-		parts = append(parts, "waiting on the human")
-	case FloorWork:
-		parts = append(parts, "waiting on running work")
+	if !turnActive {
+		switch l.Floor {
+		case FloorHuman:
+			parts = append(parts, "waiting on the human")
+		case FloorWork:
+			parts = append(parts, "waiting on running work")
+		}
 	}
 	if l.Looked {
 		parts = append(parts, "result examined")

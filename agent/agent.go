@@ -431,6 +431,47 @@ func (l *Loop) scratchToolCall(action model.Action) (model.ToolCall, error) {
 // recordCostSplit) rather than with a query over the table, which is what keeps
 // a restored total and a live total meaning one thing -- the mistake this
 // project has already made once with two sources for one number (section 8.19).
+// PrimeForView loads what the front ends display before the first turn of a resumed
+// session.
+//
+// Resume hands the transcript to the loop and loadLedger reads the map, but both are
+// deferred: the map is loaded by Run, and the history is installed by Run. A session
+// reopened and left at the ready line therefore has no in-memory transcript and no
+// in-memory map, and everything that reads the live copy says so - the rail's map
+// section reads "no map yet" for a session with a full route in the store, and its
+// skills section counts zero read because read-ness is derived from the commands in
+// the transcript, which is the one thing not yet installed. Resume's own comment
+// objects to a restored conversation showing less than one that never had to load;
+// this is that same complaint one screen over.
+//
+// Both loads are deliberately narrow. The map is only copied when the loop holds
+// none, because Run's loadLedger is the authoritative path - it also folds in a
+// --goal the human set - and this must not pre-empt it or arm the goal notice early.
+// The history is only installed when empty AND there is a resumed transcript waiting,
+// so a fresh session's empty history stays empty and Run's own setHistory sequence is
+// unaffected.
+//
+// It reads the store, so it is not for the paint path. Callers are the off-thread
+// refresh that already fetches the job list (GUI.refreshLiveJobsSoon).
+func (l *Loop) PrimeForView() {
+	if l.Sess == nil {
+		return
+	}
+	l.ledgerMu.Lock()
+	if l.ledger.Empty() {
+		if doc, err := l.Sess.GetLedger(); err == nil {
+			l.ledger = doc
+		}
+	}
+	l.ledgerMu.Unlock()
+
+	l.mu.Lock()
+	if len(l.messages) == 0 && len(l.resumed) > 0 {
+		l.messages = l.resumed
+	}
+	l.mu.Unlock()
+}
+
 func (l *Loop) Resume(msgs []model.Message) {
 	l.resumed = msgs
 	l.rememberStoredProgress(msgs)
@@ -1477,6 +1518,13 @@ func (l *Loop) QueueMessage(m model.Message) {
 		l.mu.Lock()
 		l.queued = append(l.queued, m)
 		l.mu.Unlock()
+	}
+	// A human who has typed has moved, so a declared wait on them is over before
+	// the message is announced - a front end repainting on the notice must not read
+	// the floor it just made stale. Harness rows (goal notices, job updates) take
+	// the other branch and leave the map alone.
+	if model.TypedByHuman(m) {
+		l.ClearHumanFloor()
 	}
 	// Queued first, then announced: a front end that reads the queue while
 	// handling the notice must never find a card with no message behind it.

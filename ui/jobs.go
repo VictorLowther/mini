@@ -48,6 +48,19 @@ type JobReader interface {
 	JobCard(id string) (card JobCard, found bool)
 }
 
+// JobLister answers the question a transcript card never has to ask, because a
+// card only ever knows its own call: what is running right now, as a set. The rail
+// is the first caller, and the answer costs a store read, so it is fetched off the
+// canvas on the same tick that refreshes the live count and never on the paint path
+// (see GUI.liveJobs for why that distinction exists).
+//
+// It is a separate capability rather than a method on JobReader for the same reason
+// jobCounter is: a front end built against no registry - print mode, a test with a
+// stub - answers the per-card question and must not be asked the set one.
+type JobLister interface {
+	JobCards() []JobCard
+}
+
 // jobCardLines renders a handed-off call's card. The call never completed, so
 // nothing here may read like an exit status until the job has one: the first
 // line is the job's state and age, the body is the live tail of the log it is

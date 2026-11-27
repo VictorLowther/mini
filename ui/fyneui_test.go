@@ -244,6 +244,13 @@ func transcriptText(o fyne.CanvasObject) string {
 		return t.Text()
 	case *container.Scroll:
 		return transcriptText(t.Content)
+	case *container.Split:
+		// A Split is a widget, not a container: its children are fields rather
+		// than an Objects slice, so a walker that does not know the type stops
+		// dead at a divider and reports an empty transcript. Both sides are read
+		// because either can hold the thing an assertion is looking for - the
+		// input area sits on one, the rail on the other.
+		return transcriptText(t.Leading) + "\n" + transcriptText(t.Trailing)
 	case *widget.Accordion:
 		parts := make([]string, 0, len(t.Items)*2)
 		for _, it := range t.Items {

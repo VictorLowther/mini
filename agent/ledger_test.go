@@ -3,6 +3,7 @@ package agent
 import (
 	"io"
 	"log/slog"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -1055,5 +1056,117 @@ func TestDeliveryCarriesTheFloorNote(t *testing.T) {
 				t.Errorf("the same firing was offered twice")
 			}
 		})
+	}
+}
+
+// TestHumanMessageRetiresAHumanFloor is the display half of §5. The tool tells the
+// model to bring the floor back itself, but the ordinary case is the human simply
+// answering: the model takes the next step, the window is visibly working, and the
+// field that exists to say whose move it is still says "awaiting you".
+func TestHumanMessageRetiresAHumanFloor(t *testing.T) {
+	l, _ := ledgerLoop(t, "")
+	l.ledgerObservation(ledgerAction(map[string]any{
+		"floor": "human",
+		"items": []any{map[string]any{"content": "await the answer", "status": "pending"}},
+	}))
+	if f := l.LedgerFloor(); f != model.FloorHuman {
+		t.Fatalf("setup: floor = %q, want human", f)
+	}
+	if s := l.LedgerStatus(); !strings.Contains(s, "awaiting you") {
+		t.Fatalf("setup: status = %q, want it to say the human is needed", s)
+	}
+
+	l.QueueMessage(model.Message{"role": "user", "content": "yes, do that",
+		"extra": map[string]any{"interrupt_type": model.KindUserSteering}})
+
+	if f := l.LedgerFloor(); f != model.FloorNone {
+		t.Errorf("a line the human typed left the floor at %q", f)
+	}
+	if s := l.LedgerStatus(); strings.Contains(s, "awaiting you") {
+		t.Errorf("the footer still asks for the human while working on their answer: %q", s)
+	}
+}
+
+// TestHarnessRowsLeaveTheFloorAlone is the same rule's other side, and the one that
+// matters more: conflating a job firing with an answer to a question is what §5 was
+// written against, and the loop relies on the floor surviving a delivery in order to
+// stop rather than answer itself.
+func TestHarnessRowsLeaveTheFloorAlone(t *testing.T) {
+	for _, sub := range []string{model.KindGoalUpdate, model.KindParentMessage, "JobUpdate", "SkillRefresh"} {
+		l, _ := ledgerLoop(t, "")
+		l.ledgerObservation(ledgerAction(map[string]any{
+			"floor": "human",
+			"items": []any{map[string]any{"content": "one", "status": "pending"}},
+		}))
+		l.QueueMessage(model.Message{"role": "user", "content": "notice",
+			"extra": map[string]any{"interrupt_type": sub}})
+		if f := l.LedgerFloor(); f != model.FloorHuman {
+			t.Errorf("%s cleared a floor the human had not answered (floor = %q)", sub, f)
+		}
+	}
+}
+
+// TestResumedSessionPrimesTheView is the reopen bug: quit mini with a map and a read
+// skill, come back, and the rail said "no map yet" and "0 skills read" until a turn
+// ran - because Run is what loads the map and installs the transcript, and a resumed
+// session sitting at the ready line had neither in memory.
+func TestResumedSessionPrimesTheView(t *testing.T) {
+	set, root := skillTree(t, "reproduce", "Reproduce a reported bug before touching code.")
+	l, sess := ledgerLoop(t, "")
+	l.ledgerObservation(ledgerAction(map[string]any{
+		"items": []any{map[string]any{"content": "reproduce it first", "status": "done",
+			"note": "the flaky test was a fixture race"}},
+	}))
+
+	// The same session in a fresh process: resumed, never run.
+	reopened := &Loop{
+		Cfg: l.Cfg, Model: &model.Deterministic{}, Env: &env.Local{},
+		Recorder: sess, Sess: sess, Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Skills: set,
+	}
+	reopened.Resume([]model.Message{{"role": "tool", "content": "ok", "extra": map[string]any{
+		"command": "cat " + filepath.Join(root, "reproduce", "SKILL.md")}}})
+
+	if !reopened.LedgerMap().Empty() {
+		t.Fatal("setup: a resumed loop should not have the map loaded before PrimeForView")
+	}
+	if len(reopened.LoadedSkills()) != 0 {
+		t.Fatal("setup: a resumed loop should not yet see its own transcript")
+	}
+
+	reopened.PrimeForView()
+
+	if doc := reopened.LedgerMap(); doc.Empty() {
+		t.Error("the stored map was still invisible after priming")
+	} else if !strings.Contains(doc.Render(), "reproduce it first") {
+		t.Errorf("primed map is missing the route:\n%s", doc.Render())
+	}
+	if !reopened.LoadedSkills()["reproduce"] {
+		t.Error("the skill read in the stored transcript is still not detected after priming")
+	}
+
+	// Priming reads what is stored; it does not invent anything, and it does not
+	// install a transcript a session never had. A different session row is the honest
+	// way to say "nothing stored" - the row above has a map in it now.
+	_, otherSess := ledgerLoop(t, "")
+	fresh := &Loop{
+		Cfg: l.Cfg, Model: &model.Deterministic{}, Env: &env.Local{},
+		Recorder: otherSess, Sess: otherSess,
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), Skills: set,
+	}
+	fresh.PrimeForView()
+	if !fresh.LedgerMap().Empty() {
+		t.Error("priming picked up a map from no session at all")
+	}
+	if len(fresh.Messages()) != 0 {
+		t.Error("priming installed a transcript on a session that has none")
+	}
+
+	// Idempotent, and it must not pre-empt Run: loadLedger is still the
+	// authoritative path because it also folds a --goal the human set.
+	before := reopened.LedgerMap().Render()
+	reopened.PrimeForView()
+	if reopened.LedgerMap().Render() != before {
+		t.Error("a second prime changed the map; Run's loadLedger is the authoritative read")
 	}
 }

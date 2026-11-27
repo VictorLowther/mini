@@ -490,3 +490,29 @@ func containsPrefix(ss []string, prefix string) bool {
 	}
 	return false
 }
+
+// TestSummaryWhenDropsTheStaleFloor is the display rule: a session mid-step is not a
+// session waiting on the human, and a rail that says otherwise stops being believed.
+// Summary keeps the clause because it is what the model is shown - the model owns the
+// declaration and needs to see it standing in order to correct it.
+func TestSummaryWhenDropsTheStaleFloor(t *testing.T) {
+	l := Ledger{
+		Items: []LedgerItem{{Content: "await the answer", Status: LedgerPending}},
+		Floor: FloorHuman,
+	}
+	if got := l.Summary(); !strings.Contains(got, "waiting on the human") {
+		t.Errorf("the observation dropped the model's own declaration: %q", got)
+	}
+	if got := l.SummaryWhen(true); strings.Contains(got, "waiting") {
+		t.Errorf("a running turn still reports a wait: %q", got)
+	}
+	if got := l.SummaryWhen(false); !strings.Contains(got, "waiting on the human") {
+		t.Errorf("an idle session lost the floor: %q", got)
+	}
+	// The parts that are true either way stay put.
+	for _, got := range []string{l.Summary(), l.SummaryWhen(true)} {
+		if !strings.Contains(got, "1/1 done") && !strings.Contains(got, "1 pending") {
+			t.Errorf("counts missing from %q", got)
+		}
+	}
+}

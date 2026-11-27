@@ -50,6 +50,12 @@ type shell struct {
 	// background goroutine may read or write.
 	sessions []*GUI
 	tabs     *container.DocTabs
+	// rail is the live-state column and split is the divider the human drags to
+	// size it. Both belong to the window rather than to a tab: the rail speaks for
+	// whichever session is in front, exactly as the title does, so there is one
+	// widget tree to keep current instead of one per conversation.
+	rail  *rail
+	split *container.Split
 	// cancelItem and the menu closures resolve against the *selected* session at
 	// fire time: a menu built for one session and fired during another is a
 	// cancel that stops the wrong turn.
@@ -256,8 +262,30 @@ func newShell(o GUIOptions) *shell {
 		g.setAttention(false)
 		g.v.focusEditor()
 		g.v.refreshStatus()
+		// The rail describes whoever is now in front, so selection alone changes
+		// what it must say - no state has moved, and the skip test in refresh is
+		// what makes this free.
+		sh.rail.refresh()
 	}
-	sh.window.SetContent(sh.tabs)
+	// The rail and its divider. The offset is a fraction, which is what makes a
+	// restored layout a proportion rather than a pixel count: drag the rail to a
+	// third of the window and it is a third of whatever window opens next.
+	sh.rail = newRail(sh)
+	// The conversation would happily shrink to nothing here - DocTabs reports no
+	// minimum width worth the name - so the transcript's eighty-column floor is
+	// enforced on the rail's side, which is the only side whose size changes
+	// during a drag and therefore the only place a cap can run (see railSide, and
+	// why it is not a MinSize).
+	sh.split = container.NewHSplit(sh.tabs, nil)
+	sh.split.Trailing = container.New(&railSide{split: sh.split}, sh.rail.content())
+	// The stored number is the leading fraction, which is what a Split keeps; the
+	// rail is the trailing side, so an unset preference reads back as
+	// defaultSplitOffset and leaves the rail at its own minimum.
+	sh.split.SetOffset(defaultSplitOffset)
+	if ratio, chosen := loadRatio(o.Settings, settingRailOffset); chosen {
+		sh.split.SetOffset(ratio)
+	}
+	sh.window.SetContent(sh.split)
 	sh.installMenus()
 	// The saved size is the user's, applied before Show so the window opens at the
 	// size it closed at instead of cascading one resize in front of them.
@@ -646,6 +674,9 @@ func (sh *shell) tick() {
 				p.g.v.refreshStatus()
 				p.g.refreshLabel(p.live)
 			}
+			// After the reads land, because the rail paints from what they
+			// published and never queries anything itself.
+			sh.rail.refresh()
 		})
 	}()
 }
@@ -752,6 +783,15 @@ func (sh *shell) saveStickyState() {
 	if sh.window != nil {
 		if size := sh.window.Canvas().Size(); size.Width > 0 && size.Height > 0 {
 			saveWindowSize(sh.settings, size)
+		}
+		// Both dividers, from wherever they stand now. Ratios, because that is
+		// what a Split stores, and skipped while still at the default: a position
+		// nobody dragged must not be pinned as a preference (see saveRatio).
+		if sh.split != nil {
+			saveRatio(sh.settings, settingRailOffset, sh.split.Offset)
+		}
+		if g := sh.selected(); g != nil {
+			saveRatio(sh.settings, settingInputOffset, g.v.inputOffset())
 		}
 	}
 }

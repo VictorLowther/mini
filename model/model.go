@@ -263,6 +263,10 @@ const (
 	// KindUserNewTask is a human's own words arriving as a turn: the task a run
 	// opens with, and whatever is typed at the ready line afterwards.
 	KindUserNewTask = "UserNewTask"
+	// KindUserSteering is a line the human typed while a turn was in flight.
+	// It is the one subtype with no Kind* sibling above because it names who spoke
+	// rather than what happened, which is also why TypedByHuman exists.
+	KindUserSteering = "UserSteering"
 	// KindParentMessage is one agent speaking to another: the prompt that starts a
 	// subagent, and every job_send that follows it. Not the human's voice.
 	KindParentMessage = "ParentMessage"
@@ -386,7 +390,11 @@ var READ_TOOL = map[string]any{
 		"name": ToolRead,
 		"description": "Read a file. With no arguments it returns the first 100 " +
 			"lines, which is the whole observation window, so a default read is " +
-			"complete rather than cut off mid-file. The answer is one header " +
+			"complete rather than cut off mid-file. A file inside a skill location " +
+			"is the deliberate exception: there the default is 5000 lines and up " +
+			"to 64 KB, because a SKILL.md and the references it names are " +
+			"instructions that only work in sequence, and a skill read halfway " +
+			"is worse than one not read at all. The answer is one header " +
 			"line - `read {from}-{to} / {total} lines` - and then the file's " +
 			"own text: no line numbers, no reformatting, exactly what `grep -n` " +
 			"and `sed` will match. Ask for a later window with from/count " +
@@ -419,7 +427,7 @@ var READ_TOOL = map[string]any{
 				"count": map[string]any{
 					"type":        "integer",
 					"minimum":     1,
-					"description": "How many lines to return. Defaults to 100, which is the observation window: asking for more than that is asking to be truncated.",
+					"description": "How many lines to return. Defaults to 100 - 5000 for a file inside a skill location - which is the observation window; a request larger than the byte bound comes back cut, with the marker naming it.",
 				},
 				"tail": map[string]any{
 					"type":        "boolean",
@@ -434,7 +442,7 @@ var READ_TOOL = map[string]any{
 					"type":        "integer",
 					"minimum":     1,
 					"maximum":     MaxByteChunk,
-					"description": "How many bytes to return with byte_offset. Defaults to 10000 and is capped at 65536; page further with the byte_offset the marker names.",
+					"description": "How many bytes to return with byte_offset. Defaults to 10000 (65536 inside a skill location) and is capped at 65536; page further with the byte_offset the marker names.",
 				},
 			},
 			"required": []string{"path"},
@@ -663,4 +671,26 @@ func ActionsOf(m Message) []Action {
 		return out
 	}
 	return nil
+}
+
+// TypedByHuman reports whether a message is something a human typed, as opposed to
+// a harness notice that arrives with role user. The distinction is the transcript's
+// oldest one - the human's side versus the harness talking about an exchange - and
+// it now has two consumers who must not drift: the window, which puts the card on
+// the right, and the ledger, which retires a declared wait on the human when the
+// human demonstrably moves. A job firing is not an answer to a question (that is
+// the failure docs/polya-rewrite.md §5 exists to prevent), and neither is a goal
+// notice or a parent's message to a child.
+//
+// An unwrapped subtype counts as human because that is what an opening task and a
+// human-mode command carry: the rule is inherited from the view's, including the
+// reason - see the comment on the user case in ui/fyneview.go.
+func TypedByHuman(m Message) bool {
+	extra, _ := m["extra"].(map[string]any)
+	sub, _ := extra["interrupt_type"].(string)
+	switch sub {
+	case "", KindUserSteering, KindUserNewTask:
+		return true
+	}
+	return false
 }

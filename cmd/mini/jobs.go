@@ -31,6 +31,24 @@ func jobReader(m *job.Manager, proc *host.Process) ui.JobReader {
 	return jobCards{m, proc}
 }
 
+// JobCards is the rail's question, which no card ever asks: what is running right
+// now, as a set. It costs a store read, so nothing on the paint path calls it - the
+// shell's tick does, off the canvas, and hands the result back the same way the
+// live count arrives.
+func (j jobCards) JobCards() []ui.JobCard {
+	rows, err := j.m.List()
+	if err != nil {
+		return nil // no readable registry: the rail says so rather than saying empty
+	}
+	out := make([]ui.JobCard, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, j.card(row))
+	}
+	return out
+}
+
+// JobCard answers one call's card, the question a transcript row asks about the
+// job its own call handed off to.
 func (j jobCards) JobCard(id string) (ui.JobCard, bool) {
 	row, err := j.m.Session.GetJob(id)
 	if err != nil {
@@ -39,6 +57,14 @@ func (j jobCards) JobCard(id string) (ui.JobCard, bool) {
 		// never ends.
 		return ui.JobCard{ID: id}, false
 	}
+	return j.card(*row), true
+}
+
+// card builds one answer from one row. Both entry points go through it: a rail and
+// a transcript card that each knew how to read a job row would be two renderers
+// free to disagree about what the same run means.
+func (j jobCards) card(row session.JobRow) ui.JobCard {
+	id := row.ID
 	card := ui.JobCard{
 		ID:         row.ID,
 		State:      row.State,
@@ -87,7 +113,7 @@ func (j jobCards) JobCard(id string) (ui.JobCard, bool) {
 		// the outcome, and the model will be told at the next turn boundary.
 		card.Notified = j.m.HasUndeliveredFiring(id)
 	}
-	return card, true
+	return card
 }
 
 // LiveJobs feeds the footer count, which stays truthful even when the transcript

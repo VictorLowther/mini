@@ -66,7 +66,10 @@ type guiView struct {
 
 	body   *fyne.Container // virtualized transcript: spacers plus the rows in view (see virtualLayout)
 	center *fyne.Container // middle column: transcript, question card
-	rootC  *fyne.Container // top border
+	// rootC is the session's whole widget tree. It is a CanvasObject rather than a
+	// container because its top level is now the divider: a Split is a widget, and
+	// the only reader of this field asks it for its size.
+	rootC  fyne.CanvasObject
 	scroll *container.Scroll
 	// panelScroll caps what the question card contributes to the window's
 	// MinSize. Without it the card reports a minimum that follows its
@@ -76,10 +79,13 @@ type guiView struct {
 	panelScroll *container.Scroll
 	panel       *fyne.Container // question panel content, swapped per prompt
 	card        *widget.Card    // the bordered box holding the panel
-	row         *fyne.Container // the fixed bottom row (status, prefill, input), for the probe
-	status      *widget.Label
-	prefill     *widget.Label // the "the model is still working" line, shown only while a call waits
-	editor      *chatInput
+	row         *fyne.Container // the input region (prefill, input), for the probe
+	// inputSplit is the divider between the conversation and the input, and the
+	// object that holds the human's choice of how tall the input is.
+	inputSplit *container.Split
+	status     *widget.Label
+	prefill    *widget.Label // the "the model is still working" line, shown only while a call waits
+	editor     *chatInput
 
 	wasRunning bool
 
@@ -186,6 +192,76 @@ func (v *guiView) bottomRowSize() fyne.Size {
 	return v.row.Size()
 }
 
+// inputLayout stacks the waiting line above the entry and gives the entry
+// whatever height is left.
+//
+// A VBox cannot express this, and the difference is the whole behaviour of the
+// divider: vBoxLayout resizes every non-spacer child to that child's own MinSize
+// and throws the remainder away (layout/boxlayout.go:104-107). Under a VBox, then,
+// dragging the input divider made the region taller while the entry stayed exactly
+// three lines - which reads as the input sliding upward instead of growing.
+// Stretching the last visible child is the missing half.
+type inputLayout struct{}
+
+func (l *inputLayout) Layout(o []fyne.CanvasObject, s fyne.Size) {
+	pad := theme.Padding()
+	visible := 0
+	for _, c := range o {
+		if c.Visible() {
+			visible++
+		}
+	}
+	if visible == 0 {
+		return
+	}
+	y, seen := float32(0), 0
+	for _, c := range o {
+		if !c.Visible() {
+			continue // the waiting line is hidden most of the time, and a hidden
+			// child must cost nothing here just as it does in a VBox
+		}
+		seen++
+		h := c.MinSize().Height
+		if seen == visible {
+			// The entry is last, so it absorbs the slack the VBox would discard.
+			h = max(h, s.Height-y-pad*float32(visible-1))
+		}
+		c.Move(fyne.NewPos(0, y))
+		c.Resize(fyne.NewSize(s.Width, h))
+		y += h + pad
+	}
+}
+
+func (l *inputLayout) MinSize(o []fyne.CanvasObject) fyne.Size {
+	pad := theme.Padding()
+	var m fyne.Size
+	add := false
+	for _, c := range o {
+		if !c.Visible() {
+			continue
+		}
+		cm := c.MinSize()
+		m.Width = max(m.Width, cm.Width)
+		m.Height += cm.Height
+		if add {
+			m.Height += pad
+		}
+		add = true
+	}
+	return m
+}
+
+var _ fyne.Layout = (*inputLayout)(nil)
+
+// inputMinLines is how many lines the input box is when nobody has dragged its
+// divider, and the floor it can never be dragged below. Three is Fyne's own default
+// for a multi-line Entry (widget/entry.go's multiLineRows), restated here as a name
+// because it is a promise this window makes: a one-line input is unusable for the
+// multi-sentence steering the input exists to take, and a floor expressed as the
+// widget's minimum is enforced by the split's clamp rather than by code watching the
+// drag.
+const inputMinLines = 3
+
 func newGUIView(g *GUI, w fyne.Window) *guiView {
 	v := &guiView{gui: g, win: w, transient: -1, expanded: map[int]bool{}}
 	v.topPad = canvas.NewRectangle(color.Transparent)
@@ -209,11 +285,49 @@ func newGUIView(g *GUI, w fyne.Window) *guiView {
 	return v
 }
 
+// inputOffset is where the input divider stands, as the fraction the shell stores.
+func (v *guiView) inputOffset() float64 {
+	if v.inputSplit == nil {
+		return defaultSplitOffset
+	}
+	return v.inputSplit.Offset
+}
+
+// applyInputOffset restores a remembered divider, and with nothing remembered
+// leaves the input at its three-line minimum. It is safe before layout: a Split
+// keeps the fraction and clamps it against both children's minimums on every
+// layout pass, so a value applied now takes effect as soon as the window has a
+// size - the clamp, not this call, decides the pixels.
+func (v *guiView) applyInputOffset(ratio float64) {
+	if v.inputSplit != nil && ratio != defaultSplitOffset {
+		v.inputSplit.SetOffset(ratio)
+	}
+}
+
 func (v *guiView) root() fyne.CanvasObject {
 	v.center = container.New(centerLayout{v}, v.scroll, v.card)
-	fixed := container.NewVBox(v.status, v.prefill, v.editor)
-	v.row = fixed
-	v.rootC = container.NewBorder(nil, fixed, nil, nil, v.center)
+	// Two regions, split by a divider the human drags. The status line stays with
+	// the conversation and the prefill line goes with the input: prefill shows and
+	// hides itself while a request waits for its first chunk, and since a Split
+	// sizes its children by a fraction, a line appearing on the conversation's side
+	// would take that height off the input without anyone touching the divider.
+	// Joined to the entry, the pair grows together and the divider does not move.
+	above := container.NewBorder(nil, container.NewVBox(v.status), nil, nil, v.center)
+	below := container.New(&inputLayout{}, v.prefill, v.editor)
+	v.row = below
+	v.inputSplit = container.NewVSplit(above, below)
+	// The input's floor is three lines, stated as the widget's own minimum so the
+	// split's clamp enforces it: an offset of 1 leaves the trailing side exactly its
+	// MinSize, which is what makes "three lines by default, never fewer" need no
+	// pixel arithmetic and no re-derivation when the window changes size.
+	v.editor.SetMinRowsVisible(inputMinLines)
+	// Set explicitly, because Fyne's own default is 0.5 - half the window for the
+	// input - which would leave the transcript a strip and push rows out of the
+	// materialized window. An offset of 1.0 is the clamp's name for "trailing side
+	// at its minimum", so the input opens at three lines and the conversation keeps
+	// the rest (see defaultSplitOffset in prefs.go).
+	v.inputSplit.SetOffset(defaultSplitOffset)
+	v.rootC = v.inputSplit
 	// Every scroll movement may cross a window boundary; the window is the
 	// tree, so the tree follows the thumb. The same callback is where the reader's
 	// hold on the working edge is read: a programmatic ScrollToOffset assigns the
@@ -1595,7 +1709,12 @@ func messageKindLabel(b block) (label string, align fyne.TextAlign) {
 		// a rejection, a format error, a job update, a parent's message to a
 		// child, "Temporary interruption caught." - the harness talking *about*
 		// an exchange must not borrow the human's side of the transcript.
-		if b.typed || b.subtype == "" || b.subtype == "UserSteering" || b.subtype == model.KindUserNewTask {
+		// The same rule the ledger uses to retire a human floor, in one place
+		// (model.TypedByHuman). b.typed is the answer carried from the site that
+		// wrote the message; the subtypes back-fill transcripts written before it.
+		if b.typed || model.TypedByHuman(model.Message{
+			"extra": map[string]any{"interrupt_type": b.subtype},
+		}) {
 			return "user", fyne.TextAlignTrailing
 		}
 		return "harness", fyne.TextAlignLeading

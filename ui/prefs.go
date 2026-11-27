@@ -190,3 +190,62 @@ func putPref(s Settings, key, value string) {
 		slog.Warn("could not save setting", "key", key, "err", err)
 	}
 }
+
+// The two divider positions, stored as fractions rather than pixels. Fyne's
+// Split.Offset is a share of the available length re-applied at every layout, so
+// a restored ratio reproduces the human's proportions in a window of whatever size
+// it opens at. That is the property a remembered layout needs: drag the rail to a
+// third of the window today and it is a third tomorrow, in a window twice as wide.
+const (
+	settingRailOffset  = "rail_offset"
+	settingInputOffset = "input_offset"
+)
+
+// minRatio and maxRatio bound a stored position. A 0 or a 1 is not an extreme
+// preference but a corrupted row: one side of the divider would have no width at
+// all, and a transcript with no width is a window whose divider a human cannot
+// find to drag back. Values in range are still clamped again by Fyne against each
+// child's own MinSize (container/split.go), so this only rejects nonsense.
+const (
+	minRatio = 0.01
+	maxRatio = 0.99
+)
+
+// defaultSplitOffset is where a divider nobody has moved stands. It does not mean
+// "no leading side": Fyne clamps an offset to 1 - trailingMin/available, so 1
+// leaves the trailing side exactly its own MinSize and gives the transcript the
+// rest. That is the smallest useful layout - a rail at its floor, an input three
+// lines tall - and it is expressible without knowing any pixel size, which is what
+// lets it be the value before the window has been laid out.
+const defaultSplitOffset = 1.0
+
+// loadRatio is a stored divider position, and whether a human ever set one. The
+// second result is what keeps an untouched default from being written back at quit
+// as though it had been chosen; see saveWindowSize for the same distinction.
+func loadRatio(s Settings, key string) (ratio float64, chosen bool) {
+	v, ok := prefFloat(s, key)
+	if !ok || v < minRatio || v > maxRatio {
+		return defaultSplitOffset, false
+	}
+	return v, true
+}
+
+// saveRatio remembers a divider position, following saveWindowSize's rule that a
+// value nobody chose is nothing to remember: while the live offset is still the
+// default and nothing was ever stored, the key stays absent so that a future
+// version can move the default under a user who never expressed an opinion. Once
+// the divider has been dragged, even the default is their answer and gets written.
+func saveRatio(s Settings, key string, at float64) {
+	if at < minRatio || at > maxRatio {
+		if _, stored := prefFloat(s, key); !stored {
+			return
+		}
+		at = math.Min(math.Max(at, minRatio), maxRatio)
+	}
+	if at == defaultSplitOffset {
+		if _, stored := prefFloat(s, key); !stored {
+			return
+		}
+	}
+	putPref(s, key, strconv.FormatFloat(at, 'f', 4, 64))
+}

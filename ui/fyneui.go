@@ -214,6 +214,13 @@ type GUI struct {
 	// says it was asked, and it is what the paint path reads. See liveJobs.
 	liveCount   int
 	liveCountAt time.Time
+	// liveCards is the registry's whole set as the same off-canvas read left it,
+	// for the rail. It is carried beside the count because the two must agree - a
+	// footer saying "2 jobs" over a rail listing one is the two-renderers bug in
+	// miniature. liveCardsRead says a read actually came back, which is how the
+	// rail tells "nothing is running" from "I cannot ask".
+	liveCards     []JobCard
+	liveCardsRead bool
 	// resume/replay into the transcript at startup (see GUI.Resume);
 	// sessionID is the sessions row this run writes, shown in the header.
 	resume     []model.Message
@@ -370,6 +377,22 @@ func newSession(sh *shell, o GUIOptions) *GUI {
 func (sh *shell) attach(g *GUI) *GUI {
 	g.v = newGUIView(g, sh.window)
 	g.item = container.NewTabItem(g.label(), g.v.root())
+	// One remembered input height applied to every session, because it is a
+	// preference about how the human likes to type rather than a property of a
+	// conversation: opening a second tab should not reset the input they sized.
+	if ratio, chosen := loadRatio(sh.settings, settingInputOffset); chosen {
+		g.v.applyInputOffset(ratio)
+	}
+	// The rail has to be right on the first frame, not after the first tick. Its
+	// map and skills sections read the loop straight out of memory, so one refresh
+	// fills them; its job section reads the published list, which a resumed session
+	// has not filled yet, so it needs the read the tick would otherwise do. Without
+	// this a reopened window opened showing an empty rail that corrected itself a
+	// second later, which reads as the rail having failed to load.
+	if sh.rail != nil {
+		sh.rail.refresh()
+	}
+	g.refreshLiveJobsSoon()
 	sh.sessions = append(sh.sessions, g)
 	sh.tabs.Append(g.item)
 	// The window may have gone from "no sessions at all" to having one without a
@@ -610,6 +633,9 @@ func (g *GUI) drive(ctx context.Context, task string) {
 		}
 		task = ans.Text
 	}
+	// The line just typed is the human moving, whether it opened the session or
+	// answered a question the model left standing (ClearHumanFloor).
+	g.loop.ClearHumanFloor()
 	info, err := g.loop.Run(ctx, task)
 	g.finish(info, err)
 }
@@ -757,7 +783,16 @@ func (g *GUI) MessageQueued(m model.Message) {
 	if !ok {
 		return
 	}
-	g.post(func() { g.v.appendPending(b) })
+	g.post(func() {
+		g.v.appendPending(b)
+		// The queue row may have just retired a human floor - a typed line is the
+		// human moving - so the map section is stale the moment this lands. Cheap
+		// when it is not: refresh compares before rebuilding, and a message queued
+		// on a background tab changes what the rail would say not at all.
+		if g.sh != nil && g.sh.rail != nil {
+			g.sh.rail.refresh()
+		}
+	})
 }
 
 // RetryNotice tells the transcript that a model call is being retried.
@@ -1089,10 +1124,28 @@ func (g *GUI) refreshLiveJobs() int {
 	if lister, ok := g.jobs.(jobCounter); ok {
 		n, _ = lister.LiveJobs()
 	}
+	var cards []JobCard
+	read := false
+	// One interface assertion, one answer set: a registry that can be counted can
+	// usually be listed, and a front end that was built without a lister simply
+	// keeps the region in its "cannot ask" state rather than showing an empty one.
+	if lister, ok := g.jobs.(JobLister); ok {
+		cards, read = lister.JobCards(), true
+	}
 	g.mu.Lock()
 	g.liveCount = n
+	g.liveCards, g.liveCardsRead = cards, read
 	g.mu.Unlock()
 	return n
+}
+
+// liveJobCards is the rail's read of the last refresh. The second result is false
+// when no lister is attached or the read failed, which the rail renders as a
+// reason and not as an empty list.
+func (g *GUI) liveJobCards() ([]JobCard, bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.liveCards, g.liveCardsRead
 }
 
 // refreshLiveJobsSoon asks off-thread and repaints what comes back. It is called when
@@ -1103,10 +1156,21 @@ func (g *GUI) refreshLiveJobsSoon() {
 		return
 	}
 	go func() {
+		// First the state the loop has not loaded because no turn has run yet, then
+		// the job list, then one repaint covering both - see Loop.PrimeForView.
+		if g.loop != nil {
+			g.loop.PrimeForView()
+		}
 		n := g.refreshLiveJobs()
 		g.post(func() {
 			g.v.refreshStatus()
 			g.refreshLabel(n)
+			// The rail paints from the published list and never reads the store
+			// itself, so whoever moves the list has to say so afterwards - the
+			// footer count and the rail would otherwise disagree for a second.
+			if g.sh != nil && g.sh.rail != nil {
+				g.sh.rail.refresh()
+			}
 		})
 	}()
 }
