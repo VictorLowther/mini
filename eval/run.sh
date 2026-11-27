@@ -105,6 +105,49 @@ db=${db:-$state/sessions.db}
 [[ -r $db ]] || { echo "run.sh: cannot read database $db" >&2; exit 1; }
 [[ $all_sessions == 1 || -r $manifest ]] || { echo "run.sh: no manifest at $manifest; run it once without --report-only" >&2; exit 1; }
 
+# --all-sessions scores history against a catalog that may not have existed yet, and that
+# is not a hypothetical: the first reading of this harness produced a confident table whose
+# entire signal came from one session - the conversation that commissioned the harness -
+# out of a store whose newest session starts seven minutes after the builtins were
+# committed. A rate measured over sessions that predate the thing being measured is not
+# zero, it is missing. The numbers are still printed; they are now labelled.
+#
+# The guard is scoped to this mode because the other two do not need it: a live sweep and
+# a --report-only of its manifest both score sessions that ran against the binary that
+# just extracted the catalog, so every trial postdates it by construction.
+
+# The bound is the first commit touching skills/builtin, not the extracted root's mtime,
+# because mtime lies: on the machine this was written on,
+# ~/.mini/skills/.mini-builtin.marker reads 09:23:36 and the catalog was committed at
+# 09:36:31 - thirteen minutes before the thing it is supposed to timestamp existed, because
+# it belongs to an earlier extract of a different tree.
+if [[ $all_sessions == 1 ]]; then
+  # First line, not `| head -1`: the script runs under pipefail, and a pipeline that ends
+  # in head dies of SIGPIPE once head has what it wants, which would abort the report.
+  all_ct=$(git -C "$repo" log --reverse --format='%ct %h' -- skills/builtin 2>/dev/null || true)
+  catalog=${all_ct%%$'\n'*}
+  if [[ -z $catalog ]]; then
+    echo "guard: skills/builtin has no git history here, so these rates cannot be dated"
+    echo "guard: against the catalog they score - treat every row as unscored."
+  else
+    read -r ct hash <<<"$catalog"
+    IFS='|' read -r n eligible oldest newest born < <(sqlite3 "$db" "
+      SELECT count(*),
+             ifnull(sum(created_at >= $((ct * 1000))), 0),
+             datetime(min(created_at)/1000,'unixepoch','localtime'),
+             datetime(max(created_at)/1000,'unixepoch','localtime'),
+             datetime($((ct * 1000))/1000,'unixepoch','localtime')
+      FROM sessions WHERE kind = 'top';")
+    echo "guard: catalog  $born ($hash) - skills/builtin first committed"
+    echo "guard: sessions  $n top-level, $oldest .. $newest; $eligible of $n postdate the catalog"
+    if [[ $((n - eligible)) -gt 0 ]]; then
+      echo "guard: WARNING  $((n - eligible)) of these $n sessions started before any builtin shipped and"
+      echo "guard:           cannot contribute a hit. A rate over them is absent evidence, not a low"
+      echo "guard:           trigger rate. Read the eligible count above every verdict below."
+    fi
+  fi
+fi
+
 # One sqlite invocation: needles first (they define the skill set), then the trials, then
 # the shipped query. Dot-commands build the inputs so detect.sql stays pure SQL and the Go
 # test can exec the identical text through the driver mini itself uses.
