@@ -287,6 +287,45 @@ next step boundary, telling the model to call ledger and read the map. It quotes
 event and not the objective, and it fires once per change.`,
 	},
 	{
+		Name:    "memory",
+		Summary: "what mini remembers about this project between sessions",
+		Body: `Memory
+
+A project keeps two markdown files under ~/.mini/projects/<slug>/memory, beside the
+skills it has learned and keyed by the same slug, so one directory holds everything
+mini has come to know about a repository and deleting it forgets all of it. Nothing is
+written inside the checkout.
+
+learned.md is the list of lessons, newest first, written by the human and the model
+alike and never regenerated. summary.md is generated and disposable: the compressed
+corpus, and the part worth its tokens in every prompt.
+
+Both are read once when a session starts and rendered into the system prompt, so
+memory a session records is seen by the next one, not by the conversation that wrote
+it - the prompt is the cache prefix and is never edited mid-session. Neither file is
+rendered when there is nothing in it.
+
+Session ▸ Memory ▸ Remember something... adds one lesson, and /remember does the same
+in print mode. The reply says what happened to the file rather than just confirming:
+whether the lesson was a duplicate, whether it was shortened, and how many fell off
+the end of the 100-entry cap, because an eviction nobody reports is a memory that
+quietly disappears.
+
+Session ▸ Memory ▸ Show the memory files names both paths. There is no editor to open:
+the window is a GUI and this is a desktop, so it gives you the paths and the files stay
+ordinary files, editable by anything you point at them. That is also the per-entry
+delete - edit the line out. It matters because mini cannot make memory a privilege
+boundary: the model has bash, so it can rewrite these files whatever the memory layer
+declares, and the honest answer is to scrub on the way into the prompt rather than to
+build a fence only a well-behaved model obeys.
+
+Session ▸ Memory ▸ Consolidate the summary now starts a subagent that reads both files
+and proposes a shorter summary. Its report is never written straight to disk: the
+result is adopted only through the one function that replaces summary.md, and if the
+child wrote nothing, failed, or produced an empty or oversized document, the old
+summary stays exactly where it was and the window says so.`,
+	},
+	{
 		Name:    "skills",
 		Summary: "SKILL.md folders the model reads on demand",
 		Body: `Skills

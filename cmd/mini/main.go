@@ -67,7 +67,7 @@ replaces that default file, so pass "-c mini" first when you only want to
 override one key.
 
 Run "mini help" to list the subcommands and the topics this program
-can go into detail about: modes, jobs, subagents, compaction, skills, the window.
+can go into detail about: modes, jobs, subagents, compaction, skills, memory, the window.
 
 
 `
