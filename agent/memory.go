@@ -134,24 +134,16 @@ func (l *Loop) ConsolidateMemory(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	run, err := l.Jobs.Get(reply.JobID)
+	state, err := l.awaitConsolidator(ctx, reply.JobID)
 	if err != nil {
-		return "", fmt.Errorf("the consolidator started but cannot be waited on: %w", err)
+		return "", err
 	}
-	if err := run.Wait(ctx); err != nil {
-		// The wait ended, not the work. Ending the child is the honest completion of a
-		// cancellation: it is spending the model's budget on a result nobody is going to
-		// adopt, and `jobs`/`job_kill` exist for exactly this.
-		_ = run.Kill()
-		return "", fmt.Errorf("%w (the consolidator was stopped; nothing was written)", err)
-	}
-
 	// Only a report from a run that *completed* is a candidate. A child that ended on an
 	// error or a cost limit writes its own diagnosis into the output file (host.childRunner),
 	// and "subagent memory consolidation ended: cost limit" is a perfectly non-empty string
 	// that WriteSummary would accept and the block would then serve as the project's
 	// summary. That is §9.4's stage-1-empty-deletes-the-thread shape again, one layer up.
-	if state := run.State(); state != session.JobCompleted {
+	if state != session.JobCompleted {
 		return "", fmt.Errorf("the consolidator ended %s, so %s was left unchanged; its output is at %s",
 			state, memory.SummaryFile, reply.OutputPath)
 	}
@@ -166,14 +158,50 @@ func (l *Loop) ConsolidateMemory(ctx context.Context) (string, error) {
 		// generation fails closed, so summary.md still holds what it held before (§9.4).
 		return "", fmt.Errorf("%w (the consolidator's report is at %s)", err, reply.OutputPath)
 	}
-	was := len([]rune(strings.TrimSpace(w.Was)))
-	msg := fmt.Sprintf("%s rewritten: %d characters, replacing %d. %s was not touched.\n"+
-		"The current conversation still shows the old summary - this reaches the model from the next session.",
-		memory.SummaryFile, w.Runes, was, memory.LearnedFile)
-	if strings.TrimSpace(w.Was) == "" {
-		msg = fmt.Sprintf("%s written: %d characters. %s was not touched.\n"+
-			"The current conversation still shows the old summary - this reaches the model from the next session.",
-			memory.SummaryFile, w.Runes, memory.LearnedFile)
+	// The old length is worth naming because it is the only number that says what the
+	// pass bought, and "replacing 0" would read like a bug rather than like a first run.
+	before := "there was no summary before"
+	if old := strings.TrimSpace(w.Was); old != "" {
+		before = fmt.Sprintf("replacing %d", len([]rune(old)))
 	}
-	return msg, nil
+	return fmt.Sprintf("%s %s: %d characters, %s. %s was not touched.\n"+
+		"The current conversation still shows the old summary - this reaches the model from the next session.",
+		memory.SummaryFile, adoptedVerb(w.Was), w.Runes, before, memory.LearnedFile), nil
+}
+
+// adoptedVerb distinguishes a first summary from a replacement, because "rewritten,
+// replacing 0" reads like something was lost rather than like there was nothing there.
+func adoptedVerb(previous string) string {
+	if strings.TrimSpace(previous) == "" {
+		return "written"
+	}
+	return "rewritten"
+}
+
+// awaitConsolidator blocks until the child has ended and reports the state it ended in.
+//
+// The unknown-id branch is not error handling for a broken registry; it is the race. The
+// manager drops a live handle as soon as the run ends (the forget goroutine hung off
+// `done` in job.register), so a consolidation that finished in microseconds is *gone*
+// from the live set by the time Spawn hands the id back, and treating that as "cannot be
+// waited on" would fail the one run that was already successfully done. The row is the
+// authoritative record of state either way - Run.State reads the same row - so an ended
+// job is answered from it rather than from a handle that no longer needs to exist.
+func (l *Loop) awaitConsolidator(ctx context.Context, jobID string) (string, error) {
+	run, err := l.Jobs.Get(jobID)
+	if err != nil {
+		row, rerr := l.Jobs.Session.GetJob(jobID)
+		if rerr != nil {
+			return "", fmt.Errorf("the consolidator started but its ending cannot be read: %w", rerr)
+		}
+		return row.State, nil
+	}
+	if err := run.Wait(ctx); err != nil {
+		// The wait ended, not the work. Ending the child is the honest completion of a
+		// cancellation: it is spending the model's budget on a result nobody is going to
+		// adopt, and `jobs`/`job_kill` exist for exactly this.
+		_ = run.Kill()
+		return "", fmt.Errorf("%w (the consolidator was stopped; nothing was written)", err)
+	}
+	return run.State(), nil
 }

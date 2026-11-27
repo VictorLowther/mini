@@ -230,8 +230,13 @@ func revealArgs(goos, path string) (name string, args []string, ok bool) {
 // model's own edits between the time you looked and the time you asked. So the window
 // gets an editor-shaped answer: name the file, copy the path, and delete the line.
 func (sh *shell) memoryItems() []*fyne.MenuItem {
-	root := sh.memoryRoot()
-	if root == "" {
+	// Three states, three answers, because the menu is the only place a human learns which
+	// one they are in. Collapsing "a conversation is open and has no memory" into "no
+	// session is open" sends them looking for a tab that is already there, which is the same
+	// mistake skillItems records in its own comment.
+	g := sh.selected()
+	switch {
+	case g == nil || g.loop == nil:
 		if len(sh.sessions) > 0 {
 			return []*fyne.MenuItem{
 				disabledItem("No session is showing"),
@@ -239,14 +244,16 @@ func (sh *shell) memoryItems() []*fyne.MenuItem {
 			}
 		}
 		return []*fyne.MenuItem{disabledItem("No session is open")}
+	case g.loop.Memory == nil || g.loop.Memory.Root() == "":
+		return []*fyne.MenuItem{
+			disabledItem("This session has no project memory"),
+			disabledItem("It is keyed to the project, and this one resolved to none."),
+		}
 	}
 	// Counted from the loop's own Memory, which is what this session's prompt was built
 	// from - deliberately not a fresh load, because the question this line answers is
 	// "what is the model reading", and that is the session-start snapshot.
-	lessons := 0
-	if g := sh.selected(); g != nil && g.loop != nil && g.loop.Memory != nil {
-		lessons = len(g.loop.Memory.Lessons())
-	}
+	lessons := len(g.loop.Memory.Lessons())
 	return []*fyne.MenuItem{
 		disabledItem(fmt.Sprintf("%d lessons in this session's prompt (cap %d)", lessons, memory.MaxLessons)),
 		fyne.NewMenuItemSeparator(),

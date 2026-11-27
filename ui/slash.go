@@ -50,16 +50,25 @@ func slash(ctx context.Context, cfg *agent.Config, l *agent.Loop, input string, 
 		fmt.Fprintf(out, "Current mode: %s\n%s\n", cfg.Mode, helpText)
 		return "", true
 	}
-	if word, rest, isMem := strings.Cut(input, " "); isMem {
-		switch {
-		case word == "/remember":
-			fmt.Fprintln(out, rememberLine(l, rest))
-			return "", true
-		case word == "/memory":
-			fmt.Fprintln(out, memoryLine(ctx, l, strings.TrimSpace(rest), out))
-			return "", true
-		}
+	// The memory commands take an argument, so they are matched on their first word and
+	// everything after it. Bare `/memory` is the common form - it is what a human types when
+	// they do not know what else to type - and the first version of this split on a space
+	// that had to be there, so `/memory` alone fell through and was sent to the model as
+	// ordinary text. A test caught it; a user would have seen the terminal accept the line
+	// and then run whatever they were mid-way through talking about.
+	word, arg := input, ""
+	if i := strings.IndexByte(input, ' '); i >= 0 {
+		word, arg = input[:i], strings.TrimSpace(input[i+1:])
 	}
+	switch word {
+	case "/remember":
+		fmt.Fprintln(out, rememberLine(l, arg))
+		return "", true
+	case "/memory":
+		fmt.Fprintln(out, memoryLine(ctx, l, arg, out))
+		return "", true
+	}
+
 	if target, ok := modeCommands[input]; ok {
 		if cfg.Mode == target {
 			fmt.Fprintf(out, "Already in %s mode.\n", cfg.Mode)
