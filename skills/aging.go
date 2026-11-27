@@ -247,9 +247,10 @@ func humanTTL(d time.Duration) string {
 //     nobody watching, and ~/.mini/skills-learned reads exactly like the natural home for
 //     a hand-written skill collection, so someone will put one there - §7.11's lesson
 //     about the builtin root, one root over. An unmarked file stays.
-//   - Only entries older than the TTL by the filesystem's own clock are even looked at
-//     before the ledger is opened, so the expensive half of the feature is not paid by a
-//     directory with nothing old in it. See candidates.
+//   - Only entries older than the TTL by the filesystem's own clock are put in front of
+//     the ledger at all, so the expensive half of the feature is not paid by a directory
+//     with nothing old in it. Aging a skill the walk could only rescue would also be
+//     backwards, which is why the gate costs nothing in correctness.
 //
 // The Set is a scan and is not updated: the caller rescans (or rediscovers) before handing
 // the catalog to a session, which is how the notice and the menu stay in agreement with
@@ -323,6 +324,11 @@ func (s *Set) SweepAged(a Aging) (SweepResult, error) {
 		if !olderThan(at, cutoff) {
 			continue // a read, or an edit, inside the window kept it alive
 		}
+		// An empty root would join the archive name onto "", and a relative rename is
+		// one that lands in whatever the process's cwd happens to be. Discover cannot
+		// produce an entry with no root, so this is the guard against a hand-built Set
+		// rather than a live case - which is exactly the kind of thing worth refusing
+		// loudly on a path that moves directories.
 		arch := ArchivedRoot(sk.Root)
 		if arch == "" {
 			res.Refused = append(res.Refused, fmt.Sprintf("%s: %s has no archive sibling", sk.Name, sk.Root))
