@@ -46,6 +46,13 @@ func TestRememberWritesNewestFirstAndCreatesTheRoot(t *testing.T) {
 	if l := Load(dir).Lessons(); len(l) != 2 || l[0].Context != "because reasons" {
 		t.Errorf("read back: %+v", l)
 	}
+	// The reader must find nothing to complain about. Red if the writer starts emitting
+	// anything the parser classifies as "not a lesson and not shown" - a preamble, a
+	// frontmatter block, a wrapped continuation line - because that is the reader telling us
+	// that part of what mini wrote will never reach the model.
+	if w := Load(dir).Warnings(); len(w) != 0 {
+		t.Errorf("the reader warns about what the writer wrote: %v", w)
+	}
 }
 
 func TestRememberScrubbedTextNeverReachesTheFile(t *testing.T) {
