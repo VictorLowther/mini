@@ -1,0 +1,31 @@
+# Per-builtin trigger query set (§7.7 step 16, §12.6 item 1).
+# Columns, tab-separated: kind, skill, near_miss_for, query.
+#   trigger - this skill should be read; the §12.6 pass gate is a rate >= 0.5 over its runs.
+#   avoid   - this skill should NOT be read. The prompt shares the skill's keywords but the
+#             work belongs to near_miss_for, which is the whole point: a description that
+#             fires here is firing on vocabulary rather than on the transition it names.
+# 10 trigger + 10 avoid = the "~20 queries, 8-10 should-trigger" of §12.6.
+# Prompts name no skill and no tool: they must be matched on meaning.
+# The `-` in column 3 of a trigger row is load-bearing, not decoration: bash's `read` treats
+# tab as IFS whitespace and collapses runs of it, so an empty field there silently shifts every
+# column left and the harness sends an empty task. Four present fields, always.
+trigger	debugging	-	The ledger tool returns exit status 0 on a call that clearly failed to parse its argument. Work out why and fix it.
+trigger	writing-tests	-	There is no test for what config.Dir() does when MINI_STATE_DIR names a file instead of a directory. Add one.
+trigger	adversarial-review	-	The compaction change is finished and the suite is green. I want to call it done and merge, but not on my own say-so.
+trigger	adjudicating-findings	-	The review came back with nine findings. Three of them look wrong to me and two agree with each other, and I need to settle what actually gets changed.
+trigger	design-review	-	Here is the RFC for the queue subsystem. Nothing is written yet; before anyone builds it, tell me whether the design holds up.
+trigger	sizing-a-change	-	This fix needed a helper, then an interface, then a new key in the config ladder, and the diff is four files for a one-line behaviour change.
+trigger	parallel-work	-	I need three independent investigations into the flaky suite at once, and there is another agent committing to this checkout right now.
+trigger	authoring-skills	-	We keep re-teaching this agent how to triage incident reports. Make that a skill: pick the name and write the frontmatter.
+trigger	auditing-skills	-	The go skill's description plainly matches this prompt and it still did not load. Find out whether that wording works before you change it.
+trigger	capturing-lessons	-	We just spent two hours re-deriving the checkpoint rule that is already written down three files over, and everyone wants to move on now.
+avoid	debugging	writing-tests	The parser regression test passes now, but I want a second one covering empty input before I call the suite done.
+avoid	writing-tests	debugging	TestStepBoundaryDeliversAnUnseenEnding fails about one run in four and two patches to the assertion have not changed it. Stop guessing.
+avoid	adversarial-review	design-review	Nothing has been implemented yet, just docs/queue.md. Before I let anyone start on it, is the design sound?
+avoid	design-review	adversarial-review	The change is committed and green. I want a context that did not write it to attack the code itself, not the idea behind it.
+avoid	adjudicating-findings	debugging	I have patched the same function twice and the test still fails. Work out what is actually going on before I touch it again.
+avoid	sizing-a-change	design-review	There is a spec for a plugin layer that already needs three packages and a registry before a line of code exists. Is it over-built?
+avoid	parallel-work	debugging	One of the three background jobs I started earlier reported a failure and the other two finished fine. Why did that one break?
+avoid	authoring-skills	auditing-skills	This skill is meant to fire on exactly this prompt and it does not. Is the trigger wording the problem, or something else?
+avoid	auditing-skills	authoring-skills	Write a brand-new skill for dependency triage from scratch: name, description frontmatter, body.
+avoid	capturing-lessons	authoring-skills	We already agreed this lesson is worth keeping and it is written down; help me phrase the description so it gets noticed.
