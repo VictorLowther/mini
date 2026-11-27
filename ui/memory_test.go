@@ -15,21 +15,29 @@ package ui
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/test"
 	"fyne.io/fyne/v2/widget"
 
+	"uuid"
+
 	"github.com/VictorLowther/mini/agent"
 	"github.com/VictorLowther/mini/env"
+	"github.com/VictorLowther/mini/job"
 	"github.com/VictorLowther/mini/memory"
 	"github.com/VictorLowther/mini/model"
+	"github.com/VictorLowther/mini/session"
 )
 
 // memoryLoop is a loop whose session has a project memory rooted at a temp dir holding the
@@ -626,5 +634,148 @@ func TestMemoryReportSurfacesAnUnreadableFile(t *testing.T) {
 	}
 	if !strings.Contains(got, "warning:") {
 		t.Errorf("an unreadable learned.md was reported as if it were an empty one:\n%s", got)
+	}
+}
+
+// --- the window's consolidate door ---
+
+// uiSpawner answers Spawn with a real job that writes a canned report, so the window's
+// consolidation path runs against a real registry and the real Loop.ConsolidateMemory.
+type uiSpawner struct {
+	jm     *job.Manager
+	report string
+	result job.Result
+}
+
+func (f *uiSpawner) Spawn(_ context.Context, req agent.SpawnRequest) (agent.SpawnReply, error) {
+	report, res := f.report, f.result
+	if res.ExitCode == nil && res.Reason == "" {
+		code := 0
+		res.ExitCode = &code
+	}
+	run, err := f.jm.Start(job.Spec{
+		Kind: session.KindSubagent, Label: req.Name, Command: "subagent " + req.Name,
+		Run: func(_ context.Context, out io.Writer) job.Result {
+			fmt.Fprint(out, report)
+			return res
+		},
+	})
+	if err != nil {
+		return agent.SpawnReply{}, err
+	}
+	return agent.SpawnReply{JobID: run.ID(), OutputPath: run.OutputPath(), Name: req.Name}, nil
+}
+
+func (f *uiSpawner) Send(context.Context, string, string) error {
+	return errors.New("uiSpawner.Send: not used here")
+}
+
+// consolidateGUI wires a session that can actually consolidate: real store, real job
+// registry, real Memory, per the pattern wake_test.go establishes.
+func consolidateGUI(t *testing.T, report string) (*guiPane, string) {
+	t.Helper()
+	l, root := memoryLoop(t, "- a lesson the corpus holds\n", "the summary that was there\n")
+	dir := t.TempDir()
+	st, err := session.Open(filepath.Join(dir, "sessions.db"), filepath.Join(dir, "tcr"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess, err := st.Create(session.Row{ID: uuid.NewV7(), Workdir: dir, Project: dir, ModelName: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	jm := &job.Manager{Session: sess, Local: &env.Local{Timeout: 10 * time.Second},
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	l.Jobs = jm
+	l.Spawner = &uiSpawner{jm: jm, report: report}
+	t.Cleanup(func() { jm.KillAll(); st.Close() })
+	return newGUIForTest(t, l.Cfg, l), root
+}
+
+// pressConsolidate reaches the command the only way a window user can: through the menu
+// item the shell builds. Asserting on `consolidateMemory` being callable would not catch
+// the item never being wired to it, which is the failure this test exists for.
+func pressConsolidate(t *testing.T, p *guiPane) {
+	t.Helper()
+	var session2 *fyne.Menu
+	for _, top := range p.sh.menus().Items {
+		if top.Label == "Session" {
+			session2 = top
+		}
+	}
+	if session2 == nil {
+		t.Fatal("no Session menu")
+	}
+	mem := findMenuItem(session2.Items, "Memory")
+	if mem == nil || mem.ChildMenu == nil {
+		t.Fatal("no Session ▸ Memory submenu")
+	}
+	item := findMenuItem(mem.ChildMenu.Items, "Consolidate the summary now")
+	if item == nil {
+		t.Fatal("Session ▸ Memory ▸ Consolidate the summary now is missing")
+	}
+	if item.Action == nil {
+		t.Fatal("the consolidate item has no action")
+	}
+	p.do(func() { item.Action() })
+}
+
+// waitForNote reads the transcript until a line appears, or fails.
+func waitForNote(t *testing.T, p *guiPane, want string) string {
+	t.Helper()
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		got := p.transcript() // drains the post queue, which is what delivers the note
+		if strings.Contains(got, want) {
+			return got
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no %q in the transcript after 20s:\n%s", want, got)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// TestWindowConsolidateAdoptsThroughTheWriter is the desktop half of the consolidate claim.
+//
+// It asserts the file's bytes, because the window's promise is a write: the new summary is
+// on disk, learned.md is not, and the transcript says it lands next session. Nothing here
+// mocked the adoption - Loop.ConsolidateMemory, memory.WriteSummary and job.Manager are the
+// production ones.
+func TestWindowConsolidateAdoptsThroughTheWriter(t *testing.T) {
+	p, root := consolidateGUI(t, "the summary as consolidated\n")
+	pressConsolidate(t, p)
+	// "rewritten", not "written": the fixture has a previous summary, which is the
+	// branch adoptedVerb picks, and the verb is the only thing in the note saying
+	// what happened to the document that was already there.
+	waitForNote(t, p, memory.SummaryFile+" rewritten")
+
+	b, err := os.ReadFile(filepath.Join(root, memory.SummaryFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), "the summary as consolidated") {
+		t.Errorf("summary.md = %q, want the adopted report", b)
+	}
+	if got := learnedOnDisk(t, root); !strings.Contains(got, "a lesson the corpus holds") {
+		t.Errorf("learned.md was disturbed by a consolidation: %q", got)
+	}
+}
+
+// TestWindowConsolidateReportsNothingHappening is §9.4's rule at the desktop door: a pass
+// that produced nothing must be reported as producing nothing, and the old summary must
+// survive. This is the test the first probe round did NOT run - its anchor matched an
+// earlier, different line, so it reported the remember path as covering this one.
+func TestWindowConsolidateReportsNothingHappening(t *testing.T) {
+	p, root := consolidateGUI(t, "")
+	pressConsolidate(t, p)
+	waitForNote(t, p, "consolidation wrote nothing")
+
+	b, err := os.ReadFile(filepath.Join(root, memory.SummaryFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), "the summary that was there") {
+		t.Errorf("an empty pass changed summary.md: %q", b)
 	}
 }
