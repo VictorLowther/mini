@@ -376,3 +376,39 @@ func TestWrittenFileStaysEditableLineByLine(t *testing.T) {
 		t.Errorf("round trip changed the line:\n got %q\nwant %q", got, lines[1])
 	}
 }
+
+func TestRememberNeverOpensTheHumanFileForWriting(t *testing.T) {
+	// Red if writeFileAtomic stops renaming and writes in place - the difference is the
+	// whole reason it exists. A crash halfway through an in-place rewrite leaves a truncated
+	// learned.md, and there is no copy left to recover; a crash before the rename leaves the
+	// file the human had.
+	//
+	// The observable is the inode, not the bytes: a hard link to the file points at the old
+	// inode, so after an atomic replacement the link still reads the previous contents, and
+	// after an in-place rewrite it reads the new ones. That is the crash, made inspectable
+	// without killing the process mid-syscall.
+	dir := t.TempDir()
+	path := filepath.Join(dir, LearnedFile)
+	if err := os.WriteFile(path, []byte("- the bytes that were there first\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "inode-probe")
+	if err := os.Link(path, link); err != nil {
+		t.Skipf("no hard links on this platform: %v", err)
+	}
+	if _, err := Load(dir).Remember("a new lesson", ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := mustRead(t, link); got != "- the bytes that were there first\n" {
+		t.Errorf("the previous inode was modified in place, so a crash mid-write destroys the old file; the link now reads %q", got)
+	}
+	if got := mustRead(t, path); got != "- a new lesson\n- the bytes that were there first\n" {
+		t.Errorf("the visible file did not get the new lesson: %q", got)
+	}
+	// And nothing extra was left next to either name.
+	if entries, err := os.ReadDir(dir); err != nil {
+		t.Fatal(err)
+	} else if len(entries) != 2 {
+		t.Errorf("the memory root holds %d entries after one write, want the lesson file and the probe", len(entries))
+	}
+}

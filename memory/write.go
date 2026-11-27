@@ -219,17 +219,19 @@ func insertLesson(text string, lesson Lesson) (out string, count int, evicted []
 
 	// The cap, counted (§9.2 item 1). Eviction takes the bottom-most bullets, which in a
 	// newest-first file are the oldest, and hands them back rather than dropping them.
-	for bullets > MaxLessons {
-		for i := len(lines) - 1; i >= 0; i-- {
-			if !isLesson[i] {
-				continue
-			}
-			evicted = append(evicted, parseLessonLine(lines[i]))
-			lines = append(lines[:i], lines[i+1:]...)
-			isLesson = append(isLesson[:i], isLesson[i+1:]...)
-			bullets--
-			break
+	//
+	// The scan is bounded by the scan itself, not by the outer condition: bullets >
+	// MaxLessons implies a lesson exists, but if that invariant were ever broken by a change
+	// here the loop above would spin forever with the process holding a half-built file, and
+	// a hang in the path that writes a human's memory is a worse failure than a wrong one.
+	for i := len(lines) - 1; i >= 0 && bullets > MaxLessons; i-- {
+		if !isLesson[i] {
+			continue
 		}
+		evicted = append(evicted, parseLessonLine(lines[i]))
+		lines = append(lines[:i], lines[i+1:]...)
+		isLesson = append(isLesson[:i], isLesson[i+1:]...)
+		bullets--
 	}
 	out = strings.Join(lines, "\n")
 	// A text file ends with a newline. The one case where this adds a byte the file did not
