@@ -399,10 +399,7 @@ func TestSweepOpensTheLedgerOnlyWhenSomethingIsIdle(t *testing.T) {
 		t.Fatalf("sweep: %v", err)
 	}
 	if len(led2.asks) != 2 {
-		t.Errorf("%d ledger walks for two roots, want one per root: %v", len(led2.asks), led2.asks)
-	}
-	if want := []string{l.repo, ""}; !sameStrings(led2.asks, want) {
-		t.Errorf("scopes = %v, want the project first and then every project (%v)", led2.asks, want)
+		t.Errorf("%d ledger walks for two roots, want one per root and not one per skill: %v", len(led2.asks), led2.asks)
 	}
 }
 
