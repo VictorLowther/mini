@@ -366,6 +366,72 @@ func TestSweepOpensTheLedgerOnlyWhenSomethingIsIdle(t *testing.T) {
 	}
 }
 
+// TestSweepAgesEachRootAgainstItsOwnLedgerScope is the one behavioural difference between
+// the two agent roots. A project's learned root is only in that project's catalog, so its
+// reads are only ever in that project's rows; the general root is in every catalog, and
+// §7.10 says per-project aging there "would archive a skill that another project reads
+// daily". So the sweep must ask narrowly for one root and widely for the other, and a
+// scope that came out the same for both is a skill in the general root aging on one
+// checkout's history.
+//
+// Red on: Aging.scope returning one constant for both roots.
+func TestSweepAgesEachRootAgainstItsOwnLedgerScope(t *testing.T) {
+	l := newLayout(t)
+	general := mark(t, l.generalRoot, "own", "own")
+	project := mark(t, l.projectRoot, "own-project", "own-project")
+	for _, d := range []string{general, project} {
+		aged(t, d, 200*day)
+	}
+	now := time.Now()
+	// Each skill was read only where its own root's query looks.
+	led := &fakeLedger{rowsByProject: map[string][]ReadCall{
+		l.repo: {readRow(filepath.Join(project, FileName), now.Add(-1*day))},
+		"":     {readRow(filepath.Join(general, FileName), now.Add(-1*day))},
+	}}
+	res, err := l.scan().SweepAged(Aging{Learned: l.learned, TTL: 90 * day, Now: now, Ledger: led.walk})
+	if err != nil {
+		t.Fatalf("sweep: %v", err)
+	}
+	if !res.Empty() {
+		t.Errorf("both skills were read inside their own scope, yet %+v moved", res.Archived)
+	}
+	if !sameStrings(led.asks, []string{l.repo, ""}) {
+		t.Errorf("scopes asked = %v, want the project for its own root and then every project (%v)",
+			led.asks, []string{l.repo, ""})
+	}
+
+	// Swap the evidence: a read recorded only in *another* project's rows does not
+	// reach the project-scoped query, so that skill ages - while the general root,
+	// queried with every project, still finds its read.
+	led2 := &fakeLedger{rowsByProject: map[string][]ReadCall{
+		"": {readRow(filepath.Join(general, FileName), now.Add(-1*day))},
+	}}
+	res2, err := l.scan().SweepAged(Aging{Learned: l.learned, TTL: 90 * day, Now: now, Ledger: led2.walk})
+	if err != nil {
+		t.Fatalf("sweep: %v", err)
+	}
+	if len(res2.Archived) != 1 || res2.Archived[0].From != project {
+		t.Fatalf("archived %+v, want only the project-scoped skill", res2.Archived)
+	}
+
+	// And a run with no project - which Roots() answers with no project root at all -
+	// must not narrow the general root's query to nothing.
+	l2 := newLayout(t)
+	only := mark(t, l2.generalRoot, "own", "own")
+	aged(t, only, 200*day)
+	noProject := l2.scan()
+	res3, err := noProject.SweepAged(Aging{
+		Learned: Learned{StateDir: l2.state}, TTL: 90 * day, Now: now,
+		Ledger: scopedLedger(map[string][]ReadCall{"": {readRow(filepath.Join(only, FileName), now.Add(-1*day))}}),
+	})
+	if err != nil {
+		t.Fatalf("sweep: %v", err)
+	}
+	if !res3.Empty() {
+		t.Errorf("a project-less run narrowed the general root's query and archived a read skill: %+v", res3.Archived)
+	}
+}
+
 // TestSweepMovesNothingWhenTheLedgerFails is the direction-of-error rule. Partial evidence
 // is the false-miss direction, and a false miss renames a live skill out of the catalog;
 // an extra pass with no evidence keeps a dead skill advertised, which is merely untidy.

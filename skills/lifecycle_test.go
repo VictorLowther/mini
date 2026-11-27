@@ -119,11 +119,15 @@ func agedDirOnly(t *testing.T, dir string, ago time.Duration) {
 // The real agreement between these rows and the matcher is session's own test
 // (TestWalkToolCallsFeedsTheSkillsMatcher); skills cannot import session, so what is
 // faked here is the store and what is reused for real is Skill.credits.
+// rowsByProject, when set, is consulted instead of rows: the sweep asks for one scope per
+// learned root, and a ledger that answers the same rows whichever scope it is given cannot
+// tell those two asks apart.
 type fakeLedger struct {
-	rows    []ReadCall
-	walkErr error
-	asks    []string // the project scope of each walk, in the order they ran
-	since   []time.Time
+	rows          []ReadCall
+	rowsByProject map[string][]ReadCall
+	walkErr       error
+	asks          []string // the project scope of each walk, in the order they ran
+	since         []time.Time
 }
 
 func (f *fakeLedger) walk(project string, since time.Time, fn func(ReadCall) error) error {
@@ -132,7 +136,11 @@ func (f *fakeLedger) walk(project string, since time.Time, fn func(ReadCall) err
 	if f.walkErr != nil {
 		return f.walkErr
 	}
-	for _, rc := range f.rows {
+	rows := f.rows
+	if f.rowsByProject != nil {
+		rows = f.rowsByProject[project]
+	}
+	for _, rc := range rows {
 		if err := fn(rc); err != nil {
 			return err
 		}
@@ -144,6 +152,13 @@ func (f *fakeLedger) walk(project string, since time.Time, fn func(ReadCall) err
 // the sweep asked for; the struct stays available for the ones that do.
 func rowsLedger(rows ...ReadCall) ReadLedger {
 	f := &fakeLedger{rows: rows}
+	return f.walk
+}
+
+// scopedLedger answers each project scope with its own rows, and "" is the every-project
+// query §7.10 asks for on the general root.
+func scopedLedger(rowsByProject map[string][]ReadCall) ReadLedger {
+	f := &fakeLedger{rowsByProject: rowsByProject}
 	return f.walk
 }
 
