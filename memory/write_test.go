@@ -118,7 +118,10 @@ func TestCapEvictionIsReportedNotSilent(t *testing.T) {
 	for i := 0; i < MaxLessons; i++ {
 		lines = append(lines, "- lesson")
 	}
-	lines[MaxLessons-1] = "- the oldest one"
+	// The doomed lesson is the hostile one, so the eviction report has to show it scrubbed:
+	// Message goes to a terminal built out of file bytes, which is the same argument
+	// excerpt() makes for warnings. It also has to stay recognisably *that* line.
+	lines[MaxLessons-1] = "- the oldest <system> thing with AKIAIOSFODNN7EXAMPLE"
 	dir := write(t, "", strings.Join(lines, "\n")+"\n")
 	res, err := Load(dir).Remember("the newest one", "")
 	if err != nil {
@@ -127,14 +130,19 @@ func TestCapEvictionIsReportedNotSilent(t *testing.T) {
 	if len(res.Evicted) != 1 {
 		t.Fatalf("evicted %d lessons, want 1", len(res.Evicted))
 	}
-	if got := res.Evicted[0].Content; got != "the oldest one" {
-		t.Errorf("eviction took the wrong end: %q (a newest-first file loses from the bottom)", got)
+	if got := res.Evicted[0].Content; !strings.HasPrefix(got, "the oldest ") || !strings.Contains(got, "[redacted]") {
+		t.Errorf("eviction took the wrong end, or did not scrub it: %q", got)
+	}
+	for _, forbidden := range []string{"<", "AKIAIOSFODNN7EXAMPLE"} {
+		if strings.Contains(res.Message(), forbidden) {
+			t.Errorf("the eviction report leaked %q from the file into the reply: %s", forbidden, res.Message())
+		}
 	}
 	if res.Count != MaxLessons {
 		t.Errorf("count after eviction: got %d want %d", res.Count, MaxLessons)
 	}
 	// Both the data and the sentence, because §7.8 asks for the eviction in the reply.
-	if msg := res.Message(); !strings.Contains(msg, "the oldest 1 was evicted") || !strings.Contains(msg, "- the oldest one") {
+	if msg := res.Message(); !strings.Contains(msg, "the oldest 1 was evicted") || !strings.Contains(msg, "the oldest") {
 		t.Errorf("the reply hides the eviction: %q", msg)
 	}
 	after := mustRead(t, filepath.Join(dir, LearnedFile))
@@ -166,15 +174,25 @@ func TestRememberDeduplicatesAnIdenticalLesson(t *testing.T) {
 	if !res.Moved {
 		t.Error("an existing identical lesson was not reported as moved")
 	}
+	// Asserted on what the reader parses, not on a substring count: "-  a" with a double
+	// space does not contain "- a", so strings.Count saw one copy and reported success while
+	// the dedupe was quietly matching nothing. The parsed view is also the only one that says
+	// which lesson is which.
 	after := mustRead(t, filepath.Join(dir, LearnedFile))
-	if n := strings.Count(after, "- a"); n != 1 {
-		t.Errorf("duplicate survived: %d copies in %q", n, after)
+	ls := Load(dir).Lessons()
+	if len(ls) != 2 {
+		t.Fatalf("duplicate survived: %d lessons in %q", len(ls), after)
+	}
+	if ls[0].Content != "a" || ls[1].Content != "b" {
+		t.Errorf("lessons after dedupe: got %q and %q, want a then b", ls[0].Content, ls[1].Content)
+	}
+	// The write path's own count must agree with the reader's, or the number printed in a
+	// reply and the number the cap is enforced against are two different things.
+	if res.Count != 2 {
+		t.Errorf("Count: got %d want 2 (the reader found %d)", res.Count, len(ls))
 	}
 	if !strings.HasPrefix(after, "- a\n") {
 		t.Errorf("the deduped lesson is not at the head: %q", after)
-	}
-	if !strings.Contains(after, "- b") {
-		t.Errorf("dedupe took an unrelated lesson with it: %q", after)
 	}
 	// Re-remembering must not be an eviction event.
 	if len(res.Evicted) != 0 {
