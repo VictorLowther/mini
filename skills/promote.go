@@ -112,15 +112,13 @@ func (s *Set) Promote(l Learned, name string) (*Promotion, error) {
 		return nil, err
 	}
 	if !sk.AgentAuthored() {
-		// A marker in a human root means something wrote outside its roots, which parse
-		// already warns about; a file without the marker in an agent root means a human is
-		// using the directory mini writes into. AgentAuthored collapses both to "no", and
-		// a message that cannot tell them apart sends the human looking for the wrong one.
-		why := fmt.Sprintf("%s does not claim %s, so mini will not move a file it did not write", sk.Dir, LearnedMarker)
-		if agentWrote(sk) {
-			why = fmt.Sprintf("it claims %s but sits in %s, which is not an agent root", LearnedMarker, sk.Root)
-		}
-		return nil, fmt.Errorf("skills: promote %q: %s", name, why)
+		// learnedIn only answers from this project's learned root, so Origin is settled
+		// and AgentAuthored can only be failing on the file: a human is using the
+		// directory mini writes into. The other half of the disagreement - the marker in a
+		// human root - never reaches here, because the lookup reports which root the file
+		// is actually in, which is the better sentence for it anyway.
+		return nil, fmt.Errorf("skills: promote %q: %s does not claim %s, so mini will not move a file it did not write",
+			name, sk.Dir, LearnedMarker)
 	}
 
 	dst := l.Root()
@@ -210,15 +208,14 @@ func (s *Set) learnedIn(l Learned, name string) (*Skill, error) {
 		// between "already global", "that one is yours, human" and "there is no such
 		// skill" is the whole of what they can do next.
 		if other := s.anyNamed(name); other != nil {
-			switch other.Root {
-			case l.Root():
+			if other.Root == l.Root() {
 				return nil, fmt.Errorf("skills: promote %q: it is already in the general learned root, at %s. Nothing was moved", name, other.Dir)
-			case root:
-				// unreachable: this is the branch that found nothing here
-			default:
-				return nil, fmt.Errorf("skills: promote %q: the name belongs to %s (%s), and mini does not move a file in a human root; the skill it would have to move is the one in %s. Nothing was moved",
-					name, other.Dir, other.Origin, root)
 			}
+			// The §7.10 disagreement: a file carrying mini-learned in a human root
+			// behaves as a human's - never updated, never archived - and that is the
+			// root's answer rather than the file's, so the message names the root.
+			return nil, fmt.Errorf("skills: promote %q: that name belongs to %s (%s). Promote moves a skill out of %s, and mini does not move files in a human root. Nothing was moved",
+				name, other.Dir, other.Origin, root)
 		}
 		return nil, fmt.Errorf("skills: promote %q: no learned skill of that name in %s. /skills lists what is there; nothing was moved", name, root)
 	default:

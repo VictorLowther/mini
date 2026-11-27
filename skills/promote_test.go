@@ -156,8 +156,8 @@ func TestPromoteRefusesAFileItDidNotWrite(t *testing.T) {
 // it would move a human root's file on the strength of a text claim - Rule 4's isolation
 // line is about the directory, so the claim grants nothing here.
 //
-// Red on: honouring the marker without the root (agentWrote), or resolving a name against
-// the whole scan instead of against the project's learned root.
+// Red on: honouring the file's claim without the root's, or resolving a name against the
+// whole scan instead of against the project's learned root.
 func TestPromoteRefusesAFileInAHumanRoot(t *testing.T) {
 	l := newLayout(t)
 	dir := write(t, l.userRoot, "own", "name: own\ndescription: d\nmetadata: {origin: mini-learned}\n", "the human's own file")

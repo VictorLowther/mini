@@ -91,8 +91,8 @@ func TestSweepArchivesAnIdleLearnedSkillIntoItsOwnRootsSibling(t *testing.T) {
 // else's, and a startup line saying "left X alone, it is not mine" tells the model that a
 // human keeps files in there, which is a fact the sweep has no business publishing.
 //
-// Red on: gating on Origin instead of AgentAuthored, on using agentWrote (the marker
-// without the root) or on listing untouched entries in the report.
+// Red on: gating on Origin alone - the root's answer without the file's - or on listing
+// untouched entries in the report.
 func TestSweepNeverTouchesAHandWrittenSkillInTheLearnedRoot(t *testing.T) {
 	l := newLayout(t)
 	hand := plain(t, l.generalRoot, "helpers", "helpers", "a human's collection, dropped here by hand")
@@ -139,7 +139,8 @@ func TestSweepNeverTouchesAHandWrittenSkillInTheLearnedRoot(t *testing.T) {
 // archived. The shipped root is the worst case to get wrong, since §7.11's installer
 // already refuses to clobber a human's file there.
 //
-// Red on: testing the marker alone (agentWrote), or sweeping every root in the scan.
+// Red on: testing the marker alone instead of AgentAuthored, or sweeping every root the
+// scan was given.
 func TestSweepNeverReachesOutsideTheAgentRoots(t *testing.T) {
 	l := newLayout(t)
 	userMarked := write(t, l.userRoot, "user-own", "name: user-own\ndescription: d\nmetadata: {origin: mini-learned}\n", "user body")
