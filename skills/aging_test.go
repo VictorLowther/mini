@@ -575,6 +575,39 @@ func TestSweepDoesNotOpenTheLedgerForABoundaryEntry(t *testing.T) {
 	}
 }
 
+// TestSweepSaysNothingAboutADirectoryThatVanished covers the race the sweep has with
+// anything else touching the state directory: the scan saw a skill, and by the time the
+// sweep reached it the directory was gone. The entry is neither moved nor mentioned - "I
+// could not find it" is not a fact about anyone's skill, and putting it in the report
+// would tell the human only that mini is confused about a file that is not there - and the
+// sweep still returns no error, because a startup pass that failed over a vanished
+// directory would be able to refuse a session on nothing. The next scan drops it from the
+// catalog by itself, which is where that news belongs.
+//
+// Red on: turning a stat failure into a Refused entry, or into an error return.
+func TestSweepSaysNothingAboutADirectoryThatVanished(t *testing.T) {
+	l := newLayout(t)
+	dir := mark(t, l.generalRoot, "own", "own")
+	aged(t, dir, 200*day)
+	scan := l.scan()
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	res, err := scan.SweepAged(Aging{Learned: l.learned, TTL: 90 * day, Now: time.Now(), Ledger: emptyLedger()})
+	if err != nil {
+		t.Fatalf("a vanished skill failed the sweep: %v", err)
+	}
+	if !res.Empty() {
+		t.Errorf("a vanished skill was reported: archived=%+v refused=%v", res.Archived, res.Refused)
+	}
+	if n := res.Notice(); n != "" {
+		t.Errorf("a vanished skill produced a notice: %q", n)
+	}
+	if advertised(l.scan(), "own") != nil {
+		t.Error("the vanished skill is still advertised by a fresh scan")
+	}
+}
+
 // TestSweepMovesNothingWhenTheLedgerFails is the direction-of-error rule. Partial evidence
 // is the false-miss direction, and a false miss renames a live skill out of the catalog;
 // an extra pass with no evidence keeps a dead skill advertised, which is merely untidy.
