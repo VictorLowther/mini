@@ -124,12 +124,14 @@ func (s *Set) Promote(l Learned, name string) (*Promotion, error) {
 	dst := l.Root()
 	to := filepath.Join(dst, filepath.Base(sk.Dir))
 	if _, err := os.Lstat(to); err == nil {
-		// Lstat rather than leaning on the syscall: os.Rename does refuse every one of
-		// these - EEXIST onto a directory whether empty or full, ENOTDIR onto a file or a
-		// dangling symlink, measured on macOS - so nothing could be clobbered without this
-		// check. What the check buys is the sentence. "moving ...: file exists" names no
-		// path and says nothing about whose copy is which, and this is the refusal a human
-		// has to act on: they have to decide which of two skills keeps the name.
+		// Lstat, not the syscall's error. Measured on macOS, os.Rename refuses every
+		// collision - EEXIST onto a directory whether empty or full, ENOTDIR onto a file
+		// or a dangling symlink - and the source survives all of them, so nothing here
+		// could be clobbered on this platform without the check; POSIX does allow rename
+		// to *replace an empty directory*, which is the one case where the check is doing
+		// real work rather than wording work. What it always buys is the sentence:
+		// "moving ...: file exists" names no path and says nothing about whose copy is
+		// which, and this is the refusal a human has to act on.
 		return nil, fmt.Errorf("skills: promote %q: %s already exists. Nothing was overwritten - rename one of them, or remove the older one, and promote again", name, to)
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, fmt.Errorf("skills: promote %q: cannot check %s: %w", name, to, err)
