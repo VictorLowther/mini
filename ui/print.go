@@ -7,11 +7,14 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
+	"unicode"
 
 	"github.com/VictorLowther/mini/agent"
 	"github.com/VictorLowther/mini/model"
+	"github.com/VictorLowther/mini/skills"
 )
 
 // Print is the headless front end used by --print and whenever stdout is not a
@@ -131,6 +134,96 @@ func (p *Print) Resume(msgs []model.Message, note string) {
 	for _, m := range msgs {
 		p.Message(m)
 	}
+}
+
+// ProjectSkillBanner names the skills that arrived from the checkout, and the
+// root each one came from, so a headless run says what it folded into the
+// model's catalog before the human can see any of it.
+//
+// This line is one of the two things that keep mini's refusal of the
+// project-skill trust gate honest (§7.6). The other half - the catalog
+// labelling every entry with its origin root - reaches the *model*, and a model
+// that has already swallowed the injected instruction is not the party who
+// needs to know. --print is where nothing else shows it: the window at least
+// renders the Skills menu and the transcript, while a headless run prints only
+// the answer. So the attribution goes to the human, on the launch that cannot
+// show them anything else.
+//
+// It goes to w, which the caller passes as stderr, not to p.Out. Two reasons,
+// and the second is the one that matters:
+//
+//   - stdout is the payload. A pipeline that runs `mini -p ... > answer.txt`
+//     treats stdout as the model's words; --print already keeps the version
+//     banner off it (cmd/mini's printBanner discards itself in print mode for
+//     exactly this reason), and a startup note is the same kind of line.
+//   - the lines are *caused* by the checkout. A skill's name is frontmatter its
+//     author wrote, and the parser only rejects path separators in it, so a
+//     name on stdout is a line of the transcript the repository gets to write -
+//     "mini-swe-agent (step 1, $0.00):" is twenty-odd characters of YAML away.
+//     Attribution that can forge the thing it is attached to is worse than none.
+//
+// Saying nothing when the checkout contributed nothing is the whole cost model:
+// the common run stays exactly as long as it was, and the run that did pull
+// instructions from the repository is the only one paying a line for it.
+func (p *Print) ProjectSkillBanner(w io.Writer) {
+	// The set is the session-start scan, not a later rescan: SkillsSet reads the
+	// live value, and nothing has rescanned yet because no turn has run. Asking
+	// the loop rather than the config is deliberate - it is the same guarded
+	// value the system prompt was rendered from, so the banner cannot disagree
+	// with what the model was actually shown.
+	if p.Loop == nil {
+		return
+	}
+	set := p.Loop.SkillsSet()
+	if set.Empty() {
+		return
+	}
+	// Grouped by root and in scan order, which is precedence order: one line per
+	// contributing directory, so the note costs one line per `.agents/skills` the
+	// tree holds (bounded by skills' own ancestor cap) rather than one per skill.
+	// A monorepo shipping forty skills still says it in two lines.
+	var roots []string
+	names := map[string][]string{}
+	for _, sk := range set.All() {
+		// project scope only. The user's own skills, the learned ones and the
+		// builtins the binary shipped are not what arrived from the checkout,
+		// and listing them would bury the one fact the banner exists to state.
+		if sk.Origin != skills.OriginProject {
+			continue
+		}
+		if _, seen := names[sk.Root]; !seen {
+			roots = append(roots, sk.Root)
+		}
+		names[sk.Root] = append(names[sk.Root], bannerToken(sk.Name))
+	}
+	if len(roots) == 0 {
+		return
+	}
+	total := 0
+	for _, r := range roots {
+		total += len(names[r])
+	}
+	noun := "skill"
+	if total != 1 {
+		noun = "skills"
+	}
+	fmt.Fprintf(w, "mini: this checkout supplied %d %s, now in the model's catalog (loaded without asking):\n", total, noun)
+	for _, r := range roots {
+		fmt.Fprintf(w, "  %s: %s\n", bannerToken(r), strings.Join(names[r], ", "))
+	}
+}
+
+// bannerToken quotes a checkout-supplied string only when it has to. A skill
+// name is frontmatter and a root is a directory name, and neither is restricted
+// to printable text by the scanner, so an unquoted control character could end
+// the banner's line and start another one the harness never printed. Ordinary
+// names and paths are left plain: quoting everything would make the one line a
+// human should actually read look like a Go literal.
+func bannerToken(s string) string {
+	if strings.IndexFunc(s, unicode.IsControl) >= 0 {
+		return strconv.Quote(s)
+	}
+	return s
 }
 
 // assistantHeader is the add_messages banner:
