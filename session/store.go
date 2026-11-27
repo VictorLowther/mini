@@ -120,6 +120,21 @@ CREATE TABLE IF NOT EXISTS sessions (
 	ledger            TEXT    NOT NULL DEFAULT '',
 	ledger_peak       INTEGER NOT NULL DEFAULT 0,
 	ledger_peak_items INTEGER NOT NULL DEFAULT 0,
+	-- prompt_version is the shipped prompt revision this session last read, 0 for a
+	-- session that predates the stamp. It exists because the row above it decides
+	-- whether a methodology change can ever reach a long-running conversation:
+	-- constraint 2 replays the STORED system prompt, which is right for a config
+	-- toggle and fatal for a loop rewrite, since the sessions that most need the
+	-- new habit are the ones already carrying an old one (docs/skills-memory-survey.md
+	-- §12.5). A resume re-renders when this differs from agent.PromptVersion and
+	-- not otherwise, so flipping agent.builtin_skills still cannot silently move a
+	-- session from one arm of a comparison to the other.
+	--
+	-- 0 rather than 1 as the default is the rollout, not a gap: every database
+	-- written before this column existed differs from the current revision, so the
+	-- first resume of every existing session re-renders once and lands on the
+	-- current prompt. After that it is stable again.
+	prompt_version  INTEGER NOT NULL DEFAULT 0,
 	created_at  INTEGER NOT NULL,
 	updated_at  INTEGER NOT NULL
 );
@@ -360,6 +375,10 @@ func Open(path, tcrBase string) (*Store, error) {
 		return nil, err
 	}
 	if err := migrateSessionLedger(db); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if err := migrateSessionPromptVersion(db); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -648,8 +667,11 @@ type Row struct {
 	// when no window is showing it. See the schema note: it is memory, not a
 	// lock, and a stale nonzero after a crash is the point of it.
 	ShownOrder int
-	CreatedAt  int64
-	UpdatedAt  int64
+	// PromptVersion is the revision of the shipped prompt this session last read;
+	// 0 means it predates the stamp and will be re-rendered on its next resume.
+	PromptVersion int
+	CreatedAt     int64
+	UpdatedAt     int64
 }
 
 // Session is a Row bound to the store that owns it.
@@ -661,7 +683,7 @@ type Session struct {
 // sessionColumns is the one projection every reader of the table uses, so a new
 // column is added in one place - and scanSession below must gain the matching
 // destination in the same order; that pairing is the whole contract.
-const sessionColumns = "id, parent_id, root_id, kind, title, workdir, project, model, cost, n_calls, exit_status, shown_order, created_at, updated_at"
+const sessionColumns = "id, parent_id, root_id, kind, title, workdir, project, model, cost, n_calls, exit_status, shown_order, prompt_version, created_at, updated_at"
 
 func scanSession(sc interface{ Scan(dest ...any) error }) (Row, error) {
 	var (
@@ -671,7 +693,7 @@ func scanSession(sc interface{ Scan(dest ...any) error }) (Row, error) {
 	)
 	if err := sc.Scan(&id, &parentID, &r.RootID, &r.Kind, &r.Title,
 		&r.Workdir, &r.Project, &r.ModelName,
-		&r.Cost, &r.NCalls, &r.ExitStatus, &r.ShownOrder, &r.CreatedAt, &r.UpdatedAt); err != nil {
+		&r.Cost, &r.NCalls, &r.ExitStatus, &r.ShownOrder, &r.PromptVersion, &r.CreatedAt, &r.UpdatedAt); err != nil {
 		return Row{}, err
 	}
 	r.ParentID = parentID.String // a NULL parent - a top-level session - reads ""
@@ -1222,4 +1244,46 @@ func privateSiblings(path string) {
 		}
 		slog.Info("session store mode corrected", "path", p)
 	}
+}
+
+// migrateSessionPromptVersion adds the prompt revision column to a sessions table
+// that predates it, and the default is the whole point.
+//
+// A legacy row lands on 0 rather than on the current revision, which means the
+// first resume of every session that exists re-renders its system prompt once and
+// thereafter tracks the shipped one. That is not a migration cost to be minimised:
+// it is §12.5's rollout mechanism. A methodology change otherwise reaches only
+// conversations started after the binary, which is precisely the set that did not
+// need it, and it makes an A/B comparison meaningless, because a resumed control
+// arm and a resumed treatment arm would differ by transcript accident rather than
+// by design. One cache miss per pre-existing session, once, buys the change the
+// ability to land at all.
+func migrateSessionPromptVersion(db *sql.DB) error {
+	have, err := sessionColumnsPresent(db)
+	if err != nil {
+		return err
+	}
+	if have["prompt_version"] {
+		return nil
+	}
+	if _, err := db.Exec(`ALTER TABLE sessions ADD COLUMN prompt_version INTEGER NOT NULL DEFAULT 0`); err != nil {
+		return fmt.Errorf("session store: add sessions.prompt_version: %w", err)
+	}
+	return nil
+}
+
+// SetPromptVersion records the prompt revision a session has been shown, and moves
+// the cached row with the write so a reader of Row.PromptVersion sees the new value
+// without a re-query.
+//
+// It is a separate statement rather than a term on the turn save because it is true
+// once per resume and the save happens every step: the field records which prompt
+// the conversation is carrying, which is a fact about the session's birth, not about
+// its latest turn.
+func (s *Session) SetPromptVersion(v int) error {
+	if _, err := s.store.db.Exec(`UPDATE sessions SET prompt_version = ? WHERE id = ?`, v, s.Row.ID.String()); err != nil {
+		return fmt.Errorf("session store: set prompt_version: %w", err)
+	}
+	s.Row.PromptVersion = v
+	return nil
 }

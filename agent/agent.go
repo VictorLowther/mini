@@ -1127,6 +1127,97 @@ func announcedSkills(v any) map[string]string {
 // <available_skills> block. It is deliberately small and forgiving: an unparseable block
 // reports "not found" and the caller treats the baseline as the current scan, so the
 // worst case is one redundant notice rather than a wrong catalog.
+// PromptVersion is the revision of the shipped system prompt. Bump it by one in the
+// same commit that changes what the loop tells the model, and nothing else.
+//
+// It exists because of a tension §12.5 names and the plan had not accounted for. A
+// resumed session replays the system prompt stored on its row, deliberately: the
+// database is the source of truth for a conversation already in progress, so that
+// flipping agent.builtin_skills or editing a config tier cannot quietly change what
+// an ongoing session believes it is doing. That is right for configuration and
+// fatal for a methodology change, because the sessions that most need a new habit
+// are the long ones already carrying an old prompt, and a rollout that reaches only
+// conversations nobody has started yet is not a rollout.
+//
+// So the two are separated by a number a human increments. Same revision means keep
+// the stored prompt, and an A/B arm stays the arm it was born as; different revision
+// means the shipped loop text moved and the session re-renders onto it once.
+//
+// The bump is enforced rather than remembered. agentprompt_test.go pins a digest of
+// the shipped template beside this constant and fails when the template moves without
+// the constant moving with it, which is the same lesson extraction already learned the
+// hard way: a fingerprint over content alone stays current for the wrong reason, and
+// every install made by the old build keeps its old result forever.
+const PromptVersion = 1
+
+// refreshPromptIfStale re-renders a resumed session onto the current prompt revision,
+// and reports whether it did.
+//
+// It replaces the stored system message rather than appending a new one, which is the
+// only edit this design allows to a transcript: history is append-only from inside a
+// turn because every earlier byte is cache prefix, but this runs at the top of Run
+// before a single request has been made, so the one thing invalidated is the prompt
+// cache the session was never going to hit anyway. That is the cost §12.5 accepts -
+// one miss per resumed session, once, per revision.
+//
+// A loop with no session row cannot be stamped, and is left holding the transcript it
+// was handed rather than guessed at: with no row there is nothing to compare against,
+// and "unknown" must not become "re-render", or a headless run built without a store
+// would rewrite its own prompt on every call.
+func (l *Loop) refreshPromptIfStale() (bool, error) {
+	if l.Sess == nil || l.Sess.Row.PromptVersion == PromptVersion {
+		return false, nil
+	}
+	system, err := l.render("system_template", l.Cfg.SystemTemplate)
+	if err != nil {
+		return false, fmt.Errorf("re-rendering the prompt of a resumed session: %w", err)
+	}
+	msgs := l.Messages()
+	replaced := false
+	for i, m := range msgs {
+		if role, _ := m["role"].(string); role == "system" {
+			// A copy, not a mutation of the map handed in: the caller may still be
+			// holding the history it loaded, and a resumed transcript is shared with
+			// the view that painted it before the first turn ran.
+			fresh := model.Message{"role": "system", "content": system}
+			for k, v := range m {
+				if k == "content" || k == "role" {
+					continue
+				}
+				fresh[k] = v
+			}
+			msgs[i] = fresh
+			replaced = true
+			break
+		}
+	}
+	if !replaced {
+		msgs = append([]model.Message{{"role": "system", "content": system}}, msgs...)
+	}
+	l.setHistory(msgs)
+	was := l.Sess.Row.PromptVersion
+	if err := l.Sess.SetPromptVersion(PromptVersion); err != nil {
+		return false, err
+	}
+	l.logger().Info("resumed session moved onto the current prompt revision",
+		"from_stored", was, "to", PromptVersion)
+	return true, nil
+}
+
+// stampPromptVersion records the revision a brand-new session just rendered, so the
+// next resume of it is a comparison and not a surprise. Best-effort by design: a run
+// with nowhere to write still has the right prompt for its own lifetime, and failing
+// a conversation because its row could not be annotated trades a certain break for an
+// uncertain one.
+func (l *Loop) stampPromptVersion() {
+	if l.Sess == nil {
+		return
+	}
+	if err := l.Sess.SetPromptVersion(PromptVersion); err != nil {
+		l.logger().Error("could not stamp the prompt revision; this session will re-render on resume", "err", err)
+	}
+}
+
 func parseAdvertisedSkills(prompt string) (map[string]string, bool) {
 	start := strings.Index(prompt, "<available_skills>")
 	if start < 0 {
@@ -2113,6 +2204,16 @@ func (l *Loop) Run(ctx context.Context, task string, kwargs ...map[string]any) (
 		if task != "" {
 			l.addMessages(l.taskMessage(task))
 		}
+		// A session that predates the current prompt revision is brought onto it
+		// here, before anything else reads the prompt. The order is load-bearing:
+		// the diff base below is taken from advertisedBaseline, which reads the
+		// system message this replaces. Re-rendering after that line would make
+		// the base describe a prompt the history no longer holds, and every
+		// revision bump would re-announce the whole catalog - the exact spam
+		// commit 4950cee removed, reinstated on a schedule.
+		if _, err := l.refreshPromptIfStale(); err != nil {
+			return nil, err
+		}
 	} else {
 		system, err := l.render("system_template", l.Cfg.SystemTemplate)
 		if err != nil {
@@ -2122,6 +2223,7 @@ func (l *Loop) Run(ctx context.Context, task string, kwargs ...map[string]any) (
 			model.Message{"role": "system", "content": system},
 			l.taskMessage(task),
 		)
+		l.stampPromptVersion()
 	}
 
 	// The skill diff base is taken from the prompt the model is about to read,

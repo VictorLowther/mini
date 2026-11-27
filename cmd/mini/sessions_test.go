@@ -371,12 +371,21 @@ func TestResumeAfterMidCommandCrash(t *testing.T) {
 		t.Fatal("the resumed run never queried the model")
 	}
 	first := wire[0]
-	// The sixth message is the skills notice, not a second task. The seeded prompt
-	// above says "sys" and carries no <available_skills> block, so as far as that
-	// session knows it was never shown a catalog, and mini now ships one: the loop
-	// appends what appeared. It fires on the first resume only - see
-	// TestResumeAnnouncesNewSkillsOnce - so this list does not grow with resumes.
-	want := []string{"system", "user", "assistant", "tool", "user", "user"}
+	// Five messages, where this fixture once asked for six. The sixth was the
+	// skills notice, and it fired because the seeded prompt above says "sys" and
+	// carries no <available_skills> block: as far as that session knew it had never
+	// been shown a catalog, and mini now ships one, so the loop appended what
+	// appeared.
+	//
+	// It no longer fires, for a reason worth keeping straight. The row was created
+	// before agent.PromptVersion existed, so it reads revision 0, and a resume onto
+	// a newer revision re-renders the prompt before the diff base is taken - so the
+	// transcript the model is sent does carry the catalog, and re-announcing it
+	// would be the spam commit 4950cee removed. The notice path itself is unchanged
+	// and still covered: TestResumeAnnouncesNewSkillsOnce exercises a session that
+	// stays within one revision, where the stored prompt wins and a skill added
+	// after it was rendered still has to be announced.
+	want := []string{"system", "user", "assistant", "tool", "user"}
 	if len(first) != len(want) {
 		t.Fatalf("resumed request roles = %v, want %v", first, want)
 	}
