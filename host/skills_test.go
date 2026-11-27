@@ -63,12 +63,20 @@ func TestOpenAttachesTheDiscoveredSkills(t *testing.T) {
 	if w := s.Loop.Skills.Warnings(); len(w) != 0 {
 		t.Errorf("a clean tree reported warnings: %v", w)
 	}
-	// The tripwire. User scope is resolved against HOME, so a count above one
-	// means this test just read the developer's real ~/.agents/skills: it would
+	// The tripwire. User scope is resolved against HOME, so a skill from outside
+	// this fixture means the test is measuring the developer's machine: it would
 	// still pass its own assertions, which is what makes the mistake worth
-	// catching by number rather than by inspection.
-	if n := len(s.Loop.Skills.All()); n != 1 {
-		t.Errorf("found %d skills where the fixture installed 1 — HOME is not sandboxed, so these tests are measuring this machine (see main_test.go)", n)
+	// catching. It checks where a skill came from rather than how many there are,
+	// because shipped builtins are extracted into the state directory too, and a
+	// bare count would go red the day one ships.
+	allowed := map[string]bool{
+		filepath.Dir(skill):      true, // the fixture's own project root
+		skills.BuiltinRoot(base): true, // whatever this binary happens to ship
+	}
+	for _, sk := range s.Loop.Skills.All() {
+		if !allowed[sk.Root] {
+			t.Errorf("skill %q came from %s, outside the fixture — HOME is not sandboxed (see main_test.go)", sk.Name, sk.Root)
+		}
 	}
 }
 
@@ -133,7 +141,46 @@ func TestOpenSurvivesAnUnreadableRoot(t *testing.T) {
 		"agent": map[string]any{"skill_dirs": []any{notADir, filepath.Join(base, "absent"), ""}},
 	})
 	s := openSession(t, p, merged, dir, 0, nil)
-	if s.Loop.Skills == nil || !s.Loop.Skills.Empty() {
-		t.Errorf("expected an empty but usable set, got %v", s.Loop.Skills)
+	if s.Loop.Skills == nil {
+		t.Fatal("Open refused to start over an unusable skills path")
+	}
+	// The claim is that a bad root contributes nothing, not that the catalog is
+	// empty: shipped builtins are in the state directory and belong there.
+	for _, sk := range s.Loop.Skills.All() {
+		if sk.Root == notADir || strings.HasPrefix(sk.Root, filepath.Join(base, "absent")) {
+			t.Errorf("a skill was discovered under an unusable root: %s", sk.Root)
+		}
+	}
+}
+
+// Shipped skills are extracted at process start, not per session: the catalog reads real
+// files, so they have to exist before the first Open, and the GUI creates sessions over
+// and over in one process. This is the wiring test — the installer's own behaviour is
+// covered in skills/embed_test.go, against a fake tree rather than against whatever
+// happens to be committed.
+func TestNewExtractsShippedSkills(t *testing.T) {
+	p, base := newProcess(t)
+	root := skills.BuiltinRoot(base)
+	if _, err := os.Stat(filepath.Join(root, skills.MarkerName)); err != nil {
+		t.Fatalf("host.New left %s uninstalled: %v", root, err)
+	}
+
+	// The directory the installer wrote must be the directory a session scans. If
+	// those two ever disagree, a shipped skill is invisible and nothing says so.
+	s := openSession(t, p, testConfig(t), filepath.Join(base, "repo"), 0, nil)
+	if s.Loop.Skills == nil {
+		t.Fatal("Open left the loop with no skill set")
+	}
+	var scanned bool
+	for _, r := range s.Loop.Skills.Roots() {
+		if r.Dir == root {
+			scanned = true
+			if r.Origin != skills.OriginBuiltin {
+				t.Errorf("extracted root scanned as %q, want %q", r.Origin, skills.OriginBuiltin)
+			}
+		}
+	}
+	if !scanned {
+		t.Errorf("session does not scan %v", s.Loop.Skills.Roots())
 	}
 }

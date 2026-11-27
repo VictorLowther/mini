@@ -144,6 +144,20 @@ func New(store *session.Store, ctx context.Context) *Process {
 	} else if n > 0 {
 		p.logger().Info("removed result directories no session names", "count", n)
 	}
+	// Shipped skills are extracted into the state directory before any session can
+	// build a catalog, because discovery reads the files. Once per process, not per
+	// session: the GUI creates sessions repeatedly and would otherwise pay for a
+	// directory walk on every new conversation, and could race itself.
+	//
+	// Failures are warnings for the same reason the sweeps above are: a preference
+	// layer must never be able to refuse a start.
+	if warns, err := skills.InstallBuiltins(skills.BuiltinRoot(config.StateDir())); err != nil {
+		p.logger().Warn("builtin skill install failed", "err", err)
+	} else {
+		for _, w := range warns {
+			p.logger().Warn("builtin skills: " + w)
+		}
+	}
 	// Session collection runs at the same moment as the other two sweeps, and for
 	// the same reason: process start is when the previous run's state is known to
 	// be stale, and a tool you invoke by opening it has no daemon to hold a

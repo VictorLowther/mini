@@ -142,7 +142,7 @@ func Roots(workdir, project, stateDir, homeDir string, extra []string) []Root {
 			// Shipped content. Its precedence is last on purpose: this directory is
 			// re-extracted from the binary at startup, so it cannot be the place a
 			// user puts an override — the override has to be a file they own.
-			Root{Dir: filepath.Join(stateDir, "skills"), Origin: OriginBuiltin})
+			Root{Dir: BuiltinRoot(stateDir), Origin: OriginBuiltin})
 	}
 	return out
 }

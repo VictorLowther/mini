@@ -335,9 +335,17 @@ it costs. There is no mini skills command and no way to invoke a skill from the
 harness: the menu reads the same transcript the cards are drawn from, so a resumed
 session reports what it did before the restart rather than starting from zero.
 
-Also not built: explicit skill invocation, the extraction of shipped skills into
-~/.mini/skills, and any writer for the learned roots. Those directories are scanned
-today so that adding them changes nothing about discovery.`,
+The shipped skills are extracted into ~/.mini/skills when mini starts, from the copy
+compiled into the binary, and re-extracted whenever the binary changes. Because that
+makes the directory destructive state, mini deletes only the entries its own marker
+recorded as written: a skill you dropped there yourself is left in place and named in
+the startup log, and one that sits on the name of a shipped skill stops the shipped one
+from installing rather than being overwritten. Mini also reports a builtin whose files
+no longer match the shipped bytes — origin comes from the path, so an edited builtin
+would otherwise keep claiming to be the shipped version.
+
+Also not built: explicit skill invocation, and any writer for the learned roots. Those
+directories are scanned today so that adding them changes nothing about discovery.`,
 	},
 	{
 		Name:    "gui",
