@@ -403,6 +403,84 @@ func TestSweepOpensTheLedgerOnlyWhenSomethingIsIdle(t *testing.T) {
 	}
 }
 
+// TestSweepMovesASymlinkAndNotWhatItPointsAt covers the layout skills.go calls deliberate:
+// isDir uses Stat, so a skill directory may be a symlink to somewhere else, and a learned
+// root full of links into a human's own notes tree looks exactly like a learned root full
+// of skills. os.Rename moves the link and leaves the target, so nothing the human wrote
+// outside the agent's roots is destroyed or relocated by a sweep - which is the property
+// this file's whole marker rule is protecting, arriving by a different route than the one
+// the marker guards.
+//
+// Red on: walking into sk.Dir and moving its contents, or deleting the target.
+func TestSweepMovesASymlinkAndNotWhatItPointsAt(t *testing.T) {
+	l := newLayout(t)
+	target := filepath.Join(l.home, "my-notes", "shared-skill")
+	if err := os.MkdirAll(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const body = "---\nname: shared\ndescription: d\nmetadata: {origin: mini-learned}\n---\n\nthe human's file\n"
+	if err := os.WriteFile(filepath.Join(target, FileName), []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(l.generalRoot, "shared")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-200 * day)
+	for _, p := range []string{target, filepath.Join(target, FileName), link} {
+		if err := os.Chtimes(p, old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	res, err := l.scan().SweepAged(Aging{Learned: l.learned, TTL: 90 * day, Now: time.Now(), Ledger: emptyLedger()})
+	if err != nil {
+		t.Fatalf("sweep: %v", err)
+	}
+	if len(res.Archived) != 1 {
+		t.Fatalf("archived %+v, want the link", res.Archived)
+	}
+	if b, err := os.ReadFile(filepath.Join(target, FileName)); err != nil || string(b) != body {
+		t.Errorf("the human's file outside the agent's roots changed (%q, %v)", b, err)
+	}
+	to := res.Archived[0].To
+	if st, err := os.Lstat(to); err != nil {
+		t.Fatalf("the link did not arrive in the archive: %v", err)
+	} else if st.Mode()&os.ModeSymlink == 0 {
+		t.Errorf("%s is %v, want the symlink that was moved", to, st.Mode())
+	}
+	if _, err := os.Lstat(link); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the learned root still holds the link: %v", err)
+	}
+}
+
+// TestSweepRefusesWhenTheArchiveIsAFile is the same refusal the promotion makes, on the
+// other half of the operation: a plain file named skills-archived where the sibling should
+// be is not something the sweep may resolve by deleting it. The skill stays advertised and
+// the refusal is reported, because a sweep that failed on one root still reports the other.
+//
+// Red on: treating a MkdirAll or rename failure as fatal, or as silence.
+func TestSweepRefusesWhenTheArchiveIsAFile(t *testing.T) {
+	l := newLayout(t)
+	dir := mark(t, l.generalRoot, "own", "own")
+	aged(t, dir, 200*day)
+	if err := os.WriteFile(ArchivedRoot(l.generalRoot), []byte("not a directory"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res, err := l.scan().SweepAged(Aging{Learned: l.learned, TTL: 90 * day, Now: time.Now(), Ledger: emptyLedger()})
+	if err != nil {
+		t.Fatalf("a sweep that cannot write its archive should report, not fail: %v", err)
+	}
+	if len(res.Archived) != 0 || len(res.Refused) != 1 {
+		t.Fatalf("archived %+v refused %v", res.Archived, res.Refused)
+	}
+	if _, err := os.Stat(filepath.Join(dir, FileName)); err != nil {
+		t.Errorf("the skill was moved or removed anyway: %v", err)
+	}
+	if !strings.Contains(res.Notice(), "not archived") {
+		t.Errorf("the notice hides the failure: %q", res.Notice())
+	}
+}
+
 // TestSweepAgesEachRootAgainstItsOwnLedgerScope is the one behavioural difference between
 // the two agent roots. A project's learned root is only in that project's catalog, so its
 // reads are only ever in that project's rows; the general root is in every catalog, and
@@ -466,6 +544,34 @@ func TestSweepAgesEachRootAgainstItsOwnLedgerScope(t *testing.T) {
 	}
 	if !res3.Empty() {
 		t.Errorf("a project-less run narrowed the general root's query and archived a read skill: %+v", res3.Archived)
+	}
+}
+
+// TestSweepDoesNotOpenTheLedgerForABoundaryEntry makes the gate in front of the walk
+// observable. An entry whose own files are exactly the TTL old cannot be archived - the
+// decision after the walk needs evidence strictly older than the cutoff, and the entry's
+// activity is at least its directory - so opening the ledger for it is pure cost. A gate
+// one nanosecond looser than the decision pays that cost on every start for a skill that
+// is about to be archived anyway, and no behavioural assertion can see it: the decision
+// re-checks the same instant and keeps the entry either way. Only the walk count can.
+//
+// Red on: comparing the gate with <= instead of <, which every age assertion survives.
+func TestSweepDoesNotOpenTheLedgerForABoundaryEntry(t *testing.T) {
+	now := time.Now()
+	l := newLayout(t)
+	dir := mark(t, l.generalRoot, "own", "own")
+	stamp(t, dir, now.Add(-90*day))
+	led := &fakeLedger{}
+	res, err := l.scan().SweepAged(Aging{Learned: l.learned, TTL: 90 * day, Now: now, Ledger: led.walk})
+	if err != nil {
+		t.Fatalf("sweep: %v", err)
+	}
+	if !res.Empty() {
+		t.Errorf("an entry exactly at the cutoff was archived: %+v", res.Archived)
+	}
+	if len(led.asks) != 0 {
+		t.Errorf("a boundary entry cost %d ledger walks (%v): the gate is looser than the decision",
+			len(led.asks), led.asks)
 	}
 }
 

@@ -336,6 +336,46 @@ func TestPromoteRefusesAnAmbiguousName(t *testing.T) {
 	}
 }
 
+// TestPromoteMovesASymlinkAndNotWhatItPointsAt: isDir uses Stat, so a skill directory may
+// be a symlink, and a learned root of links into a human's notes tree is a layout skills.go
+// calls deliberate. The rename moves the link, so promotion never picks up files that were
+// not in the agent's root.
+//
+// Red on: copying the tree, or resolving the link before moving.
+func TestPromoteMovesASymlinkAndNotWhatItPointsAt(t *testing.T) {
+	l := newLayout(t)
+	target := filepath.Join(l.home, "notes", "shared")
+	if err := os.MkdirAll(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const body = "---\nname: shared\ndescription: d\nmetadata: {origin: mini-learned}\n---\n\nthe human's file\n"
+	if err := os.WriteFile(filepath.Join(target, FileName), []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(l.projectRoot, "shared")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	p, err := l.scan().Promote(l.learned, "shared")
+	if err != nil {
+		t.Fatalf("promote: %v", err)
+	}
+	if p.To != filepath.Join(l.generalRoot, "shared") {
+		t.Errorf("moved to %s, want the same link name in the general root", p.To)
+	}
+	if st, err := os.Lstat(p.To); err != nil {
+		t.Fatalf("the link did not arrive: %v", err)
+	} else if st.Mode()&os.ModeSymlink == 0 {
+		t.Errorf("%s is %v, want a symlink", p.To, st.Mode())
+	}
+	if b, err := os.ReadFile(filepath.Join(target, FileName)); err != nil || string(b) != body {
+		t.Errorf("the target outside the agent's roots changed (%q, %v)", b, err)
+	}
+	if _, err := os.Lstat(link); !os.IsNotExist(err) {
+		t.Errorf("the project root still holds the link: %v", err)
+	}
+}
+
 // TestPromotableAgreesWithPromote is the listing contract. The Skills menu offers from
 // this list and the slash command refuses with an error message, so a skill in the one and
 // not the other is either a dead menu item or an unlisted file - and neither shows up as a
