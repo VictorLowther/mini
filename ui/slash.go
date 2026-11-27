@@ -1,11 +1,13 @@
 package ui
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"strings"
 
 	"github.com/VictorLowther/mini/agent"
+	"github.com/VictorLowther/mini/memory"
 	"github.com/VictorLowther/mini/model"
 )
 
@@ -25,23 +27,38 @@ const helpText = `/y to switch to yolo mode (execute LM commands without confirm
 /m to enter multiline comment
 /t to show or hide the model's thinking text
 /compact to summarize the earlier context into a card before the model's next turn
+/remember <text> to add one lesson to this project's learned.md
+/memory to show the memory files and how to edit one
+/memory consolidate to rewrite summary.md from them, using a subagent
 /quit to leave when the agent is ready (empty enter re-asks, never quits)`
 
 // promptLine is the "> " input marker.
 func promptLine() string { return "> " }
 
-// slash applies the /y /c /u /h /m commands to one input line, the way
+// slash applies the /y /c /u /h /m /remember /memory commands to one input line, the way
 // _prompt_and_handle_slash_commands does, and reports whether the caller must
 // re-prompt ("Already in <mode> mode."). cfg.Mode is updated in place.
 //
-// readMore supplies the /m multiline body.
-func slash(cfg *agent.Config, input string, out io.Writer, readMore func() string) (text string, reprompt bool) {
+// readMore supplies the /m multiline body. l is the session whose memory the memory
+// commands write; it is a parameter rather than a field because this function is the
+// whole command line and a test can hand it a loop with no store behind it.
+func slash(ctx context.Context, cfg *agent.Config, l *agent.Loop, input string, out io.Writer, readMore func() string) (text string, reprompt bool) {
 	switch input {
 	case "/m":
 		return readMore(), false
 	case "/h":
 		fmt.Fprintf(out, "Current mode: %s\n%s\n", cfg.Mode, helpText)
 		return "", true
+	}
+	if word, rest, isMem := strings.Cut(input, " "); isMem {
+		switch {
+		case word == "/remember":
+			fmt.Fprintln(out, rememberLine(l, rest))
+			return "", true
+		case word == "/memory":
+			fmt.Fprintln(out, memoryLine(ctx, l, strings.TrimSpace(rest), out))
+			return "", true
+		}
 	}
 	if target, ok := modeCommands[input]; ok {
 		if cfg.Mode == target {
@@ -119,4 +136,61 @@ func firstLine(s string) string {
 		return strings.TrimSpace(s[:i])
 	}
 	return strings.TrimSpace(s)
+}
+
+// rememberLine is /remember's whole output: what memory reported, or why it did not.
+//
+// The Message is printed whole rather than paraphrased. It is the only place a cap
+// eviction, a dedupe or a shortening reaches the human who typed the command, and §9.4's
+// "count, don't drop" is a rule about reporting, not about files.
+func rememberLine(l *agent.Loop, text string) string {
+	if strings.TrimSpace(text) == "" {
+		return "usage: /remember <one line> - what should the next session know about this project?"
+	}
+	msg, err := rememberLesson(l, text)
+	if err != nil {
+		return "could not remember that: " + err.Error()
+	}
+	return msg
+}
+
+// memoryLine is /memory and its one subcommand. It returns text to print rather than an
+// error because the command line has exactly one way to say anything, and it is a line.
+//
+// The subcommand set is deliberately one word. §7.8's whole forgetting argument is that
+// oh-my-pi offers `/memory clear`, which deletes the entire project memory root, and no
+// way to remove a single entry - so the coarse operation is the one that gets a key
+// binding and the careful one does not. mini inverts that, and a `/memory clear` added
+// here later would put the mistake back with a friendlier name on it.
+func memoryLine(ctx context.Context, l *agent.Loop, sub string, out io.Writer) string {
+	root := ""
+	if l != nil && l.Memory != nil {
+		root = l.Memory.Root()
+	}
+	if root == "" {
+		return errNoMemoryRoot.Error()
+	}
+	switch sub {
+	case "":
+		text, err := memoryReport(root)
+		if err != nil {
+			return "could not read the memory files: " + err.Error()
+		}
+		return text
+	case "consolidate":
+		// The run is a model call, so it says it started before it starts: a terminal
+		// that sits still for thirty seconds looks like a terminal that ignored the
+		// command, and the tempting move is to press enter again.
+		fmt.Fprintf(out, "consolidating: a subagent is reading both files and rewriting %s.\n", memory.SummaryFile)
+		msg, err := l.ConsolidateMemory(ctx)
+		if err != nil {
+			// §9.4's other rule: never report a consolidation that has not happened.
+			// This line is the difference between "the summary is being rebuilt" and
+			// "the summary is stale and here is why".
+			return "consolidation wrote nothing: " + err.Error()
+		}
+		return msg
+	default:
+		return fmt.Sprintf("/memory %s is not a command. The only subcommand is `consolidate`; to forget one lesson, delete its line in %s.", sub, memory.LearnedFile)
+	}
 }

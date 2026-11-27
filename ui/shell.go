@@ -843,6 +843,8 @@ const (
 	settingsKind   = "settings"
 	goalKind       = "set goal"
 	setupKind      = "set up mini"
+	rememberKind   = "remember"
+	memoryKind     = "memory"
 )
 
 // createTab is the strip's "+", and it returns a *picker* tab rather than a
@@ -2046,6 +2048,11 @@ func (sh *shell) menus() *fyne.MainMenu {
 	})
 	skillsItem := fyne.NewMenuItem("Skills", nil)
 	skillsItem.ChildMenu = fyne.NewMenu("Skills", sh.skillItems()...)
+	// Memory is a submenu rather than three flat items for the same reason Skills is:
+	// its contents describe whoever is in front, so they belong behind one door that can
+	// say "no session is open" in one place instead of three greyed lines.
+	memoryItem := fyne.NewMenuItem("Memory", nil)
+	memoryItem.ChildMenu = fyne.NewMenu("Memory", sh.memoryItems()...)
 	closeItem := fyne.NewMenuItem("Close session", func() {
 		if g := sh.selected(); g != nil {
 			sh.closeTab(g.item)
@@ -2069,7 +2076,7 @@ func (sh *shell) menus() *fyne.MainMenu {
 	settings := fyne.NewMenuItem("Settings\u2026", func() { sh.openSettings() })
 
 	return fyne.NewMainMenu(run, fyne.NewMenu("Edit", copyItem),
-		fyne.NewMenu("Session", newItem, next, prev, goal, pause, export, skillsItem,
+		fyne.NewMenu("Session", newItem, next, prev, goal, pause, export, skillsItem, memoryItem,
 			fyne.NewMenuItemSeparator(), reopen, remove, setup, settings,
 			fyne.NewMenuItemSeparator(), endSession, closeItem),
 		fyne.NewMenu("View", thinking), fyne.NewMenu("Help", guide, commands))
