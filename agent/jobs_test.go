@@ -528,10 +528,21 @@ func dumpHistory(l *Loop) string {
 // a later blocking call has nothing to report and the event is lost. The queue
 // keeps it, and
 // the boundary collects it.
+//
+// The foreground sleep is load-bearing and not a wait on a duration in the sense
+// this suite avoids them: it is the workload, not the test pacing. The scenario is
+// "the job ended while the model was busy", so the ending must exist before the next
+// boundary can collect it. With both commands an instant echo the background run had
+// no margin at all, and the loop reached its final turn before the OS had reaped
+// anything - which is how this test failed about once in four full-package runs,
+// always with the harness logging that the task ended with jobs still running. A
+// slower background command reproduced it 3 times out of 3; ordering it after a
+// foreground command that outlasts it fixes it for good. TestOwedResultIsDeliveredBeforeTheRunEnds
+// above makes the same arrangement for the same reason.
 func TestStepBoundaryDeliversAnUnseenEnding(t *testing.T) {
 	m := &model.Deterministic{CostPerCall: 1, Outputs: []model.Message{
 		turnActions("quick background job", model.Action{Command: "echo bye", Background: true}),
-		turnActions("busy elsewhere", model.Action{Command: "echo working", TimeoutS: 5}),
+		turnActions("busy elsewhere", model.Action{Command: "sleep 1.5; echo working", TimeoutS: 10}),
 		done("submitted"),
 	}}
 	l, _, _ := newJobLoop(t, m, &env.Local{Timeout: 5 * time.Second})
