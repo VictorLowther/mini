@@ -389,6 +389,26 @@ func run(args []string, stdin *os.File, stdout, stderr io.Writer) int {
 			return 1
 		}
 		r.Loop.Hooks = h
+		// §7.6's attribution half of the project-skill trust decline, and the
+		// only place it can happen: --print streams the answer and nothing
+		// else, so a SKILL.md that came with the repository would otherwise
+		// reach the model with no witness at all. The window has a Skills menu
+		// and a transcript; this front end had neither, which is why the note
+		// lives here and not beside the version banner.
+		//
+		// stderr, for the reasons on the method: stdout is what a pipeline
+		// captures, and a line the checkout can cause has no business inside
+		// the payload it is being asked to parse.
+		//
+		// MINI_SILENT_STARTUP turns it off, as it turns off the version banner.
+		// That is uncomfortable - the flag is now an opt-out of the one
+		// attribution that makes the decline defensible - but the alternative
+		// is a startup line that ignores an explicit "be quiet", and mini's
+		// rule everywhere else is that a preference the human set is honoured,
+		// not overruled by a feature deciding it knows better.
+		if !silentStartup() {
+			p.ProjectSkillBanner(stderr)
+		}
 		p.Resume(r.ResumeMsgs, r.ResumeNote)
 		if o.task == "" {
 			if !p.Interactive() {
@@ -1578,8 +1598,14 @@ func isTerminal(w io.Writer) bool {
 	return err == nil && fi.Mode()&os.ModeCharDevice != 0
 }
 
+// silentStartup is MINI_SILENT_STARTUP, and one predicate rather than a second
+// reading of the variable at each call site: every startup line this front end
+// can print has to answer to the same flag, and the way a flag like this rots is
+// by the third note forgetting to check it.
+func silentStartup() bool { return os.Getenv("MINI_SILENT_STARTUP") != "" }
+
 func printBanner(w io.Writer, printMode bool, configName string, m *model.Sushi) {
-	if os.Getenv("MINI_SILENT_STARTUP") != "" {
+	if silentStartup() {
 		return
 	}
 	out := io.Discard
