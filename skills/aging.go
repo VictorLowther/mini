@@ -128,14 +128,19 @@ type SweepResult struct {
 	// Archived lists every skill that moved, in catalog order.
 	Archived []ArchivedSkill
 	// Refused names, as "skill: reason", every skill that was the agent's own, was past
-	// due, and stayed where it was - a same-named entry already in the archive, or a
-	// rename that failed. They are counted rather than dropped (§7.10's surviving form of
-	// `count, don't drop`) because the notice is the only place a human learns the sweep
-	// did not finish: "2 archived" after moving 1 of 2 is a notice that lied.
+	// due, and stayed where it was because of something the sweep could not get past: a
+	// same-named entry already in the archive, or a rename or MkdirAll that failed. They
+	// are counted rather than dropped (§7.10's surviving form of `count, don't drop`)
+	// because the notice is the only place a human learns the sweep did not finish:
+	// "2 archived" after moving 1 of 2 is a notice that lied.
 	//
-	// Entries the sweep may not touch at all are not here. A hand-written skill in an
-	// agent root is not the sweep's business, and the marker's purpose is to let mini
-	// manage its own files, not to report on who wrote anyone else's.
+	// Two kinds of entry are deliberately absent. A hand-written skill in an agent root is
+	// not the sweep's business, and the marker's purpose is to let mini manage its own
+	// files, not to report on who wrote anyone else's. And an entry with no timestamp at
+	// all - a directory that could not be stat'ed, which in practice means something moved
+	// or deleted it after the scan - is reported as nothing, because "I could not find it"
+	// is not a fact about anyone's skill and the human watching would learn only that mini
+	// is confused. The next scan drops it from the catalog by itself.
 	Refused []string
 }
 
@@ -283,6 +288,10 @@ func (s *Set) SweepAged(a Aging) (SweepResult, error) {
 		if !sk.AgentAuthored() {
 			continue
 		}
+		// A directory the sweep cannot timestamp is left alone and not reported: see
+		// SweepResult.Refused. The scan saw it, so this is a race with something else
+		// moving it, and a startup pass that failed over a vanished directory would be
+		// able to refuse a session on nothing.
 		mt, err := dirMtime(sk.Dir)
 		if err != nil || !olderThan(mt, cutoff) {
 			continue
