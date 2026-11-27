@@ -1,6 +1,7 @@
 package memory
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -486,4 +487,46 @@ func tailOf(s string) string {
 		lines = lines[len(lines)-6:]
 	}
 	return strings.Join(lines, "\n")
+}
+
+// TestDefaultBudgetActuallyBinds is the guard on the budget as a design decision, which
+// nothing else provided. Every other test of eviction calls LoadWith with a limit of its
+// own choosing, so none of them looks at DefaultLimitTokens: setting the default to 0
+// left 42 of 43 tests green, and the single failure was TestHostileCorpusRendersASafeBlock
+// tripping over the consequence by accident. A security test is not a tripwire for a
+// curation policy - it catches the change for the wrong reason, and would stop catching
+// it the moment the fixture changed.
+//
+// The budget is here to be felt: memory accretes, and running out is what makes
+// consolidation a need rather than a nicety. This asserts the default is a positive
+// number and that a corpus past it really does evict under the plain Load that host
+// calls, which is the property the comment on DefaultLimitTokens claims.
+//
+// Red if: the default is raised to something unreachable, or set to 0 to "fix" the
+// instruction files' asymmetry by deleting this one too.
+func TestDefaultBudgetActuallyBinds(t *testing.T) {
+	if DefaultLimitTokens <= 0 {
+		t.Fatalf("DefaultLimitTokens = %d; the budget is the pressure that forces re-evaluation, not a cost measure", DefaultLimitTokens)
+	}
+
+	root := filepath.Join(t.TempDir(), "memory")
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Enough lessons that the default allowance cannot hold them all: each renders at
+	// well under CharsPerToken*4 per token, so this is comfortably past 5,000 tokens of
+	// content without needing a fixture anyone has to size by hand.
+	var b strings.Builder
+	for i := 0; i < MaxLessons; i++ {
+		fmt.Fprintf(&b, "- lesson %03d %s _(context: filler %03d)_\n", i, strings.Repeat("x", 300), i)
+	}
+	if err := os.WriteFile(filepath.Join(root, LearnedFile), []byte(b.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	m := Load(root)
+	block := m.Block()
+	if !strings.Contains(block, "past this block's budget") {
+		t.Errorf("a corpus far past the default budget rendered with no eviction notice, so the default binds nothing:\n%.300s", block)
+	}
 }
