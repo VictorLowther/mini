@@ -1143,12 +1143,12 @@ func announcedSkills(v any) map[string]string {
 // the stored prompt, and an A/B arm stays the arm it was born as; different revision
 // means the shipped loop text moved and the session re-renders onto it once.
 //
-// The bump is enforced rather than remembered. agentprompt_test.go pins a digest of
+// The bump is enforced rather than remembered. agent/prompt_version_test.go pins a digest of
 // the shipped template beside this constant and fails when the template moves without
 // the constant moving with it, which is the same lesson extraction already learned the
 // hard way: a fingerprint over content alone stays current for the wrong reason, and
 // every install made by the old build keeps its old result forever.
-const PromptVersion = 1
+const PromptVersion = 2
 
 // refreshPromptIfStale re-renders a resumed session onto the current prompt revision,
 // and reports whether it did.

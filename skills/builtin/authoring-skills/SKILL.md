@@ -97,6 +97,15 @@ a rule you expect to be resisted needs its exception stated rather than its forc
   constraint, build the check and keep the documentation for judgment calls.
 - If the rule belongs in one place that already exists, edit that place. One owner per
   rule; siblings cross-reference and never restate it.
+- Create one when a procedure has worked more than once and clearly saves time or
+  prevents an error. If it repeats, it is a skill; if it is one-off trivia or generic
+  advice, it is a cost with no payoff, and it does not get written.
+- Prefer improving a skill that already exists to adding a second that overlaps it.
+  Two skills whose descriptions both fire is a routing bug you have just authored, and
+  the fix is a merge, not a `Not for` line.
+- A skill in one of mini's own roots without `metadata: {origin: mini-learned}` makes
+  no claim about who wrote it. Rewrite it only if the human asks; otherwise add the
+  marker line to your own new skill beside it, and say which is which.
 - If you cannot write a reliable procedure because there are too many unknowns, do not
   write the skill. A vague procedure is a cost with no payoff.
 

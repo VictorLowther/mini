@@ -41,18 +41,30 @@ import (
 
 // Each ceiling is the measured spend rounded up to the next round figure - a rule
 // anyone can recompute rather than a number pasted from a run. Measured: the
-// top-level system prompt 14,709 characters / 3,035 tokens, a subagent.s 13,068 /
-// 2,708, the marshalled top-level tool set 13,876 bytes. Rounding up rather than
+// top-level system prompt 15,338 characters / 3,169 tokens, a subagent's 13,697 /
+// 2,842, the marshalled top-level tool set 13,876 bytes. Rounding up rather than
 // padding by a percentage is what makes a ~100-token addition trip it, which is the
 // increment §12.4 is watching for.
+//
+// These were raised from 15,000 / 3,100 for §7.10 Rule 4 - the nine prompt lines that
+// tell a session where it may write a skill and that a human wins a shared name, at
+// 628 characters and 134 tokens. It is the first spend this ratchet has had to
+// approve, and both ceilings moved because both bind. The character one is the
+// tighter: the estimator counts non-space bytes over four, so indented prose runs
+// about 4.6 characters to a token, and 291 characters of headroom was never 65 tokens
+// of headroom. Four of Rule 4's quotes are authoring judgment rather than always-on
+// fact, so they went into skills/builtin/authoring-skills, whose description already
+// triggers at exactly that moment, instead of being paid by every session, subagent
+// and resume: §11.3's argument against prompt-side methodology applied to our own
+// plan.
 //
 // These are upper bounds, not targets: deleting prompt prose cannot fail this test,
 // and should not. What is under test is the relation between what is spent now and
 // what the next commit spends, so that the difference has to be typed by hand into
 // the constant that just refused to hold.
 const (
-	maxSystemPromptChars  = 15_000
-	maxSystemPromptTokens = 3_100
+	maxSystemPromptChars  = 15_400
+	maxSystemPromptTokens = 3_200
 	maxToolSchemaBytes    = 14_000
 )
 
