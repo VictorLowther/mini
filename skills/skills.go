@@ -41,9 +41,26 @@ const FileName = "SKILL.md"
 const (
 	OriginProject = "project" // checked in, shared with the team
 	OriginUser    = "user"    // ~/.agents/skills and any configured dir
-	OriginLearned = "learned" // written by the agent (§7.10)
+	// OriginLearned is one of mini's two agent-written roots. It is the directory's
+	// answer, not the file's: a skill sitting there only becomes AgentAuthored - and
+	// only gets labelled `mini-learned` - once its own frontmatter claims it (§7.10).
+	OriginLearned = "learned"
 	OriginBuiltin = "builtin" // shipped in the binary, re-extracted at startup (§7.11)
 )
+
+// LearnedMarker is the frontmatter claim that a skill's text was written by an
+// agent rather than by a human:
+//
+//	metadata: {origin: mini-learned}
+//
+// It goes in `metadata` because that is the spec's extension point, a string map the
+// guide tells vendors to use for exactly this (§8.1), whereas an invented top-level
+// key is what crush, qwen and oh-my-pi each ended up carrying (§2.2). One marker,
+// three uses (§7.10): what the agent may update, what the disuse sweep may archive,
+// and what the catalog labels. Precedence is deliberately not a fourth use: the root
+// decides that alone, because precedence by path is what makes Rule 1 cheap enough to
+// be total and impossible to argue out of.
+const LearnedMarker = "mini-learned"
 
 // skipDirs are the directories no skill lives in. crush scans with no ignore rules at
 // all, which is how a walk over a real checkout spends its time in a vendor tree; goose
@@ -64,8 +81,20 @@ type Skill struct {
 	Body        string
 	Dir         string // the skill's own directory; relative paths inside it resolve here
 	Path        string // .../SKILL.md, which is what the catalog hands the model to read
-	Origin      string // one of the Origin* constants
+	Origin      string // one of the Origin* constants, from the root it was found under
 	Root        string // the root this skill was found under
+
+	// Marker is the raw `metadata.origin` claim about who wrote the text ("" when
+	// the file says nothing), and it is orthogonal to Origin on purpose. Origin is
+	// whose directory this is, so it decides who keeps the name; Marker is who wrote
+	// the prose, so it decides who may rewrite it. Neither implies the other: a human
+	// can drop a file in a learned root, and a model with bash can, disobeying the
+	// prompt, write into a human one. Rule 1 is what makes the second case harmless.
+	Marker string
+
+	// ShadowedBy is the skill that kept this name. Discover sets it and nothing
+	// parses it; it is nil for every skill in All().
+	ShadowedBy *Skill
 }
 
 // Root is a directory to scan, with the origin its contents carry.
@@ -82,6 +111,7 @@ type Root struct {
 type Set struct {
 	roots    []Root
 	all      []*Skill
+	shadowed []*Skill
 	warnings []string
 }
 
@@ -102,6 +132,13 @@ func ProjectSlug(project string) string {
 }
 
 // Roots returns the scan list in precedence order, first wins on a name collision.
+//
+// This is the order things are *rendered* in, and the tie-break inside one class of
+// content. It is not what protects a human's skill: Discover claims names in two
+// passes, so a learned root loses a name to any human root wherever it sits here.
+// Keeping those two apart is what lets the render order stay a product decision —
+// the model reads the human's own skills first and the shipped ones last — while
+// Rule 1 stays a property of the dedupe rather than of the order below (§7.10).
 //
 // The order is human before agent-authored before shipped, and inside each class the
 // more specific scope first. Two product rules it encodes: `.agents/skills` is read at
@@ -189,26 +226,79 @@ func expandHome(p, home string) string {
 }
 
 // Discover scans roots and returns the skills to advertise, in precedence order.
+//
+// Names are claimed in two passes, and that is Rule 1 (§7.10) rather than an
+// implementation detail: a learned skill may not hold a name any human root also
+// holds, so the human roots take the first pass over the names and the learned roots
+// claim what is left, whatever order Roots() returns them in. One pass would make
+// "the human wins" a consequence of scanning order, and §10.2 prices that: qwen
+// guards its directories hard and still lets a project-scope agent skill shadow a
+// human user-level skill, because the identity the model acts on is the frontmatter
+// `name` and nothing compared it. The loser is kept, marked and reported rather than
+// freed, because a file on disk that is doing nothing and says so is a solvable
+// problem, and one that says nothing is not (§8.2: warn on every shadow).
+//
+// Within a pass the older rule stands, since it is the guide's own: project overrides
+// user, first root wins. A human shadowing their own skill with a repository's copy is
+// a choice they made twice, and not this function's business.
 func Discover(roots []Root) *Set {
 	s := &Set{roots: roots}
-	byName := map[string]*Skill{}
+	var found, human, learned []*Skill
 	for _, r := range roots {
 		for _, sk := range s.scanRoot(r) {
-			if prev, seen := byName[sk.Name]; seen {
-				// prev is the winner because roots are scanned in precedence
-				// order, so sk is the one being shadowed. Getting this
-				// backwards sends a user hunting for a override that does
-				// not exist — which is exactly the confusion the warning
-				// exists to prevent.
-				s.warnings = append(s.warnings, fmt.Sprintf(
-					"skill %q in %s is shadowed by %s", sk.Name, dirLabel(sk), dirLabel(prev)))
-				continue
+			found = append(found, sk)
+			if sk.Origin == OriginLearned {
+				learned = append(learned, sk)
+			} else {
+				human = append(human, sk)
 			}
-			byName[sk.Name] = sk
+		}
+	}
+	owner := map[string]*Skill{}
+	for _, pass := range [][]*Skill{human, learned} {
+		for _, sk := range pass {
+			s.claim(owner, sk)
+		}
+	}
+	// Emit in scan order, not claim order. Splitting the roots by class is how the
+	// human roots get first refusal on every name; emitting by class instead would
+	// float the shipped root above the agent's own and reorder the catalog a prompt
+	// cache is keyed on every time a learned skill appeared or lost a name. §7.10's
+	// "list human roots first and builtins last" is a property of this loop, and it
+	// holds whether or not anything was shadowed.
+	for _, sk := range found {
+		if sk.ShadowedBy == nil {
 			s.all = append(s.all, sk)
 		}
 	}
 	return s
+}
+
+// claim gives sk its name when nobody holds it, and records the collision on the loser
+// otherwise. Out of Discover so that "who wins a name" has exactly one answer here.
+func (s *Set) claim(owner map[string]*Skill, sk *Skill) {
+	prev, taken := owner[sk.Name]
+	if !taken {
+		owner[sk.Name] = sk
+		return
+	}
+	// prev is the winner and sk the loser: the passes run in winning order, so
+	// whatever is already in the map claimed the name first. Getting this backwards
+	// sends a user hunting for an override that does not exist, which is the exact
+	// confusion this warning exists to prevent.
+	sk.ShadowedBy = prev
+	s.shadowed = append(s.shadowed, sk)
+	rule := ""
+	if sk.Origin == OriginLearned && prev.Origin != OriginLearned {
+		// Only when a human root is the winner. Said out loud because a reader
+		// of this line will assume the ordinary "project shadows user" reading and
+		// go looking for a bug in a precedence table, and the two cases need
+		// different advice: one tells the agent to move its file, the other tells
+		// a human that their repository's copy beats their home copy on purpose.
+		rule = " (human roots always win the name: §7.10 Rule 1)"
+	}
+	s.warnings = append(s.warnings, fmt.Sprintf(
+		"skill %q in %s is shadowed by %s%s", sk.Name, dirLabel(sk), dirLabel(prev), rule))
 }
 
 func dirLabel(sk *Skill) string {
@@ -265,12 +355,32 @@ func isRegular(p string) bool {
 // ignored rather than rejected — the closed schema that refuses them is why qwen needs
 // three parsers kept in sync by comment (§2.2) — and the optional fields are parsed only
 // so their length can be validated, not because anything acts on them yet.
+//
+// Metadata is a node rather than a map even though the spec calls it a string map
+// (§8.1), because it is the field every vendor is told to use for its own extensions:
+// no shape it holds may cost the skill. See frontmatter.claim for the one thing mini
+// takes out of it (§7.10).
 type frontmatter struct {
-	Name          string            `yaml:"name"`
-	Description   string            `yaml:"description"`
-	License       string            `yaml:"license"`
-	Compatibility string            `yaml:"compatibility"`
-	Metadata      map[string]string `yaml:"metadata"`
+	Name          string    `yaml:"name"`
+	Description   string    `yaml:"description"`
+	License       string    `yaml:"license"`
+	Compatibility string    `yaml:"compatibility"`
+	Metadata      yaml.Node `yaml:"metadata"`
+}
+
+// claim is a skill's own statement about who wrote its text, read out of
+// metadata.origin. Anything that is not a mapping holding a string says nothing, and
+// says it silently: the field belongs to other people's tools, and mini has no business
+// correcting how they use it.
+func (fm *frontmatter) claim() string {
+	var m map[string]any
+	if err := fm.Metadata.Decode(&m); err != nil {
+		return ""
+	}
+	if v, ok := m["origin"].(string); ok {
+		return strings.TrimSpace(v)
+	}
+	return ""
 }
 
 var nameShape = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
@@ -340,9 +450,22 @@ func parse(path, dirName string, r Root) (*Skill, []string, error) {
 		warns = append(warns, fmt.Sprintf("skill %q: compatibility is over 500 characters", name))
 	}
 
+	// The marker is read, never inferred: a directory says who owns the directory and
+	// nothing about who typed the file. Where the two disagree, the disagreement is
+	// the interesting part, so it is said out loud — a marker in a human root means
+	// something wrote outside its roots, and the file will still behave as a human's
+	// (never updated, never archived), which is the safe direction but should not be a
+	// surprise (§7.10).
+	marker := fm.claim()
+	if marker != "" && r.Origin != OriginLearned {
+		warns = append(warns, fmt.Sprintf(
+			"skill %q: metadata.origin %q claims to be agent-written, but %s is a %s root, so mini will neither update nor archive it",
+			name, marker, r.Dir, r.Origin))
+	}
+
 	return &Skill{
 		Name: name, Description: desc, Body: strings.TrimSpace(body),
-		Dir: filepath.Dir(path), Path: path, Origin: r.Origin, Root: r.Dir,
+		Dir: filepath.Dir(path), Path: path, Origin: r.Origin, Root: r.Dir, Marker: marker,
 	}, warns, nil
 }
 
@@ -390,6 +513,64 @@ func (s *Set) All() []*Skill { return s.all }
 
 // Empty reports whether there is nothing to advertise.
 func (s *Set) Empty() bool { return s == nil || len(s.all) == 0 }
+
+// Shadowed returns the skills Discover hid because something else kept their name,
+// each pointing at its winner. They reach no catalog, no snapshot and no change
+// notice, which is the point: the identity the model acts on is the name, and a
+// second entry under a name it cannot address is the ambiguous-routing failure §10.2
+// credits codex with avoiding.
+//
+// A listing rather than a fourth copy of Warnings(), because the Skills menu has to
+// say one specific sentence — "the skill your agent wrote is not the one that runs;
+// this file is" — and it needs both paths and both origins to say it. Reconstructing
+// that from prose is how a UI goes wrong in exactly the case the prose was written
+// for.
+func (s *Set) Shadowed() []*Skill {
+	if s == nil {
+		return nil
+	}
+	return s.shadowed
+}
+
+// Shadowed reports whether this skill lost its name to another one, and so is on disk
+// but not in front of the model.
+func (sk *Skill) Shadowed() bool { return sk != nil && sk.ShadowedBy != nil }
+
+// AgentAuthored is the predicate behind two of the marker's three uses (§7.10): the
+// skills the agent may rewrite, and the skills the disuse sweep may archive. Both
+// halves carry weight, because they answer different questions — the marker says who
+// wrote the prose, the root says whose directory it is.
+//
+// A marker in a human root therefore grants nothing. Rule 4's isolation line is
+// "managed skills ONLY writable skills", so the writable set is a property of the
+// root, and honouring a text claim to the other effect is how a marker becomes a way
+// to escape it. Conversely a learned root without the marker is untouchable by the
+// sweep, which renames directories with nobody watching and must never do that to a
+// file a human dropped there; it still sits in a writable directory, which is all the
+// harness can honestly say about it.
+func (sk *Skill) AgentAuthored() bool {
+	// Folded compare, not equality: the model writes this line by hand and will
+	// capitalise it sometimes, and the claim is the fact, not its spelling.
+	return sk != nil && strings.EqualFold(sk.Marker, LearnedMarker) && sk.Origin == OriginLearned
+}
+
+// Label is the origin string the catalog and /skills print, which is the marker's
+// third use. It has to be in the text the model is shown because there is no write
+// tool to enforce anything else: "update only what is labelled mini-learned" is the
+// one clause of Rule 4 the harness can make checkable from the prompt alone.
+//
+// Nothing here reads it back. Precedence consults Origin and Origin alone, so a label
+// can never change which skill a name resolves to — it can only tell the truth or lie
+// about who wrote it.
+func (sk *Skill) Label() string {
+	if sk == nil {
+		return ""
+	}
+	if sk.AgentAuthored() {
+		return LearnedMarker
+	}
+	return sk.Origin
+}
 
 // IsSkillPath reports whether p lies under one of the roots this set was
 // discovered from - the skill repositories themselves, not only a SKILL.md inside
@@ -451,7 +632,7 @@ func (s *Set) Catalog() string {
 		fmt.Fprintf(&b, "<name>%s</name>\n", esc(sk.Name))
 		fmt.Fprintf(&b, "<description>%s</description>\n", esc(sk.Description))
 		fmt.Fprintf(&b, "<location>%s</location>\n", esc(sk.Path))
-		fmt.Fprintf(&b, "<origin>%s</origin>\n", esc(sk.Origin))
+		fmt.Fprintf(&b, "<origin>%s</origin>\n", esc(sk.Label()))
 		b.WriteString("</skill>\n")
 	}
 	b.WriteString("</available_skills>")
@@ -545,7 +726,7 @@ func Notice(d Delta) string {
 	if len(d.Added) > 0 {
 		b.WriteString("\nNow available:\n")
 		for _, sk := range d.Added {
-			fmt.Fprintf(&b, "- %s: %s (%s, %s)\n", esc(sk.Name), esc(sk.Description), esc(sk.Path), esc(sk.Origin))
+			fmt.Fprintf(&b, "- %s: %s (%s, %s)\n", esc(sk.Name), esc(sk.Description), esc(sk.Path), esc(sk.Label()))
 		}
 	}
 	if len(d.Updated) > 0 {
