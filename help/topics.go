@@ -354,8 +354,18 @@ from installing rather than being overwritten. Mini also reports a builtin whose
 no longer match the shipped bytes — origin comes from the path, so an edited builtin
 would otherwise keep claiming to be the shipped version.
 
-Also not built: explicit skill invocation, and any writer for the learned roots. Those
-directories are scanned today so that adding them changes nothing about discovery.`,
+A session may write skills of its own. Two directories under ~/.mini are its to write
+in - projects/<slug>/skills for what it learns about this repository and skills-learned
+for what generalises - and a skill it authors carries a
+"metadata: {origin: mini-learned}" frontmatter line, which is what makes the file its
+own to update later. There is no capture agent and no skill-writing tool: authoring is the model
+writing a directory with bash, guided by the prompt, and the only enforcement is that a
+human's skill always wins a shared name, so a learned skill that collides is hidden and
+reported rather than run.
+
+Not built: explicit skill invocation, promotion from a project's learned skills up to
+the global ones, and aging a stale learned skill out. Those two directories are scanned
+and labelled today, so adding the operations changes nothing about discovery.`,
 	},
 	{
 		Name:    "gui",
