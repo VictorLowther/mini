@@ -776,3 +776,45 @@ func TestBudgetShrunkByNormalisation(t *testing.T) {
 		t.Error("the block is not valid UTF-8")
 	}
 }
+
+// TestMixedPathSpellingsReadTheFileOnce is the case the dedupe test above misses: host
+// resolves the working directory through EvalSymlinks on the way to projectOf and takes
+// os.UserHomeDir() as it comes, so on a machine where either path is a symlink the same
+// file arrives as two different strings - /var/... and /private/var/... on macOS.
+//
+// Red if: dedupe compares the literal paths, which is how it was written first and which
+// the identical-spelling test above left untouched. The file is then rendered twice and
+// counted twice against the 32 KiB total.
+func TestMixedPathSpellingsReadTheFileOnce(t *testing.T) {
+	l := newLayout(t)
+	resolved, err := filepath.EvalSymlinks(l.home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resolved == l.home {
+		t.Skip("this machine's temp dir has no symlink, so the two spellings cannot be made")
+	}
+	l.put(t, filepath.Join(l.home, ".mini"), "AGENTS.md", "only once")
+
+	// cwd and project handed over resolved, home handed over as os.UserHomeDir said.
+	userDir := filepath.Join(resolved, ".mini")
+	s := Discover(userDir, userDir, l.home)
+	if got := s.Files(); len(got) != 1 {
+		t.Fatalf("got %d files, want 1: %+v", len(got), got)
+	}
+	if n := strings.Count(s.Render(), "only once"); n != 1 {
+		t.Errorf("the body appears %d times, want once", n)
+	}
+	// The candidate list keeps its two entries, because MINI.md does not exist and a
+	// missing file is not a duplicate of anything. What must not happen is AGENTS.md
+	// appearing under both spellings.
+	n := 0
+	for _, c := range Candidates(userDir, userDir, l.home) {
+		if filepath.Base(c.Path) == "AGENTS.md" {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Errorf("%d AGENTS.md candidates, want 1: %v", n, paths(Candidates(userDir, userDir, l.home)))
+	}
+}

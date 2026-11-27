@@ -182,17 +182,31 @@ func contains(root, dir string) bool {
 	return strings.HasPrefix(dir, root+string(filepath.Separator))
 }
 
-// dedupe drops a repeated path, keeping the first occurrence. It matters in one real
+// dedupe drops a repeated file, keeping the first occurrence. It matters in one real
 // case: working inside ~/.mini itself, where the user file is also the cwd file, and
 // reading it twice would double its weight against the total.
+//
+// Compared on resolved paths, not on the strings handed in, because the caller does not
+// pass one spelling: host resolves the working directory with EvalSymlinks on the way to
+// projectOf (cmd/mini/main.go:1535-1543) and takes os.UserHomeDir() as it comes, so on a
+// machine where either is a symlink the same file arrives as /var/.../.mini/AGENTS.md and
+// /private/var/.../.mini/AGENTS.md. A literal comparison reads it twice; §7.1 constraint
+// 7 is right that paths have to be symlink-safe, and this is the place it bites.
 func dedupe(in []Candidate) []Candidate {
 	seen := make(map[string]bool, len(in))
 	out := make([]Candidate, 0, len(in))
 	for _, c := range in {
-		if seen[c.Path] {
+		key := c.Path
+		// EvalSymlinks fails on a path with an absent final component, which is the
+		// overwhelmingly common case here. Two spellings of a file that does not
+		// exist cost nothing, so falling back to the literal is the right answer.
+		if real, err := filepath.EvalSymlinks(c.Path); err == nil {
+			key = real
+		}
+		if seen[key] {
 			continue
 		}
-		seen[c.Path] = true
+		seen[key] = true
 		out = append(out, c)
 	}
 	return out
