@@ -450,3 +450,60 @@ func TestListingNeverRendersEmpty(t *testing.T) {
 		t.Error("the placeholder must be readable text, not whitespace")
 	}
 }
+
+// IsSkillPath decides which reads get the relaxed window, so its boundary cases are
+// the difference between "files under this location" and "anything whose name starts
+// like it".
+func TestIsSkillPathCoversTheRepositoryNotJustASKILLmd(t *testing.T) {
+	base := t.TempDir()
+	repo := filepath.Join(base, "skills")
+	goSkill := filepath.Join(repo, "go")
+	for _, d := range []string{filepath.Join(goSkill, "references"), filepath.Join(base, "skillsibling")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	set := Discover([]Root{{Dir: repo, Origin: OriginUser}})
+
+	// The whole repository, not just a SKILL.md: references and scripts are named
+	// by the header and read next.
+	for _, p := range []string{
+		filepath.Join(goSkill, "SKILL.md"),
+		filepath.Join(goSkill, "references", "version-index.md"),
+		filepath.Join(goSkill, "scripts", "check.sh"),
+		goSkill,
+		repo,
+	} {
+		if !set.IsSkillPath(p) {
+			t.Errorf("%s inside the skill root was not recognised", p)
+		}
+	}
+	for _, p := range []string{
+		filepath.Join(base, "main.go"),
+		base,
+		"",
+		"/",
+	} {
+		if set.IsSkillPath(p) {
+			t.Errorf("%s is not under the skill root but was claimed", p)
+		}
+	}
+
+	// A root that is one skill's own directory must not claim its neighbour:
+	// the comparison needs the separator, not a bare prefix.
+	narrow := Discover([]Root{{Dir: goSkill, Origin: OriginUser}})
+	if !narrow.IsSkillPath(filepath.Join(goSkill, "SKILL.md")) {
+		t.Error("a skill's own directory was not claimed by a root set to it")
+	}
+	if narrow.IsSkillPath(filepath.Join(base, "skillsibling", "SKILL.md")) {
+		t.Error("a sibling path was claimed by prefix rather than by directory boundary")
+	}
+	if narrow.IsSkillPath(filepath.Join(repo, "golangish", "SKILL.md")) {
+		t.Error("/skills/go claimed a path under /skills/golangish")
+	}
+
+	var nilSet *Set
+	if nilSet.IsSkillPath(goSkill) {
+		t.Error("a nil set must claim nothing")
+	}
+}

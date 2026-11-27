@@ -392,6 +392,37 @@ func (s *Set) All() []*Skill { return s.all }
 // Empty reports whether there is nothing to advertise.
 func (s *Set) Empty() bool { return s == nil || len(s.all) == 0 }
 
+// IsSkillPath reports whether p lies under one of the roots this set was
+// discovered from - the skill repositories themselves, not only a SKILL.md inside
+// one. That is the useful boundary: a skill's references/ and scripts/ are named by
+// the header and read next, and a window small enough to force paging through them
+// has the same cost the relaxation is meant to remove.
+//
+// Comparison is on cleaned absolute paths with a separator boundary, so a root of
+// /skills/go does not claim /skills/golang. Symlinks are not resolved: this gates a
+// more generous read window, not a permission, so following one here would only
+// widen a bound for a file the caller could already read.
+func (s *Set) IsSkillPath(p string) bool {
+	if s == nil || p == "" {
+		return false
+	}
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return false
+	}
+	abs = filepath.Clean(abs)
+	for _, r := range s.roots {
+		if r.Dir == "" {
+			continue
+		}
+		root := filepath.Clean(r.Dir)
+		if abs == root || strings.HasPrefix(abs, root+string(filepath.Separator)) {
+			return true
+		}
+	}
+	return false
+}
+
 // Warnings are the diagnostics from the last scan: malformed files, shadowed names,
 // over-long fields. They are never fatal, and they belong in front of a human (§7.7) —
 // a skill that fails to load and says nothing is indistinguishable from a skill the

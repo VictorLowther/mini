@@ -1753,3 +1753,42 @@ test has no business importing a feature package to spell one string - with
 `agent/skills_test.go` rendering the real catalog end to end. The comment there first
 claimed `tpl` *cannot* import `skills`; it can, and the reason not to is layering, not
 a cycle.
+
+---
+
+## Addendum: skill files read whole
+
+Sections 4 and 6.1 fixed the default window at the observation window - 100 lines,
+10 000 chars - on the argument that one read should be one complete observation.
+That reasoning is right for source files and wrong for skills, and the tool is now
+aware of the difference: **a file under a known skill location defaults to 5000 lines
+and up to 64 KiB** (`model/read.go`'s `SkillMaxViewLines` and `skillKeepBytes`).
+
+A SKILL.md is not source. Its header is a table of contents the harness wrote, its
+body is a procedure that only works in sequence, and its `references/*.md` are named
+by that body and read next. A model holding 100 of 435 lines is holding half a
+procedure, and mini's own guidance to that model says *"a skill read halfway is worse
+than one not read at all"* - a rule the default window made expensive to obey. This
+costs a `read` call nothing but a field: `ReadRequest.SkillFile`, set in
+`agent/readObservation` from `skills.Set.IsSkillPath` on the already-resolved path.
+
+Three properties the change preserves:
+
+- **The model cannot ask for it.** `SkillFile` is not a tool argument. It is decided
+  from the path, so there is no way to buy a 64 KiB read of an arbitrary file, and
+  `TestSkillBudgetIsReachableOnlyThroughTheCaller` asserts the schema exposes no
+  spelling of it.
+- **The 64 KiB is the number that already existed.** `skillKeepBytes` is
+  `readChunkBytes`, the same constant as `MaxByteChunk`, so a skill read has one
+  ceiling rather than two that differ. 5000 lines sits above every skill in the trees
+  mini ships and discovers, which means the byte bound is the one that bites and the
+  line bound is the promise rather than the limit.
+- **Markers still tell the truth.** The "window capped at N bytes" marker printed the
+  package constant, which would have named 40 000 for a bound of 65 536 and sent the
+  model to re-read with a size that gets cut again. `ReadResult.KeepBytes` carries the
+  bound that applied.
+
+The accepted ceiling: a skill past 64 KiB pages, and `references/` files past
+5000 lines page. A larger bound was not taken because 64 KiB is already the largest
+single tool result worth putting in a context window, and because the self-contained
+path bypasses the view machinery that keeps everything else bounded.

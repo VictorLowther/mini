@@ -355,3 +355,51 @@ func TestRepeatReadIgnoresFailures(t *testing.T) {
 		}
 	}
 }
+
+// TestReadOfASkillFileArrivesWhole is the end-to-end point of the relaxation: a
+// skill's SKILL.md comes back in one read instead of in quarters, while an ordinary
+// file of the same size keeps the tight window.
+func TestReadOfASkillFileArrivesWhole(t *testing.T) {
+	set, root := skillTree(t, "reproduce", "Reproduce a reported bug before touching code.")
+	l := promptLoop(t)
+	l.Skills = set
+
+	body := "Reproduce a reported bug before touching code.\n" + strings.Repeat("step\n", 300)
+	skillPath := filepath.Join(root, "reproduce", "SKILL.md")
+	if err := os.WriteFile(skillPath, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	plainPath := filepath.Join(t.TempDir(), "plain.txt")
+	if err := os.WriteFile(plainPath, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// The header is the claim under test: it names the window actually returned,
+	// so asserting on it does not depend on how many notice lines ride along.
+	skilled := l.readObservation(readAction(skillPath, nil))
+	if !strings.Contains(skilled.View, "read 1-301 / 301 lines") {
+		t.Errorf("a skill read did not arrive whole. Header:\n%s", firstLineOf(skilled.View))
+	}
+	plain := l.readObservation(readAction(plainPath, nil))
+	if !strings.Contains(plain.View, fmt.Sprintf("read 1-%d / 301 lines", model.MaxViewLines)) {
+		t.Errorf("an ordinary read escaped its window. Header:\n%s", firstLineOf(plain.View))
+	}
+
+	// And a suggestion about the skill file names the count that actually fits it,
+	// not the ordinary window - a hint to read 100 lines is a hint to page.
+	if got := l.readCommand(skillPath, false); !strings.Contains(got, fmt.Sprintf("count:%d", model.SkillMaxViewLines)) {
+		t.Errorf("the hint for a skill file was %q", got)
+	}
+	if got := l.readCommand(plainPath, false); !strings.Contains(got, fmt.Sprintf("count:%d", model.MaxViewLines)) {
+		t.Errorf("the hint for an ordinary file was %q", got)
+	}
+}
+
+// firstLineOf is the header of a read observation, for a failure message that names
+// the number that was actually returned.
+func firstLineOf(view string) string {
+	if i := strings.IndexByte(view, '\n'); i >= 0 {
+		return view[:i]
+	}
+	return view
+}

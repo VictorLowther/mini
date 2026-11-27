@@ -564,3 +564,105 @@ func TestReadFileWindowOffsetsAtScale(t *testing.T) {
 		t.Errorf("tail with no trailing newline does not end on the last line: %.60q", res.Text)
 	}
 }
+
+// A file in a skill location is read whole or not at all: see SkillMaxViewLines.
+// These tests are the difference between that sentence and the numbers doing it.
+
+func TestSkillFileReadDefaultsToTheLargerWindow(t *testing.T) {
+	path := write(t, "SKILL.md", lines(400))
+
+	plain, err := ReadFile(path, ReadRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plain.To != MaxViewLines {
+		t.Errorf("an ordinary read returned %d lines, want the %d-line window", plain.To, MaxViewLines)
+	}
+
+	skilled, err := ReadFile(path, ReadRequest{SkillFile: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if skilled.To != 400 {
+		t.Errorf("a skill read stopped at line %d of 400; the whole file should arrive", skilled.To)
+	}
+	if skilled.Cut {
+		t.Error("a 400-line skill read was cut; it fits well inside the byte bound")
+	}
+	// The header still tells the truth about what was returned.
+	if !strings.Contains(skilled.Header(), "400 lines") {
+		t.Errorf("header does not name the window it used: %q", skilled.Header())
+	}
+}
+
+func TestSkillFileByteReadDefaultsToTheChunk(t *testing.T) {
+	path := write(t, "reference.md", strings.Repeat("x", 50*1024))
+
+	plain, err := ReadFile(path, ReadRequest{ByteMode: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plain.Text) != MaxViewChars {
+		t.Errorf("ordinary byte read returned %d bytes, want the %d default", len(plain.Text), MaxViewChars)
+	}
+
+	skilled, err := ReadFile(path, ReadRequest{ByteMode: true, SkillFile: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(skilled.Text) != 50*1024 {
+		t.Errorf("skill byte read returned %d bytes, want all %d within the 64 KiB bound",
+			len(skilled.Text), 50*1024)
+	}
+}
+
+// TestCutMarkerNamesTheAppliedBound keeps the "window capped at N bytes" marker
+// honest: it is the number a model uses to decide how to re-read, so naming the
+// constant instead of the bound that applied sends it to ask for a size that will be
+// cut again.
+func TestCutMarkerNamesTheAppliedBound(t *testing.T) {
+	// ~70 KiB of 10-char lines: past both windows, and long enough that the line
+	// bound cannot be what stopped it.
+	path := write(t, "huge.md", strings.Repeat("0123456789\n", 7000))
+
+	plain, err := ReadFile(path, ReadRequest{Count: 6000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !plain.Cut {
+		t.Fatal("a 6000-line request past the byte bound should report a cut")
+	}
+	if !strings.Contains(plain.Observation(), fmt.Sprintf("capped at %d bytes", maxKeptBytes)) {
+		t.Errorf("ordinary cut marker names the wrong bound:\n%s", plain.Observation())
+	}
+
+	skilled, err := ReadFile(path, ReadRequest{Count: 6000, SkillFile: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !skilled.Cut {
+		t.Fatal("a 6000-line skill read past 64 KiB should report a cut")
+	}
+	if !strings.Contains(skilled.Observation(), fmt.Sprintf("capped at %d bytes", skillKeepBytes)) {
+		t.Errorf("skill cut marker names the wrong bound:\n%s", skilled.Observation())
+	}
+}
+
+// TestSkillBudgetIsReachableOnlyThroughTheCaller is the security-shaped half of the
+// relaxation: the model can ask for a bigger window on a skill file, but it has no
+// argument that sets SkillFile, so it cannot buy a 64 KiB read of an arbitrary path.
+func TestSkillBudgetIsReachableOnlyThroughTheCaller(t *testing.T) {
+	for _, args := range []map[string]any{
+		{"skill_file": true},
+		{"SkillFile": true},
+		{"count": 5000, "skill_file": true},
+	} {
+		req, err := Action{Tool: ToolRead, Args: args}.ReadRequestOf()
+		if err != nil {
+			t.Fatalf("args %v: %v", args, err)
+		}
+		if req.SkillFile {
+			t.Errorf("args %v set the skill budget; only the caller may", args)
+		}
+	}
+}

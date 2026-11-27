@@ -53,7 +53,7 @@ type Tool struct {
 func TopLevelTools() ToolSet {
 	return ToolSet{
 		Tool{Name: ToolBash, Brief: "run a bash command; long work moves to the background instead of being killed", Schema: BASH_TOOL},
-		Tool{Name: ToolRead, Brief: "read a file by line or byte range; the first 100 lines by default", Schema: READ_TOOL, SelfContained: true},
+		Tool{Name: ToolRead, Brief: "read a file by line or byte range; 100 lines by default, 5000 inside a skill location", Schema: READ_TOOL, SelfContained: true},
 		Tool{Name: ToolJobs, Brief: "list this session's jobs and where their output is accumulating", Schema: JOBS_TOOL},
 		Tool{Name: ToolJobKill, Brief: "end a job, or all of them", Schema: JOB_KILL_TOOL},
 		Tool{Name: ToolAgent, Brief: "delegate one task to a subagent, then wait for its report", Schema: AGENT_TOOL},

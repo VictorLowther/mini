@@ -57,6 +57,32 @@ const (
 	// and arrives only after the read.
 	binarySniffBytes = 8 * 1024
 
+	// SkillMaxViewLines and skillKeepBytes are the window for a file inside a
+	// known skill location, and they exist because a skill is read whole or not
+	// at all. The 100-line default is right for source: a model that needs more
+	// pages with a reason. A SKILL.md and its references are different - the
+	// header is a table of contents the harness wrote, the body is instructions
+	// that only work in sequence, and a model that has read 100 of 435 lines is
+	// holding half a procedure. mini states the same rule to itself about its own
+	// skills ("a skill read halfway is worse than one not read at all"), and the
+	// tool default was the one thing that made obeying it cost five turns.
+	//
+	// One stated consequence: a skill read can now be 64 KiB, which is larger than
+	// the MaxViewBytes a command result must fit inside. That is safe here and only
+	// here because a read is self-contained - model.SelfContained keeps its View off
+	// the result-file path entirely, so nothing re-windows it through ViewOf
+	// (agent/agent.go:2690-2696). yagni: the bound is per-request, not per-tool, so a
+	// second relaxed reader would have to be marked self-contained the same way.
+	//
+	// 5000 lines is not a guess at a typical skill: it is above every skill in
+	// the trees mini ships and discovers, so the bound that bites is the byte one.
+	// 64 KiB is then the real limit, chosen because it is already MaxByteChunk -
+	// the same number, so a skill read has one ceiling rather than two that
+	// differ - and because it is the largest answer that stays a single tool
+	// result. A skill file past 64 KiB still pages, and says so.
+	SkillMaxViewLines = 5000
+	skillKeepBytes    = readChunkBytes
+
 	// maxKeptBytes bounds what one read result holds. It is a view bound, not a
 	// file limit: nothing here refuses a large file, exactly as crush streams a 2 GB
 	// one and fails only at its content budget. The value is MaxViewBytes so that a
@@ -97,6 +123,12 @@ type ReadRequest struct {
 	// ByteMode reads byte_offset/byte_count instead of a line range. It is
 	// exclusive: see the conflict check in Validate.
 	ByteMode bool
+	// SkillFile marks a path inside a known skill location, which relaxes the
+	// default window and the byte bound: see SkillMaxViewLines. The caller sets it
+	// - model does not know where skills live - and nothing the model can type
+	// reaches it, so it cannot be used to ask for a bigger window on an ordinary
+	// file.
+	SkillFile bool
 }
 
 // Validate reports a request the harness cannot honour. Splitting it out of ReadFile
@@ -126,17 +158,41 @@ func (r ReadRequest) lines() (from, count int) {
 		from = 1
 	}
 	if count == 0 {
-		count = MaxViewLines
+		count = r.defaultLines()
 	}
 	return from, count
+}
+
+// defaultLines is the window a bare `read path` gets: the observation window for
+// an ordinary file, and the skill budget for a file in a skill location.
+func (r ReadRequest) defaultLines() int {
+	if r.SkillFile {
+		return SkillMaxViewLines
+	}
+	return MaxViewLines
 }
 
 func (r ReadRequest) bytes() (from, count int) {
 	from, count = r.From, r.Count
 	if count == 0 {
 		count = MaxViewChars
+		if r.SkillFile {
+			count = skillKeepBytes
+		}
 	}
 	return from, min(count, MaxByteChunk)
+}
+
+// keepBytes is how much body one read may hold. It is a per-request number rather
+// than the package constant because the skill budget outranks MaxViewBytes, and
+// ReadResult has to carry it: the "window capped at N bytes" marker has to name
+// the bound that actually applied, or it sends the model to re-read with a byte
+// count that will be cut again.
+func (r ReadRequest) keepBytes() int {
+	if r.SkillFile {
+		return skillKeepBytes
+	}
+	return maxKeptBytes
 }
 
 // ReadResult is one answered read.
@@ -165,8 +221,11 @@ type ReadResult struct {
 	// Cut reports that the byte bound stopped the body before the end of the
 	// window. It is not HasMore: the lines after the window still exist, but the
 	// one that was cut was never returned whole, which only a byte range can do.
-	Cut  bool
-	Mode RangeMode
+	Cut bool
+	// KeepBytes is the bound that produced Cut, so the marker can name the number
+	// that actually applied rather than a constant the request may not have used.
+	KeepBytes int
+	Mode      RangeMode
 }
 
 // Header is the single line that precedes Text, and the only place the window is
@@ -205,6 +264,16 @@ func (r ReadResult) Header() string {
 // The path is the caller's, and the convention is to pass what the model typed rather
 // than the resolved absolute name: the card sits under a call that said `read go.mod`,
 // and a card that renamed it to /Users/…/go.mod would be the second opinion.
+// keep is the byte bound that applied to this result, defaulting to the ordinary
+// window so a ReadResult built by a test or an older caller still prints a true
+// number.
+func (r ReadResult) keep() int {
+	if r.KeepBytes > 0 {
+		return r.KeepBytes
+	}
+	return maxKeptBytes
+}
+
 func (r ReadResult) CardLine(path string) string {
 	return "read " + path + ", " + strings.TrimPrefix(r.Header(), "read ")
 }
@@ -231,7 +300,7 @@ func (r ReadResult) Observation() string {
 	}
 	marker := r.Continue()
 	if r.Cut {
-		marker = fmt.Sprintf("[window capped at %d bytes; line %d was not returned whole. Re-read it with byte_offset/byte_count, or ask for fewer lines]", maxKeptBytes, r.To+1)
+		marker = fmt.Sprintf("[window capped at %d bytes; line %d was not returned whole. Re-read it with byte_offset/byte_count, or ask for fewer lines]", r.keep(), r.To+1)
 	}
 	if marker == "" {
 		return out
@@ -384,16 +453,17 @@ func readFileLines(f *os.File, req ReadRequest, res ReadResult) (ReadResult, err
 		return ReadResult{}, fmt.Errorf("scan %s: %w", f.Name(), err)
 	}
 	res.TotalLines = scan.total
+	res.KeepBytes = req.keepBytes()
 	res.From = scan.startLine
 	res.To = scan.startLine - 1
 	if scan.total == 0 || from > scan.total {
 		return res, nil
 	}
 
-	// The body is capped at maxKeptBytes, so at most that many bytes are read
-	// from the window's start. That is also what keeps a single enormous line
-	// affordable: it is never held, only its prefix is.
-	buf := make([]byte, min(int64(maxKeptBytes), res.TotalBytes-scan.startOffset))
+	// The body is capped at the request's keep bound, so at most that many bytes
+	// are read from the window's start. That is also what keeps a single enormous
+	// line affordable: it is never held, only its prefix is.
+	buf := make([]byte, min(int64(req.keepBytes()), res.TotalBytes-scan.startOffset))
 	n, err := f.ReadAt(buf, scan.startOffset)
 	if err != nil && !errors.Is(err, io.EOF) {
 		return ReadResult{}, fmt.Errorf("read %s: %w", f.Name(), err)

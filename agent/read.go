@@ -47,6 +47,12 @@ func (l *Loop) readObservation(action model.Action) env.Result {
 		return readFailure(fmt.Errorf("%s; do not try to reach the same file through bash, which is not covered by this rule yet", why))
 	}
 
+	// A file in a skill location gets the relaxed window. The decision is made
+	// here, on the resolved path, and not inside model: model does not know where
+	// skills live, and the field must not be reachable from anything the model
+	// types - a request argument would let a call ask for a bigger read of any
+	// file it liked.
+	req.SkillFile = l.SkillsSet().IsSkillPath(path)
 	res, err := model.ReadFile(path, req)
 	if err != nil {
 		return readFailure(err)
@@ -211,5 +217,17 @@ func (l *Loop) readCommand(path string, tail bool) string {
 	if tail {
 		return fmt.Sprintf("read path=%s tail:true count:%d", path, model.MaxViewLines)
 	}
-	return fmt.Sprintf("read path=%s count:%d", path, model.MaxViewLines)
+	return fmt.Sprintf("read path=%s count:%d", path, l.skillWindow(path))
+}
+
+// skillWindow is the line count worth naming for one path in a suggestion. A
+// hint that tells a model to ask for 100 lines of a 400-line skill is a hint to
+// read it in quarters, which is the behaviour the relaxed default exists to end -
+// so every suggestion routes through here rather than naming the ordinary window.
+// Tail reads keep the ordinary number: they ask about job logs, not skills.
+func (l *Loop) skillWindow(path string) int {
+	if l.SkillsSet().IsSkillPath(path) {
+		return model.SkillMaxViewLines
+	}
+	return model.MaxViewLines
 }
