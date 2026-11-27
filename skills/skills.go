@@ -22,7 +22,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
-	"html"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -459,7 +458,19 @@ func (s *Set) Catalog() string {
 	return strings.TrimRight(b.String(), "\n")
 }
 
-func esc(s string) string { return html.EscapeString(s) }
+// catalogEsc escapes only what could break the catalog's structure: a description
+// containing `</available_skills>` must not be able to end the block it sits in, and a
+// bare `&` must not read as the start of an entity.
+//
+// html.EscapeString also turned every apostrophe and double quote into &#39; and &#34;.
+// Element text needs neither, so the old behaviour cost a human-readable apostrophe
+// three tokens per occurrence in a string that is re-sent to every session, subagents
+// included - mini's own shipped authoring skill rendered "a skill&#39;s name" in the
+// model's context for no reason but the wrong helper. Quotes would matter if these
+// fields ever landed in an attribute; they do not, and adding one is when this changes.
+var catalogEsc = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
+
+func esc(s string) string { return catalogEsc.Replace(s) }
 
 // Snapshot is the compact form of a catalog: name to description. It is what the loop
 // remembers it has already told the model, so a change can be reported once instead of

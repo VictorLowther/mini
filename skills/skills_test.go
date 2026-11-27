@@ -507,3 +507,34 @@ func TestIsSkillPathCoversTheRepositoryNotJustASKILLmd(t *testing.T) {
 		t.Error("a nil set must claim nothing")
 	}
 }
+
+// The catalog is XML-shaped, so a description must not be able to close its own block.
+// It must not, however, be re-encoded for characters that are harmless in element text:
+// an apostrophe arriving as &#39; costs tokens in every session's prompt for nothing.
+func TestCatalogEscapesStructureNotPunctuation(t *testing.T) {
+	dir := t.TempDir()
+	sk := filepath.Join(dir, "punct")
+	if err := os.MkdirAll(sk, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	text := "---\nname: punct\ndescription: A skill's \"job\" is <b>bold</b> & closing </available_skills>.\n---\nbody\n"
+	if err := os.WriteFile(filepath.Join(sk, FileName), []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cat := Discover([]Root{{Dir: dir, Origin: OriginUser}}).Catalog()
+
+	for _, want := range []string{"&lt;/available_skills&gt;", "&amp;", "skill's", `"job"`} {
+		if !strings.Contains(cat, want) {
+			t.Errorf("catalog missing %q:\n%s", want, cat)
+		}
+	}
+	for _, bad := range []string{"&#39;", "&#34;"} {
+		if strings.Contains(cat, bad) {
+			t.Errorf("catalog re-encoded punctuation as %s:\n%s", bad, cat)
+		}
+	}
+	// The block still has exactly one opener and one closer, which is the whole point.
+	if n := strings.Count(cat, "</available_skills>"); n != 1 {
+		t.Errorf("catalog has %d closing tags, want 1: a description escaped its way out", n)
+	}
+}
