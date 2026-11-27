@@ -22,7 +22,9 @@ import (
 	"testing"
 
 	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/test"
+	"fyne.io/fyne/v2/widget"
 
 	"github.com/VictorLowther/mini/agent"
 	"github.com/VictorLowther/mini/env"
@@ -535,5 +537,94 @@ func TestMemoryFromTheKeyboard(t *testing.T) {
 	}
 	if kinds(h) != "confirm,new-task" {
 		t.Errorf("questions = %s, want /memory to have re-prompted", kinds(h))
+	}
+}
+
+// findButtons collects every button with this label, which is the only way to assert that
+// the memory pane built one row per file rather than one row plus a decoration.
+func findButtons(o fyne.CanvasObject, label string) []*widget.Button {
+	var out []*widget.Button
+	if b, ok := o.(*widget.Button); ok && b.Text == label {
+		out = append(out, b)
+	}
+	if c, ok := o.(*fyne.Container); ok {
+		for _, ch := range c.Objects {
+			out = append(out, findButtons(ch, label)...)
+		}
+	}
+	if sc, ok := o.(*container.Scroll); ok {
+		out = append(out, findButtons(sc.Content, label)...)
+	}
+	if v, ok := o.(interface{ CreateRenderer() fyne.WidgetRenderer }); ok {
+		for _, ch := range v.CreateRenderer().Objects() {
+			out = append(out, findButtons(ch, label)...)
+		}
+	}
+	return out
+}
+
+// TestMemoryPaneOpenAsksForThatFile is the reason `reveal` is a seam at all.
+//
+// Without it the only way to test the Open button is to launch the desktop application on
+// the machine running the tests, so the button is the kind of code that never gets a test -
+// and the reverse probe confirmed it: replacing the reveal call with nothing left the whole
+// suite green, meaning an Open button wired to thin air was passing as done. The seam turns
+// an unobservable side effect into an argument.
+func TestMemoryPaneOpenAsksForThatFile(t *testing.T) {
+	l, root := memoryLoop(t, "- one\n", "a summary\n")
+	p := newGUIForTest(t, l.Cfg, l)
+	var opened []string
+	p.sh.reveal = func(path string) error { opened = append(opened, path); return nil }
+
+	p.do(func() { p.sh.memoryPane() })
+	content := p.sh.pane(memoryKind).item.Content
+
+	opens := findButtons(content, "Open")
+	if len(opens) != 2 {
+		t.Fatalf("%d Open buttons, want one per memory file", len(opens))
+	}
+	p.do(func() { test.Tap(opens[0]) })
+	p.do(func() { test.Tap(opens[1]) })
+	want := []string{filepath.Join(root, memory.LearnedFile), filepath.Join(root, memory.SummaryFile)}
+	if len(opened) != 2 || opened[0] != want[0] || opened[1] != want[1] {
+		t.Errorf("Open revealed %v, want %v", opened, want)
+	}
+}
+
+// TestMemoryPaneOpenReportsAFailureWithThePath is the fallback that keeps the property
+// §7.8 cares about true on a platform with no handler: the human still gets the path.
+func TestMemoryPaneOpenReportsAFailureWithThePath(t *testing.T) {
+	l, root := memoryLoop(t, "- one\n", "")
+	p := newGUIForTest(t, l.Cfg, l)
+	p.sh.reveal = func(string) error { return fmt.Errorf("no desktop open command") }
+	p.do(func() { p.sh.memoryPane() })
+	content := p.sh.pane(memoryKind).item.Content
+	p.do(func() { test.Tap(findButtons(content, "Open")[0]) })
+	settle()
+
+	path := filepath.Join(root, memory.LearnedFile)
+	got := p.transcript()
+	if !strings.Contains(got, "no desktop open command") || !strings.Contains(got, path) {
+		t.Errorf("a failed reveal neither said why nor named the file:\n%s", got)
+	}
+}
+
+// TestMemoryReportSurfacesAnUnreadableFile is §7.8's soft-failure rule reaching a person.
+//
+// The memory package collects warnings for exactly one reason - memory that silently
+// stopped loading is indistinguishable from a project with nothing to remember - and this
+// front end is where they become visible. A file that is a directory fails to read without
+// being absent, which is the case the package distinguishes.
+func TestMemoryReportSurfacesAnUnreadableFile(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "memory")
+	if err := os.MkdirAll(filepath.Join(root, memory.LearnedFile), 0o755); err != nil {
+		t.Fatal(err) // a directory where a lesson file belongs
+	}
+	got, err := memoryReport(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(got, "warning:") {
+		t.Errorf("an unreadable learned.md was reported as if it were an empty one:\n%s", got)
 	}
 }

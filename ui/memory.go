@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 
@@ -66,8 +67,7 @@ func rememberLesson(l *agent.Loop, text string) (string, error) {
 // memoryFile is one of the two memory documents, as the /memory report and the window's
 // pane both want to say it.
 type memoryFile struct {
-	// Name is the file's own name, which is also what the prompt calls it.
-	Name, Path, What string
+	Path, What string
 	// Size is the file's length in bytes, or -1 when it has not been written yet.
 	Size int64
 }
@@ -88,8 +88,8 @@ func memoryFiles(m *memory.Memory) []memoryFile {
 		memory.SummaryFile: "generated and disposable; `/memory consolidate` rewrites it",
 	}
 	return []memoryFile{
-		{Name: memory.LearnedFile, Path: m.LearnedPath(), What: what[memory.LearnedFile], Size: sizeOf(m.LearnedPath())},
-		{Name: memory.SummaryFile, Path: m.SummaryPath(), What: what[memory.SummaryFile], Size: sizeOf(m.SummaryPath())},
+		{Path: m.LearnedPath(), What: what[memory.LearnedFile], Size: sizeOf(m.LearnedPath())},
+		{Path: m.SummaryPath(), What: what[memory.SummaryFile], Size: sizeOf(m.SummaryPath())},
 	}
 }
 
@@ -127,18 +127,20 @@ func memoryReport(root string) (string, error) {
 			fmt.Fprintf(&b, "      %d bytes\n", f.Size)
 		}
 	}
-	// Counted from the same load as the sizes above, and labelled for what it is. The cap
-	// is printed alongside because a human deciding whether to delete something needs to
-	// know that 100 is a wall and not a coincidence (§9.2 item 1: at the cap the oldest
-	// lessons are spliced out on the next write).
+	// Counted from the fresh load, and worded for what it is: this is the file as it stands
+	// on disk, *not* what the running conversation was shown, which is the loop's own
+	// snapshot and can be several lessons behind. Those two numbers differ by design (the
+	// prompt is the cache prefix), so a report that conflated them would make /remember look
+	// like it had not taken effect. The cap is printed alongside because a human deciding
+	// what to delete needs to know 100 is a wall and not a coincidence (§9.2 item 1).
 	if lessons := len(m.Lessons()); lessons > 0 {
-		fmt.Fprintf(&b, "%d lessons loaded for this session; the cap is %d.\n", lessons, memory.MaxLessons)
+		fmt.Fprintf(&b, "%d lessons in %s right now; the cap is %d.\n", lessons, memory.LearnedFile, memory.MaxLessons)
 	}
 	// Both files are plain markdown bullets with no id, no timestamp and no frontmatter,
 	// which is what makes a hand edit safe. memory/write.go refuses to add those fields at
 	// the top of that file, for exactly this reason.
 	fmt.Fprintf(&b, "\nTo forget one lesson, open %s in any editor and delete its line:\n  %s %s\n",
-		memory.LearnedFile, editorCommand(), files[0].Path)
+		memory.LearnedFile, editorCommand(), m.LearnedPath())
 	fmt.Fprintf(&b, "mini does not open the editor from here; the note on editorCommand says why.")
 	for _, w := range m.Warnings() {
 		fmt.Fprintf(&b, "\nwarning: %s", w)
@@ -331,8 +333,11 @@ func (sh *shell) applyRemember(g *GUI, text string) {
 		}
 		sh.closePicker()
 		g.v.noteLocal(msg)
-		// The submenu's header line is a count, and the count just changed.
-		sh.refreshMenus()
+		// No menu refresh here, deliberately. The submenu's header counts the lessons
+		// *this session's prompt was built from*, and Remember does not touch the loaded
+		// Memory - the write lands in the file, for the next session. So the number cannot
+		// change as a result of this call, and a refresh that rebuilt the menu to print the
+		// same words was indistinguishable from one that had found something new.
 	})
 }
 
@@ -376,7 +381,7 @@ func (sh *shell) memoryForm(g *GUI, files []memoryFile) fyne.CanvasObject {
 		head := container.NewBorder(nil, nil, nil, container.NewHBox(
 			widget.NewButtonWithIcon("Copy", theme.ContentCopyIcon(), func() { sh.copyMemoryPath(g, file.Path) }),
 			widget.NewButtonWithIcon("Open", theme.FolderOpenIcon(), func() { sh.openMemoryFile(g, file.Path) }),
-		), widget.NewLabel(fmt.Sprintf("%s  (%s) - %s", file.Name, size, file.What)))
+		), widget.NewLabel(fmt.Sprintf("%s  (%s) - %s", filepath.Base(file.Path), size, file.What)))
 		path := widget.NewLabel("    " + file.Path)
 		rows.Add(container.NewVBox(head, path))
 	}
@@ -392,7 +397,11 @@ func (sh *shell) copyMemoryPath(g *GUI, path string) {
 
 // openMemoryFile hands one file to the desktop's default handler.
 func (sh *shell) openMemoryFile(g *GUI, path string) {
-	if err := revealFile(path); err != nil {
+	reveal := sh.reveal
+	if reveal == nil {
+		reveal = revealFile
+	}
+	if err := reveal(path); err != nil {
 		// The path is the fallback, not an apology: if the platform has no handler, the
 		// human still has the file named and can open it wherever they like.
 		g.v.noteLocal(err.Error() + "\n" + path)

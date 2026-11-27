@@ -24,6 +24,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/VictorLowther/mini/env"
 	"github.com/VictorLowther/mini/job"
@@ -41,6 +42,11 @@ type fakeSpawner struct {
 	result job.Result
 	calls  int
 	last   SpawnRequest
+	// block, when set, makes the child run until its context is cancelled instead of
+	// answering at once. It exists to test the cancellation path, which nothing else can
+	// reach deterministically: an already-returned child leaves nothing to stop.
+	block chan struct{}
+	run   *job.Run
 }
 
 func (f *fakeSpawner) Spawn(_ context.Context, req SpawnRequest) (SpawnReply, error) {
@@ -51,11 +57,16 @@ func (f *fakeSpawner) Spawn(_ context.Context, req SpawnRequest) (SpawnReply, er
 		code := 0
 		res.ExitCode = &code // the default ending is a completed run, as host's is
 	}
+	block := f.block
 	run, err := f.jm.Start(job.Spec{
 		Kind:    session.KindSubagent,
 		Label:   req.Name,
 		Command: "subagent " + req.Name,
-		Run: func(_ context.Context, out io.Writer) job.Result {
+		Run: func(ctx context.Context, out io.Writer) job.Result {
+			if block != nil {
+				<-ctx.Done()
+				return job.Result{Reason: "cancelled"}
+			}
 			fmt.Fprint(out, report)
 			return res
 		},
@@ -63,6 +74,7 @@ func (f *fakeSpawner) Spawn(_ context.Context, req SpawnRequest) (SpawnReply, er
 	if err != nil {
 		return SpawnReply{}, err
 	}
+	f.run = run
 	return SpawnReply{JobID: run.ID(), OutputPath: run.OutputPath(), Name: req.Name}, nil
 }
 
@@ -340,5 +352,103 @@ func TestConsolidateReadsTheFileNotTheSnapshot(t *testing.T) {
 	}
 	if !strings.Contains(f.last.Prompt, "lesson learned later in the session") {
 		t.Error("the consolidator was fed the session-start snapshot, not the file as it stands")
+	}
+}
+
+// TestConsolidatorNameIsFixedIs the single-flight pin.
+//
+// The name is not decoration: host.nameAvailable refuses a second child of a name while the
+// first is still working, and that refusal is the only thing standing between a human who
+// presses the menu item twice and two consolidators that each read the same corpus and
+// adopt over one another - a lost update on the generated half of memory. Generating a
+// unique name per call, which is what a contributor reaching for "memory consolidation 2"
+// would do, removes the protection silently. So the name is asserted to be the constant,
+// across two calls.
+func TestConsolidatorNameIsFixed(t *testing.T) {
+	l, f, _ := consolidateLoop(t, "- a lesson\n", "old\n", "first\n")
+	if _, err := l.ConsolidateMemory(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	first := f.last.Name
+	if _, err := l.ConsolidateMemory(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if first == "" || f.last.Name != first {
+		t.Errorf("the consolidator's name changed between runs (%q then %q), so two can run at once", first, f.last.Name)
+	}
+}
+
+// TestConsolidateCancellationStopsTheChild is the third §9.4 rule with teeth: a run that has
+// been cancelled must not keep spending the model's budget on a result nobody will adopt.
+//
+// The production change that turns it red is dropping the run.Kill() on the wait's error
+// path. The suite was green with that line deleted - the reverse probe found it - because
+// every other test's child had already finished, and there was nothing left to stop.
+func TestConsolidateCancellationStopsTheChild(t *testing.T) {
+	l, f, root := consolidateLoop(t, "- a lesson\n", "the summary to keep\n", "never adopted")
+	f.block = make(chan struct{})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel() // the human already walked away before the child got a turn
+
+	_, err := l.ConsolidateMemory(ctx)
+	if err == nil {
+		t.Fatal("a cancelled consolidation reported success")
+	}
+	if !strings.Contains(err.Error(), "nothing was written") {
+		t.Errorf("error = %v, want it to say plainly that nothing was written", err)
+	}
+	if got := readSummary(t, root); !strings.Contains(got, "the summary to keep") {
+		t.Errorf("summary.md changed on a cancelled pass: %q", got)
+	}
+	// The child is actually gone, not merely unwaited-on.
+	deadline := time.Now().Add(2 * time.Second)
+	for f.run.State() == session.JobRunning && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if f.run.State() != session.JobKilled {
+		t.Errorf("the cancelled consolidator ended %s, want killed", f.run.State())
+	}
+}
+
+// TestConsolidateWithoutARegistryNamesTheSeam is the same honesty as the spawner guard: a
+// loop that cannot track a job must say so rather than spawn one nobody can wait on.
+func TestConsolidateWithoutARegistryNamesTheSeam(t *testing.T) {
+	l, f, _ := consolidateLoop(t, "- a lesson\n", "old\n", "x")
+	l.Jobs = nil
+	if _, err := l.ConsolidateMemory(context.Background()); err == nil {
+		t.Fatal("a session with no registry reported a consolidation")
+	}
+	if f.calls != 0 {
+		t.Error("a consolidator was spawned that nothing could wait on")
+	}
+}
+
+// TestAwaitConsolidatorAnswersFromTheRow is the race branch, tested directly because it is
+// not reachable deterministically through ConsolidateMemory.
+//
+// The manager drops a live handle as soon as a run ends, so asking for one after the fact
+// reports an unknown job. Treating that as a failure - which is what a naive
+// Get-then-Wait does - would tell a human that the one consolidation that finished fastest
+// had broken. The row is authoritative either way, and this pins that the fallback reads it.
+func TestAwaitConsolidatorAnswersFromTheRow(t *testing.T) {
+	l, f, _ := consolidateLoop(t, "- a lesson\n", "old\n", "a real summary\n")
+	if _, err := l.ConsolidateMemory(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	id := f.run.ID()
+	// The forget goroutine is hung off `done`, so the handle goes away on its own clock.
+	deadline := time.Now().Add(2 * time.Second)
+	for _, err := l.Jobs.Get(id); err == nil && time.Now().Before(deadline); _, err = l.Jobs.Get(id) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if _, err := l.Jobs.Get(id); err == nil {
+		t.Fatal("the handle never went away, so this test would not have reached the fallback")
+	}
+	state, err := l.awaitConsolidator(context.Background(), id)
+	if err != nil {
+		t.Fatalf("a finished job whose handle is gone reported an error: %v", err)
+	}
+	if state != session.JobCompleted {
+		t.Errorf("state = %q, want completed read from the row", state)
 	}
 }

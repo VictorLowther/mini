@@ -87,7 +87,12 @@ type shell struct {
 	startDir string
 	// setup is the wizard's seam: write this provider out. The pane asks and
 	// validates; only the caller knows which file and which keys mean "configured".
-	setup func(SetupProvider) error
+	// reveal hands one memory file to the desktop's default handler. It is a seam for the
+	// same reason opener and exporter are: without it, the only way to test the Memory pane's
+	// Open button is to actually launch the desktop application on the machine running the
+	// tests. Production gets revealFile; a test gets a recorder.
+	reveal func(path string) error
+	setup  func(SetupProvider) error
 	// setupCurrent is what mini would run with today, which is what the wizard
 	// pre-fills. Plain data rather than a getter because it is read once, at the
 	// moment the window is assembled, from a config nobody can change under it.
@@ -223,6 +228,7 @@ func newShell(o GUIOptions) *shell {
 		settingsEdits:  o.SettingsEdits,
 		settingsForm:   o.SettingsSections,
 		resolveProject: o.ResolveProject,
+		reveal:         revealFile,
 	}
 	sh.window = a.NewWindow("mini")
 	sh.tabs = container.NewDocTabs()
