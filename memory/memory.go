@@ -186,7 +186,7 @@ func (m *Memory) scrubLines(raw string, max int) string {
 	for i, line := range lines {
 		// Bounding is per line, so one pathological line cannot cost more than max;
 		// Block additionally bounds the whole summary against the budget.
-		out, cut := bound(redact(neutralise(line)), max)
+		out, cut := scrub(line, max)
 		lines[i] = out
 		if cut {
 			m.cutLines++
@@ -241,8 +241,8 @@ func (m *Memory) parseLearned(raw string) {
 		kept++
 		body := strings.TrimPrefix(line, "- ")
 		content, context := splitContext(body)
-		content, cc := bound(redact(neutralise(content)), MaxLineChars)
-		context, xc := bound(redact(neutralise(context)), MaxContextChars)
+		content, cc := scrub(content, MaxLineChars)
+		context, xc := scrub(context, MaxContextChars)
 		m.lessons = append(m.lessons, Lesson{Content: content, Context: context, Truncated: cc || xc})
 		if cc || xc {
 			m.cutLines++
@@ -431,13 +431,13 @@ func boundMiddle(s string, max int) (string, bool) {
 	return string(runes[:head]) + Marker + string(runes[len(runes)-tail:]), true
 }
 
-// Root is the directory these came from, for the later /memory command and for
-// diagnostics. It is the absolute path the block prints, so the two cannot disagree.
+// Root is the directory these came from, for the /memory command and for diagnostics. It is
+// the absolute path the block prints, so the two cannot disagree.
 func (m *Memory) Root() string { return m.root }
 
-// LearnedPath and SummaryPath are the two files, for the write path in the next unit.
-// They are methods rather than re-derived at each call site so "/remember" and the block
-// cannot end up pointing at different files.
+// LearnedPath and SummaryPath are the two files, and the whole of the write path's address.
+// They are methods rather than re-derived at each call site so that "/remember", consolidate
+// and the block cannot end up pointing at different files.
 func (m *Memory) LearnedPath() string { return filepath.Join(m.root, LearnedFile) }
 func (m *Memory) SummaryPath() string { return filepath.Join(m.root, SummaryFile) }
 

@@ -147,8 +147,8 @@ func (m *Memory) Remember(content, context string) (*LessonWrite, error) {
 // bounded by the same limits the read path uses, so what lands in the file is exactly what
 // the block will render: a lesson cannot get one character shorter every time it is read.
 func scrubLesson(content, context string) (Lesson, error) {
-	c, cc := bound(redact(neutralise(strings.TrimSpace(content))), MaxLineChars)
-	x, xc := bound(redact(neutralise(strings.TrimSpace(context))), MaxContextChars)
+	c, cc := scrub(strings.TrimSpace(content), MaxLineChars)
+	x, xc := scrub(strings.TrimSpace(context), MaxContextChars)
 	if c == "" {
 		// The whole text was delimiters or control characters. Refusing is the honest
 		// answer; writing "- " would store nothing and report that something was remembered.
@@ -248,8 +248,8 @@ func insertLesson(text string, lesson Lesson) (out string, count int, evicted []
 func parseLessonLine(line string) Lesson {
 	body := strings.TrimSpace(strings.TrimPrefix(line, "- "))
 	content, context := splitContext(body)
-	content, cc := bound(redact(neutralise(content)), MaxLineChars)
-	context, xc := bound(redact(neutralise(context)), MaxContextChars)
+	content, cc := scrub(content, MaxLineChars)
+	context, xc := scrub(context, MaxContextChars)
 	return Lesson{Content: content, Context: context, Truncated: cc || xc}
 }
 
