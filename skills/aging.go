@@ -48,9 +48,9 @@ type ReadCall struct {
 	// Tool is the tool that ran. Carried and not consulted, which is the decision
 	// session.ToolCallRef names for the same field: a `read` of a path proves the file
 	// was opened while a job id naming one proves nothing, but "this session read that
-	// skill" already has an owner in Set.Loaded, and a sweep crediting a different set of
-	// calls than /skills reports would archive a skill the status line still calls read.
-	// Change the matcher in one place or not at all.
+	// skill" already has an owner in Skill.credits, and a sweep crediting a different set
+	// of calls than /skills reports would archive a skill the status line still calls
+	// read. Change the matcher in one place or not at all.
 	Tool string
 	// Command is the text the ledger stored for the call: the bare path for `read`, the
 	// whole shell line for bash. Both count, which is why this is not called Path.
@@ -71,7 +71,8 @@ type ReadCall struct {
 // pays one bounded walk and not a whole-store scan.
 //
 // A walk rather than a finished map for one reason: which command names which skill is
-// containsPath's boundary test, and it has to stay in this package. A precomputed map
+// Skill.credits and the containsPath boundary test under it, and that has to stay in this
+// package. A precomputed map
 // means the caller deciding that question, which either duplicates the predicate away
 // from its tests or replaces it with a substring match - and a substring match is how
 // `/skills/go` keeps a dead `/skills/golang` advertised forever, the direction of error
