@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/VictorLowther/mini/config"
+	minictx "github.com/VictorLowther/mini/context"
 	"github.com/VictorLowther/mini/env"
 	"github.com/VictorLowther/mini/job"
 	"github.com/VictorLowther/mini/model"
@@ -331,6 +332,12 @@ type Loop struct {
 	// Recorder and the terminal is for Hooks. Rescan keeps the roots inside
 	// the value, so a mid-session refresh needs no path knowledge here.
 	Skills *skills.Set
+	// Instructions is the AGENTS.md / MINI.md block, already read when the session
+	// was built (§7.5). Nil means this session has none, which is a normal state and
+	// not a degraded one: Render is nil-safe and the template section is conditional,
+	// so a session with no instruction files renders a prompt byte-identical to the
+	// one this feature shipped without.
+	Instructions *minictx.Set
 	// Handler receives streamed reasoning/content while Model.Query runs.
 	Handler *model.Handler
 	Logger  *slog.Logger
@@ -1148,7 +1155,7 @@ func announcedSkills(v any) map[string]string {
 // the constant moving with it, which is the same lesson extraction already learned the
 // hard way: a fingerprint over content alone stays current for the wrong reason, and
 // every install made by the old build keeps its old result forever.
-const PromptVersion = 2
+const PromptVersion = 3
 
 // refreshPromptIfStale re-renders a resumed session onto the current prompt revision,
 // and reports whether it did.
@@ -2051,6 +2058,9 @@ func (l *Loop) TemplateVars(kwargs ...map[string]any) map[string]any {
 			// directory scan. Absence is now a stated value rather than a
 			// missing key.
 			"skill_list": skills.Listing(l.skillsCatalog()),
+			// Supplied unconditionally, empty when there is nothing: the template renders under
+			// missingkey=error, so an absent key fails the whole prompt at startup.
+			"instruction_files": l.Instructions.Render(),
 			// No has_jobs gate: `bash` promotes a command that outlives its
 			// timeout into a job, so the job tools are a consequence of the shell
 			// rather than an optional capability a session might lack. Gating the

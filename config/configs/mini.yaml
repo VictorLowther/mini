@@ -308,6 +308,12 @@ agent:
     ```bash
     anything
     ```
+    {{- if .instruction_files}}
+
+    ## Instruction files
+
+    {{.instruction_files}}
+    {{- end}}
   # confirm asks before each batch, yolo never asks, human runs what you type
   # instead of asking the model. Anything else is refused at startup rather than
   # silently disabling the prompts. See: mini help modes.

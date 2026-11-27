@@ -99,6 +99,13 @@ func TestShippedPromptFitsItsCeiling(t *testing.T) {
 	if strings.Contains(top, "<available_skills>") {
 		t.Fatal("a skill catalog leaked into the measured prompt; this ceiling bounds the loop alone")
 	}
+	// Same reason as above, and the same failure if it is not checked: an
+	// instruction block is conditional payload rather than loop prose, and on a
+	// machine where the checkout carries an AGENTS.md the ceiling would silently
+	// start measuring this repository's own instruction files.
+	if strings.Contains(top, "## Instruction files") {
+		t.Fatal("an instruction block leaked into the measured prompt; this ceiling bounds the loop alone")
+	}
 
 	for _, shape := range []struct{ label, text string }{
 		{"a top-level session", top},

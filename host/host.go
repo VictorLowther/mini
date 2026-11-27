@@ -42,6 +42,7 @@ import (
 
 	"github.com/VictorLowther/mini/agent"
 	"github.com/VictorLowther/mini/config"
+	minictx "github.com/VictorLowther/mini/context"
 	"github.com/VictorLowther/mini/env"
 	"github.com/VictorLowther/mini/job"
 	"github.com/VictorLowther/mini/model"
@@ -487,6 +488,17 @@ func (p *Process) Open(spec Spec) (*Session, error) {
 		}
 		l.Skills = set
 	}
+
+	// Persistent instructions (§7.5), read once here like the catalog: this is the
+	// one place that knows both the working directory and the project, and the
+	// cadence is a deliberate staleness - a file edited mid-session is picked up by
+	// the next one, not the next turn, because the prompt is the cache prefix.
+	home, _ := os.UserHomeDir()
+	instructions := minictx.Discover(e.CWD, sess.Project, home)
+	for _, w := range instructions.Warnings() {
+		log.Warn("instructions: " + w)
+	}
+	l.Instructions = instructions
 
 	// The read path policy, compiled once per session. It is built after the
 	// skill scan because the roots a session may read for free are exactly the
