@@ -8,8 +8,10 @@ import (
 
 // The scrub pipeline: neutralise, then redact, then bound.
 //
-// It runs on READ, over every line of both files, rather than on write (§7.8). That is
-// the load-bearing decision in this file. The model writes memory with `bash` exactly as
+// It runs on READ, over every line of both files, and that is the load-bearing decision in
+// this file. The write path in write.go runs it too, which is hygiene rather than defence:
+// /remember is the only place mini holds the pen, so it should not store bytes the reader
+// will spend three stages undoing. The model writes memory with `bash` exactly as
 // it writes any other file, so nothing about the bytes in learned.md is guaranteed: a
 // hand edit, a copy-paste out of a log, a file a previous session's tool output produced,
 // or text this session's model was prompted into writing. Its contents come back next
@@ -140,11 +142,17 @@ func bound(s string, max int) (string, bool) {
 
 // Scrub runs the full pipeline over one line of remembered text.
 //
-// It is exported for the write path the next unit adds: §7.8 has /remember "doing the
-// same scrub" before it appends, and one function shared by read and write is the
-// difference between a rule and two rules that drift apart. The read path is the one
-// that has to hold; a write-time scrub is convenience.
+// It is exported for callers that only want the text; §7.8 has /remember "doing the same
+// scrub" before it appends. Where a caller has to know whether the line was cut, use scrub,
+// which is the same pipeline with the bound's decision kept - one expression for the rule,
+// so read and write cannot drift into being two rules.
 func Scrub(s string, max int) string {
-	out, _ := bound(redact(neutralise(s)), max)
+	out, _ := scrub(s, max)
 	return out
+}
+
+// scrub is the pipeline: neutralise, then redact, then bound, reporting whether the bound
+// bit. Every line of every memory file, read or written, goes through this one function.
+func scrub(s string, max int) (string, bool) {
+	return bound(redact(neutralise(s)), max)
 }
