@@ -31,13 +31,29 @@ const (
 	// that stays short in lines and runs long in words.
 	maxBuiltinTokens = 5000
 	minBuiltinDesc   = 40
+	maxBuiltinDesc   = 300
 )
 
-// builtinQuantifier is §12.1's cheap check, run as a failure rather than a review note.
-// A universal trigger is prompt text wearing a skill's clothes, and 13 of superpowers' 14
-// descriptions drifted into exactly this (§11.2). Word boundaries matter: "anything" is
-// not "any".
-var builtinQuantifier = regexp.MustCompile(`(?i)\b(any|always|every|whenever)\b`)
+// builtinCoercion catches a description commanding that it be used, which is a different
+// thing from one stating how widely it applies.
+//
+// This replaced a blanket ban on the words any / always / every / whenever (§12.1's cheap
+// check), and the ban was wrong. It assumed a universal quantifier in a trigger means the
+// content is really prompt text, and sometimes it does - but it also catches the honest
+// case, a skill whose domain genuinely is all coding work. Applied to the distilled
+// minimality ladder it deleted the phrase that made the thing load: the upstream pack says
+// "use on any coding task", the ban forced a narrower enumeration, and a narrower
+// description is a skill that sits on disk while the agent over-builds. A rule that
+// silently makes its own subject worse is not a rule.
+//
+// What actually goes wrong with a trigger is coercion and marketing, and those have
+// specific shapes: an instruction to use the skill rather than a condition for it, and a
+// claim of authority in place of a predicate. Both survive a quantifier ban; neither is
+// ambiguous. Bare "any" naming a domain is not a failure signal at all - if the domain
+// really is everything, "any" is the accurate word, and the question of whether that
+// belongs in the system prompt is answered by §12.1's own test of whether it fires and
+// changes behaviour, not by its vocabulary.
+var builtinCoercion = regexp.MustCompile(`(?i)\b(always\s+use|must\s+(use|be\s+used)|every\s+time|whenever\s+you|even\s+if\s+(they|the\s+user)\s+does?n'?t\s+ask|without\s+asking|never\s+skip|the\s+definitive|expert\s+skill|world.class)\b`)
 
 // builtinDeferral names another skill in running prose — "use the go skill", "defer to
 // the cobra-viper skill". A builtin may only point at a sibling that ships in the same
@@ -103,14 +119,21 @@ func TestBuiltinSkillsConform(t *testing.T) {
 				t.Errorf("body is ~%d tokens, over the %d-token ceiling", tok, maxBuiltinTokens)
 			}
 
-			if !strings.HasPrefix(sk.Description, "Use when ") {
-				t.Errorf("description must open with `Use when ` and a triggering condition, got %q", first(sk.Description, 60))
+			// Open on a condition. "Use when" and "Use on" both do; what is being
+			// prevented is a description that opens by summarising the procedure, which
+			// then gets obeyed instead of read.
+			if !strings.HasPrefix(sk.Description, "Use when ") && !strings.HasPrefix(sk.Description, "Use on ") {
+				t.Errorf("description must open with `Use when ` or `Use on ` and a triggering condition, got %q", first(sk.Description, 60))
 			}
 			if len(sk.Description) < minBuiltinDesc {
 				t.Errorf("description is %d characters; a trigger that short routes nothing", len(sk.Description))
 			}
-			if m := builtinQuantifier.FindAllString(sk.Description, -1); len(m) > 0 {
-				t.Errorf("description uses a universal quantifier %v; name an observable predicate instead", m)
+			if len(sk.Description) > maxBuiltinDesc {
+				t.Errorf("description is %d characters, over the %d limit; it is re-sent to every session and every subagent forever",
+					len(sk.Description), maxBuiltinDesc)
+			}
+			if m := builtinCoercion.FindAllString(sk.Description, -1); len(m) > 0 {
+				t.Errorf("description coerces rather than triggering: %v; name the condition the reader can observe instead", m)
 			}
 
 			for _, banned := range []struct {
@@ -197,4 +220,59 @@ func sortedKeys(m map[string]bool) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// TestDescriptionChecksRejectBadOnes runs the description rules against strings that must
+// fail them, because a lint nobody has seen reject anything is a lint that is not running.
+//
+// The builtin conformance test only ever sees the ten shipped skills, so every one of these
+// checks could be silently vacuous - matching nothing in the tree, and passing forever -
+// while still printing a green result. The original quantifier ban is the cautionary case
+// for this file: it did have an effect, and the effect was to delete the phrase that made
+// the minimality ladder load, which no test of shipped shape could ever have shown.
+func TestDescriptionChecksRejectBadOnes(t *testing.T) {
+	bad := []struct {
+		desc, want string
+	}{
+		{"Use when writing code. Always use this skill before shipping.", "always use"},
+		{"Use when reviewing code, must be used on every change.", "must use"},
+		{"Use when reviewing code, even if the user doesn't ask.", "coercion"},
+		{"Use when you need the definitive approach to a bug.", "marketing"},
+		{"Use when an expert skill for debugging is warranted.", "marketing"},
+		{"This skill helps with code quality and testing generally.", "opening"},
+		{"Use on refactoring.", "short"},
+	}
+	for _, tc := range bad {
+		t.Run(tc.want, func(t *testing.T) {
+			opens := strings.HasPrefix(tc.desc, "Use when ") || strings.HasPrefix(tc.desc, "Use on ")
+			coerces := builtinCoercion.MatchString(tc.desc)
+			tooShort := len(tc.desc) < minBuiltinDesc
+			tooLong := len(tc.desc) > maxBuiltinDesc
+			if !(!opens || coerces || tooShort || tooLong) {
+				t.Errorf("a %s description passed every check: %q", tc.want, tc.desc)
+			}
+		})
+	}
+
+	// And the shapes that must be allowed. The breadth case is the one this file exists
+	// to protect: it names a universal domain without ordering itself to be used, and the
+	// previous rule rejected it.
+	for _, good := range []string{
+		"Use on any coding task — writing, changing, fixing or reviewing — and before " +
+			"adding a helper, a file or a dependency. Not for designs with no code yet " +
+			"(the design-review skill).",
+		"Use when a test fails, a build breaks, or observed behaviour differs from what the " +
+			"code was meant to do, before proposing a fix; also when a second or third patch " +
+			"at the same site has not worked. Not for reviews (the review skill).",
+	} {
+		if !strings.HasPrefix(good, "Use when ") && !strings.HasPrefix(good, "Use on ") {
+			t.Errorf("a valid opening was rejected: %q", first(good, 40))
+		}
+		if m := builtinCoercion.FindAllString(good, -1); len(m) > 0 {
+			t.Errorf("a description with no coercion was flagged %v: %q", m, first(good, 40))
+		}
+		if len(good) < minBuiltinDesc || len(good) > maxBuiltinDesc {
+			t.Errorf("length %d is outside the accepted band: %q", len(good), first(good, 40))
+		}
+	}
 }

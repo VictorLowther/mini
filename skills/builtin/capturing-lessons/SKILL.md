@@ -1,10 +1,10 @@
 ---
 name: capturing-lessons
 description: >
-  Use when a session has just paid effort to discover something — a repeated re-read, a
-  re-derived decision, a reverted edit, a correction from the human — and it is about to
-  be written off as a one-off. Not for how to write the file (the authoring-skills skill)
-  or whether it works (the auditing-skills skill).
+  Use when a session has paid effort to discover something — a re-derived decision, a
+  reverted edit, a correction from the human — that is about to be written off as a
+  one-off. Not for writing the file (the authoring-skills skill) or judging whether it
+  works (the auditing-skills skill).
 ---
 
 # Capturing lessons

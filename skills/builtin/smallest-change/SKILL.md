@@ -1,9 +1,10 @@
 ---
 name: smallest-change
 description: >
-  Use when about to write, change, fix or refactor code, and before adding a helper,
-  file, dependency, option or layer; when a diff has outgrown the task or the human
-  says it is over-built. Not for a design with no code yet (the design-review skill).
+  Use on any coding task — writing, changing, fixing, refactoring or reviewing — and
+  before adding a helper, file, dependency, option or layer. Also when a diff has
+  outgrown the task or the human says it is over-built. Not for a design with no code
+  yet (the design-review skill).
 ---
 
 # The smallest change that works

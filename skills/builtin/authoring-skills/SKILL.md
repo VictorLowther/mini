@@ -31,10 +31,16 @@ their own current request.
 - **Key on a transition, not a topic.** "About to claim work is complete" fires at a
   moment. "Code quality" describes a subject and will lose to any skill that names the
   moment better.
-- **No universal quantifiers.** `any`, `every`, `always`, `whenever` in a description are a
-  sign the content is really prompt text. A rule that genuinely applies everywhere belongs
-  in the system prompt; a skill claiming it is fighting the loader, and when it wins it has
-  stopped being a skill.
+- **State the breadth the skill actually has, and never command its own use.** If the
+  domain really is all coding work, say "on any coding task" and name the activities: a
+  trigger that hides its own scope is a file on disk while the behaviour is being missed.
+  What a description may not do is order itself to be used ("always use this", "even if
+  they don't ask", "never skip") or assert authority instead of a condition ("the
+  definitive", "expert skill") - those are not triggers, and a model obeys them on prompts
+  that have nothing to do with the skill.
+- **A skill that applies to everything is worth one question, not a vocabulary test.**
+  Whether it belongs in the system prompt instead is answered by whether it fires and
+  changes behaviour, not by whether it contains the word "any".
 - **No coercion, credentials or marketing.** "Always use this", "even if they don't ask",
   "expert skill for", "the definitive" — an invocation instruction is not a trigger, and a
   model obeys one on prompts that have nothing to do with the skill.
