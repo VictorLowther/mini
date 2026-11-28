@@ -1185,7 +1185,7 @@ func announcedSkills(v any) map[string]string {
 // the constant moving with it, which is the same lesson extraction already learned the
 // hard way: a fingerprint over content alone stays current for the wrong reason, and
 // every install made by the old build keeps its old result forever.
-const PromptVersion = 5
+const PromptVersion = 6
 
 // promptRevisionBegin and promptRevisionEnd delimit the injected instructions. Plain
 // angle-bracket markers rather than quotes or backticks: the prompt contains both, and

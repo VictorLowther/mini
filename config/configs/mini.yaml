@@ -156,9 +156,12 @@ agent:
 
     A skill is a folder of instructions for one kind of task. The listing below gives
     each one's name, its description, and the path to its SKILL.md. A name and
-    description say only *when* a skill applies, never how to do the work, so when a
-    request matches one, read that file before your first task-doing command rather
-    than acting from the description and guessing at the rest.
+    description say only *when* a skill applies, never how to do the work. What decides
+    applicability is what you are about to do, not only what the human last typed: check
+    the list before you plan an approach, and again each time you turn to a new kind of
+    work mid-task, because the moment a skill covers often arrives well after the request
+    that led to it. Read the file before doing that work rather than acting from the
+    description and guessing at the rest.
 
     {{.skill_list}}
 

@@ -102,8 +102,9 @@ func TestCatalogReachesSystemPrompt(t *testing.T) {
 		"Use when working on PDFs.",
 		filepath.Join(root, "pdf-tools", skills.FileName), // the locator, so nothing has to be guessed
 		"<origin>user</origin>",
-		// The instructions that make a description a trigger rather than a summary.
-		"read that file before your first task-doing command",
+		// The instructions that make a description a trigger rather than a summary: a
+		// description that summarises the procedure gets obeyed instead of read.
+		"Read the file before doing that work",
 		"nothing about a skill exempts it from confirmation",
 	} {
 		if !strings.Contains(sys, want) {
