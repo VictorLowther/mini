@@ -250,6 +250,18 @@ func (l *Loop) MarkLooked() {
 // be generic prose about tests. And it always leaves an exit ramp: without the
 // "or stop anyway" sentence the note reads as a demand to keep working, which is
 // how a look-back prompt becomes a continuation loop.
+//
+// The third paragraph exists because of a failure this harness caused three times
+// in one session, twice to subagents whose entire deliverable was their final turn.
+// "If the check passes, say so and cite what you ran" describes the reply as a
+// statement *about* the work, and the exit ramp then invites the model to stop
+// having produced that statement - so the report arrived as "I'll print my full
+// report verbatim", or as an enumeration of findings withheld from a reply that
+// never came. The check was done; its result was thrown away because the prompt
+// framed the turn as a status update rather than as the artifact. Hence the rule
+// below, stated as a fact about how the reply is consumed rather than as a
+// preference: described-but-unwritten work does not exist on the other side of
+// this boundary.
 func (l *Loop) lookBackNote() (model.Message, bool) {
 	l.mu.Lock()
 	mutated := l.mutated
@@ -292,10 +304,16 @@ func (l *Loop) lookBackNote() (model.Message, bool) {
 			"direction you were asked to move it. Run one concrete check that exercises the " +
 			"condition as written, and keep the scope of the check equal to the scope of the " +
 			"claim - one file passing does not prove the feature works. If the check passes, " +
-			"say so and cite what you ran. If it does not, or you cannot run such a check, " +
+			"name it and cite what you ran; if it does not, or you cannot run such a check, " +
 			"say that plainly and leave the condition unmet.\n\n" +
-			"If the work genuinely is finished and examined, or you are stopping to report " +
-			"where it stands, reply and stop; this is asked once per session.",
+			"Then put the work itself in this reply. If you were asked for findings, a " +
+			"report, an answer or a summary, write it out in full here, with the check " +
+			"result as a line at the end rather than the whole of it. Nothing you only " +
+			"describe is delivered: whoever reads this sees only the text of this turn, so " +
+			"a reply that says you have the report, or that you will print it, or lists what " +
+			"you left out, has delivered none of it.\n\n" +
+			"If the work genuinely is finished and examined, reply with it and stop; this is " +
+			"asked once per session.",
 		"extra": map[string]any{"interrupt_type": model.KindLookBack},
 	}, true
 }

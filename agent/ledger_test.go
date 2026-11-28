@@ -934,6 +934,49 @@ func TestLookBackWithoutAConditionSaysWhichThingIsMissing(t *testing.T) {
 	}
 }
 
+// TestLookBackAsksForTheWorkInTheReply is the guard against a wording regression that
+// cost three deliverables in one session. The note used to close with "if the check
+// passes, say so and cite what you ran" and then invite the model to stop, which reads -
+// to an agent whose entire deliverable is its final turn - as permission to reply with a
+// status report *about* the report. What actually arrived was "I'll print my full report
+// verbatim", and an enumeration of findings withheld from a reply that never came.
+//
+// So the note has to say where the artifact goes, and it has to foreclose the two shapes
+// the failure took: claiming to have it, and describing what was left out.
+//
+// Red if: the artifact rule is dropped, or "say so and cite what you ran" returns as the
+// whole of what a passing check owes the conversation.
+func TestLookBackAsksForTheWorkInTheReply(t *testing.T) {
+	l, _ := ledgerLoop(t, "the feature works end to end")
+	l.mu.Lock()
+	l.mutated = true
+	l.mu.Unlock()
+	l.ledgerObservation(ledgerAction(map[string]any{
+		"items": []any{map[string]any{"content": "build it", "status": "done"}},
+	}))
+	note, ok := l.lookBackNote()
+	if !ok {
+		t.Fatal("a closed route with a mutating run should be asked")
+	}
+	content, _ := note["content"].(string)
+	for _, want := range []string{
+		"put the work itself in this reply",
+		"Nothing you only",
+		"the text of this turn",
+	} {
+		if !strings.Contains(content, want) {
+			t.Errorf("the note does not say the deliverable belongs in the reply (missing %q):\n%s", want, content)
+		}
+	}
+	// The check still matters; it just is not the whole of the reply.
+	if !strings.Contains(content, "cite what you ran") {
+		t.Error("the note stopped asking for the check to be cited")
+	}
+	if strings.Contains(content, "say so and cite what you ran") {
+		t.Error("the framing that ate three reports is back: naming the check must not be the only thing a passing run owes")
+	}
+}
+
 // TestSetGoalReplacesAndStaysAttributedToTheHuman is the window's write path
 // (Session ▸ Set goal…), and the case `--goal` cannot cover: a goal set halfway
 // through, after the map already holds one. One-shot constrains the tool and not
