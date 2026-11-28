@@ -24,6 +24,7 @@ package memory
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -171,15 +172,26 @@ func LoadWith(root string, limitTokens int) *Memory {
 	if root == "" {
 		return m
 	}
+	// `why` is reported whether or not the read succeeded. It means two different
+	// things - "could not read this" and "read this, but not all of it" - and the
+	// second arrives with ok true, so a branch that only ran on failure would drop the
+	// one notice that says a memory file was cut. A truncated memory that reads as a
+	// complete memory is the silent version of the bug §9.4 exists to prevent.
 	if raw, why, ok := read(filepath.Join(root, SummaryFile)); ok {
 		var cut int
 		m.summary, cut = scrubLines(raw, MaxLineChars)
 		m.cutLines += cut
+		if why != "" {
+			m.warnings = append(m.warnings, why)
+		}
 	} else if why != "" {
 		m.warnings = append(m.warnings, why)
 	}
 	if raw, why, ok := read(filepath.Join(root, LearnedFile)); ok {
 		m.parseLearned(raw)
+		if why != "" {
+			m.warnings = append(m.warnings, why)
+		}
 	} else if why != "" {
 		m.warnings = append(m.warnings, why)
 	}
@@ -189,16 +201,39 @@ func LoadWith(root string, limitTokens int) *Memory {
 // read returns a file's bytes, or a warning-shaped reason it could not. The two empty
 // cases are distinguished because a file that is absent is memory working as designed and
 // a file that cannot be read is memory silently going quiet.
+// MaxFileBytes bounds how much of one memory file is read. Not a prompt budget:
+// these files are the ones the block tells the model to edit "the way you would edit any
+// file", so the one reader in this change set without a guard was the one sitting over
+// content a `cat build.log >> learned.md` can turn into gigabytes. The bound matches
+// context.MaxFileBytes and skills.maxBodyRead for the same reason - it stops a
+// pathological file from being slurped at startup, and nothing else.
+const MaxFileBytes = 1 << 20
+
 func read(path string) (string, string, bool) {
-	b, err := os.ReadFile(path)
-	switch {
-	case err == nil:
-		return string(b), "", true
-	case os.IsNotExist(err):
-		return "", "", false
-	default:
+	f, err := os.Open(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", "", false // absent is the normal case, not a finding
+		}
 		return "", fmt.Sprintf("%s: %v", path, err), false
 	}
+	defer f.Close()
+	// One byte more than the bound, so "there was more" is distinguishable from
+	// "exactly the bound" without a second stat.
+	b, err := io.ReadAll(io.LimitReader(f, MaxFileBytes+1))
+	if err != nil {
+		return "", fmt.Sprintf("%s: %v", path, err), false
+	}
+	if len(b) > MaxFileBytes {
+		// Reported rather than silent: content is being dropped from a file the model
+		// believes it is reading whole, and the size is the only clue that the memory
+		// file has stopped being a memory file.
+		return string(b[:MaxFileBytes]), fmt.Sprintf(
+			"%s is over the %d-byte bound on one memory file; only the first %d bytes were read - "+
+				"if this is a log rather than lessons, truncate the file",
+			path, MaxFileBytes, MaxFileBytes), true
+	}
+	return string(b), "", true
 }
 
 // scrubLines neutralises, redacts and bounds every line of a generated document.
@@ -252,6 +287,29 @@ const contextDelim = " _(context: "
 // silent splice-out.
 func (m *Memory) parseLearned(raw string) {
 	kept := 0
+	// Counted, then reported once with a couple of examples. §9.4's "count, don't drop"
+	// wants the human to know lines were skipped, and a per-line warning satisfies that
+	// on a hand-written file while producing 200,000 log lines at every session open
+	// after a single `cat build.log >> learned.md`. The count is the fact; the examples
+	// are so the first two lines can be found and the pattern recognised.
+	const warnExamples = 2
+	var skipped []string
+	skipCount := 0
+	reportSkipped := func() {
+		if skipCount == 0 {
+			return
+		}
+		if skipCount > warnExamples {
+			m.warnings = append(m.warnings, fmt.Sprintf(
+				"%s: %d line(s) were not lessons and are not shown (no leading \"- \"); e.g. %s",
+				LearnedFile, skipCount, strings.Join(skipped, ", ")))
+			return
+		}
+		for _, e := range skipped {
+			m.warnings = append(m.warnings,
+				fmt.Sprintf("%s: not a lesson and not shown (no leading \"- \"): %s", LearnedFile, e))
+		}
+	}
 	for _, line := range strings.Split(raw, "\n") {
 		if line == "" || strings.TrimSpace(line) == "" {
 			continue
@@ -260,8 +318,10 @@ func (m *Memory) parseLearned(raw string) {
 		// shown, so say so rather than dropping it quietly - the human editing the file
 		// is the audience for that, hence a warning and not a line in the block.
 		if !strings.HasPrefix(line, "- ") {
-			m.warnings = append(m.warnings,
-				fmt.Sprintf("%s: not a lesson and not shown (no leading \"- \"): %s", LearnedFile, excerpt(line)))
+			skipCount++
+			if len(skipped) < warnExamples {
+				skipped = append(skipped, excerpt(line))
+			}
 			continue
 		}
 		if kept >= MaxLessons {
@@ -278,6 +338,7 @@ func (m *Memory) parseLearned(raw string) {
 			m.cutLines++
 		}
 	}
+	reportSkipped()
 }
 
 // splitContext peels the trailing _(context: …)_ off a bullet, by the *last* occurrence.
@@ -325,7 +386,14 @@ func (m *Memory) Block() string {
 		return ""
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "# Memory\n\nRoot: %s\n\n", m.root)
+	// The root is scrubbed like everything else in the block. It is derived from the
+	// project path, and ProjectSlug keeps the raw basename of the checkout, so a
+	// directory whose name contains a newline can open a heading of its own inside the
+	// harness-authored header - above the "unverified text" disclaimer, and wearing the
+	// voice of the tool. context does the same thing to its file labels for the same
+	// reason; here the pipeline is already one file away, so this is the one string in
+	// the block that was skipping it.
+	fmt.Fprintf(&b, "# Memory\n\nRoot: %s\n\n", neutralise(m.root))
 	b.WriteString("Two markdown files sit there. Both are ordinary files - read one the way you would read any file, and edit one the way you would edit any file.\n")
 	b.WriteString("- `" + SummaryFile + "` is generated and disposable - the compressed corpus.\n")
 	b.WriteString("- `" + LearnedFile + "` is kept by the human and by you, newest first, and is never regenerated.\n\n")
