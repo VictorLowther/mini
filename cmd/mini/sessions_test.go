@@ -371,21 +371,21 @@ func TestResumeAfterMidCommandCrash(t *testing.T) {
 		t.Fatal("the resumed run never queried the model")
 	}
 	first := wire[0]
-	// Five messages, where this fixture once asked for six. The sixth was the
-	// skills notice, and it fired because the seeded prompt above says "sys" and
-	// carries no <available_skills> block: as far as that session knew it had never
-	// been shown a catalog, and mini now ships one, so the loop appended what
-	// appeared.
+	// Six messages, and the reason for the sixth has changed twice in one day, so it
+	// is worth being exact. It is neither a second task nor the skills notice this
+	// fixture used to expect: it is the prompt-update notice. The row was created
+	// before agent.PromptVersion existed, so it reads revision 0, and a resume onto a
+	// newer revision appends the current instructions as harness guidance at the step
+	// boundary.
 	//
-	// It no longer fires, for a reason worth keeping straight. The row was created
-	// before agent.PromptVersion existed, so it reads revision 0, and a resume onto
-	// a newer revision re-renders the prompt before the diff base is taken - so the
-	// transcript the model is sent does carry the catalog, and re-announcing it
-	// would be the spam commit 4950cee removed. The notice path itself is unchanged
-	// and still covered: TestResumeAnnouncesNewSkillsOnce exercises a session that
-	// stays within one revision, where the stored prompt wins and a skill added
-	// after it was rendered still has to be announced.
-	want := []string{"system", "user", "assistant", "tool", "user"}
+	// The skills notice is gone for good and that is the intended interaction. It
+	// fired here while the diff base was built from the stored "sys" prompt, which
+	// carries no catalog; the injected prompt does, so the model has now been shown
+	// one and there is nothing left to announce. That is also why the notice is
+	// appended rather than written over the stored system message: that message is the
+	// prompt cache prefix, and replacing it would cost every later request its
+	// prefill while persisting nothing the transcript does not already carry.
+	want := []string{"system", "user", "assistant", "tool", "user", "user"}
 	if len(first) != len(want) {
 		t.Fatalf("resumed request roles = %v, want %v", first, want)
 	}

@@ -126,14 +126,16 @@ CREATE TABLE IF NOT EXISTS sessions (
 	-- constraint 2 replays the STORED system prompt, which is right for a config
 	-- toggle and fatal for a loop rewrite, since the sessions that most need the
 	-- new habit are the ones already carrying an old one (docs/skills-memory-survey.md
-	-- §12.5). A resume re-renders when this differs from agent.PromptVersion and
+	-- §12.5). A resume appends the current text when this differs from agent.PromptVersion, and
 	-- not otherwise, so flipping agent.builtin_skills still cannot silently move a
 	-- session from one arm of a comparison to the other.
 	--
 	-- 0 rather than 1 as the default is the rollout, not a gap: every database
 	-- written before this column existed differs from the current revision, so the
-	-- first resume of every existing session re-renders once and lands on the
-	-- current prompt. After that it is stable again.
+	-- first resume of every existing session is told the current prompt once. The stored
+	-- system message is never rewritten - it is the prompt cache prefix, and editing it
+	-- would cost every later request its prefill - so 'stable' means the notice is not
+	-- repeated, not that the first message changed.
 	prompt_version  INTEGER NOT NULL DEFAULT 0,
 	created_at  INTEGER NOT NULL,
 	updated_at  INTEGER NOT NULL
@@ -668,7 +670,7 @@ type Row struct {
 	// lock, and a stale nonzero after a crash is the point of it.
 	ShownOrder int
 	// PromptVersion is the revision of the shipped prompt this session last read;
-	// 0 means it predates the stamp and will be re-rendered on its next resume.
+	// 0 means it predates the stamp and will be told the current prompt on its next resume.
 	PromptVersion int
 	CreatedAt     int64
 	UpdatedAt     int64
@@ -1250,8 +1252,8 @@ func privateSiblings(path string) {
 // that predates it, and the default is the whole point.
 //
 // A legacy row lands on 0 rather than on the current revision, which means the
-// first resume of every session that exists re-renders its system prompt once and
-// thereafter tracks the shipped one. That is not a migration cost to be minimised:
+// first resume of every session that exists is told the current prompt once and
+// thereafter keeps the transcript it was given. That is not a migration cost to be minimised:
 // it is §12.5's rollout mechanism. A methodology change otherwise reaches only
 // conversations started after the binary, which is precisely the set that did not
 // need it, and it makes an A/B comparison meaningless, because a resumed control

@@ -230,6 +230,14 @@ const (
 	// answer - the survey found no peer with a model-writable `verified` status
 	// for the reason given there.
 	KindLookBack = "LookBack"
+
+	// KindPromptUpdate carries mini's current operating instructions into a
+	// conversation that started under an older revision of them. It is appended at a
+	// step boundary like a job wake or a skills notice rather than written over the
+	// stored system message, because that message is the prompt cache prefix: editing
+	// it would cost every subsequent request its prefill to fix something one appended
+	// message fixes for free.
+	KindPromptUpdate = "PromptUpdate"
 	// KindGoalUpdate is the human naming or clearing this session's destination
 	// while it is running. The map holds their words and nothing in the
 	// conversation does, so the change itself sends the model to read it

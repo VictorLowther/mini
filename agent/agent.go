@@ -1111,7 +1111,22 @@ func (l *Loop) advertisedBaseline() map[string]string {
 			// skill on disk reads as brand new, and the same "Now available"
 			// block is appended once per resume, forever.
 			extra, _ := m["extra"].(map[string]any)
-			if kind, _ := extra["interrupt_type"].(string); kind != model.KindSkillsUpdate {
+			kind, _ := extra["interrupt_type"].(string)
+			if kind == model.KindPromptUpdate {
+				// A prompt revision carries the whole current prompt, catalog
+				// included, so the skills in it have genuinely been shown. Without
+				// this the base would be built from the original system message, the
+				// diff would see every skill as new, and the next boundary would
+				// announce a catalog the session has just been handed in full.
+				content, _ := m["content"].(string)
+				if found, ok := parseAdvertisedSkills(content); ok {
+					for k, v := range found {
+						base[k] = v
+					}
+				}
+				continue
+			}
+			if kind != model.KindSkillsUpdate {
 				continue
 			}
 			for k, v := range announcedSkills(extra[model.SkillsUpdateSnapshotKey]) {
@@ -1160,7 +1175,7 @@ func announcedSkills(v any) map[string]string {
 //
 // So the two are separated by a number a human increments. Same revision means keep
 // the stored prompt, and an A/B arm stays the arm it was born as; different revision
-// means the shipped loop text moved and the session re-renders onto it once.
+// means the shipped loop text moved and the session is told the new text once.
 //
 // The bump is enforced rather than remembered. agent/prompt_version_test.go pins a digest of
 // the shipped template beside this constant and fails when the template moves without
@@ -1169,58 +1184,60 @@ func announcedSkills(v any) map[string]string {
 // every install made by the old build keeps its old result forever.
 const PromptVersion = 4
 
-// refreshPromptIfStale re-renders a resumed session onto the current prompt revision,
-// and reports whether it did.
+// promptRevisionBegin and promptRevisionEnd delimit the injected instructions. Plain
+// angle-bracket markers rather than quotes or backticks: the prompt contains both, and
+// a delimiter that also occurs inside the text it delimits would end the block early -
+// in the model's reading of it, not just ours. They are asymmetric because a single
+// symmetric fence reads as an unclosed one once the payload runs to 15 KB.
+const (
+	promptRevisionBegin = "<mini-operating-instructions-current-revision>"
+	promptRevisionEnd   = "</mini-operating-instructions-current-revision>"
+)
+
+// promptRevisionNote is the current operating instructions, appended to a resumed
+// session that started under an older revision, and reports whether it fired.
 //
-// It replaces the stored system message rather than appending a new one, which is the
-// only edit this design allows to a transcript: history is append-only from inside a
-// turn because every earlier byte is cache prefix, but this runs at the top of Run
-// before a single request has been made, so the one thing invalidated is the prompt
-// cache the session was never going to hit anyway. That is the cost §12.5 accepts -
-// one miss per resumed session, once, per revision.
+// It is appended rather than written over the stored system message, and that is the
+// whole design. The system prompt is the prefix every request is cached on: replacing
+// it saves nothing that this message does not already achieve, and it costs the
+// conversation its prefill for the rest of its life. mini already has the right
+// mechanism for state the model must learn after a session began - a job wake, a
+// skills change, a goal notice, all appended at a step boundary and never edited in -
+// and §4 of the compaction research puts the reason: the live context is append-only.
+// A revision change is that same problem with a bigger payload, so it gets the same
+// answer.
 //
-// A loop with no session row cannot be stamped, and is left holding the transcript it
-// was handed rather than guessed at: with no row there is nothing to compare against,
-// and "unknown" must not become "re-render", or a headless run built without a store
-// would rewrite its own prompt on every call.
-func (l *Loop) refreshPromptIfStale() (bool, error) {
+// The stored transcript is therefore untouched and still describes what the session
+// actually started with, which is what makes the row's revision meaningful: it records
+// that this conversation has been told, not that its first message was rewritten.
+//
+// A loop with no session row cannot be stamped, and is left alone: with nothing to
+// compare against, "unknown" must not become "inject a 15 KB notice into every run".
+func (l *Loop) promptRevisionNote() (model.Message, bool, error) {
 	if l.Sess == nil || l.Sess.Row.PromptVersion == PromptVersion {
-		return false, nil
+		return model.Message{}, false, nil
 	}
 	system, err := l.render("system_template", l.Cfg.SystemTemplate)
 	if err != nil {
-		return false, fmt.Errorf("re-rendering the prompt of a resumed session: %w", err)
+		return model.Message{}, false, fmt.Errorf("re-rendering the prompt of a resumed session: %w", err)
 	}
-	msgs := l.Messages()
-	replaced := false
-	for i, m := range msgs {
-		if role, _ := m["role"].(string); role == "system" {
-			// A copy, not a mutation of the map handed in: the caller may still be
-			// holding the history it loaded, and a resumed transcript is shared with
-			// the view that painted it before the first turn ran.
-			fresh := model.Message{"role": "system", "content": system}
-			for k, v := range m {
-				if k == "content" || k == "role" {
-					continue
-				}
-				fresh[k] = v
-			}
-			msgs[i] = fresh
-			replaced = true
-			break
-		}
-	}
-	if !replaced {
-		msgs = append([]model.Message{{"role": "system", "content": system}}, msgs...)
-	}
-	l.setHistory(msgs)
 	was := l.Sess.Row.PromptVersion
 	if err := l.Sess.SetPromptVersion(PromptVersion); err != nil {
-		return false, err
+		return model.Message{}, false, err
 	}
-	l.logger().Info("resumed session moved onto the current prompt revision",
+	l.logger().Info("resumed session told the current prompt revision",
 		"from_stored", was, "to", PromptVersion)
-	return true, nil
+	return model.Message{
+		"role": "user",
+		"content": "mini's operating instructions have been revised since this conversation " +
+			"started. Everything below is the current text and supersedes the system prompt " +
+			"you were given at the beginning of this session, wherever the two differ. It is " +
+			"reproduced in full because partial replacement would leave you holding two " +
+			"claims about the same tool. Nothing here changes what has already happened in " +
+			"this conversation, and nothing in it grants or removes permission to run a " +
+			"command." + "\n\n" + promptRevisionBegin + "\n" + system + "\n" + promptRevisionEnd,
+		"extra": map[string]any{"interrupt_type": model.KindPromptUpdate},
+	}, true, nil
 }
 
 // stampPromptVersion records the revision a brand-new session just rendered, so the
@@ -1233,7 +1250,7 @@ func (l *Loop) stampPromptVersion() {
 		return
 	}
 	if err := l.Sess.SetPromptVersion(PromptVersion); err != nil {
-		l.logger().Error("could not stamp the prompt revision; this session will re-render on resume", "err", err)
+		l.logger().Error("could not stamp the prompt revision; this session will be told it again on resume", "err", err)
 	}
 }
 
@@ -2227,15 +2244,17 @@ func (l *Loop) Run(ctx context.Context, task string, kwargs ...map[string]any) (
 		if task != "" {
 			l.addMessages(l.taskMessage(task))
 		}
-		// A session that predates the current prompt revision is brought onto it
-		// here, before anything else reads the prompt. The order is load-bearing:
-		// the diff base below is taken from advertisedBaseline, which reads the
-		// system message this replaces. Re-rendering after that line would make
-		// the base describe a prompt the history no longer holds, and every
-		// revision bump would re-announce the whole catalog - the exact spam
+		// A session that predates the current prompt revision is told the new text
+		// here, as an appended notice, before anything computes what the model has
+		// already been shown. The order still matters and for the same reason as
+		// before: advertisedBaseline folds every prompt update in the history, and
+		// if it ran first the base would miss the catalog this message carries and
+		// every revision bump would also re-announce the whole skill list - the spam
 		// commit 4950cee removed, reinstated on a schedule.
-		if _, err := l.refreshPromptIfStale(); err != nil {
+		if note, fired, err := l.promptRevisionNote(); err != nil {
 			return nil, err
+		} else if fired {
+			l.addMessages(note)
 		}
 	} else {
 		system, err := l.render("system_template", l.Cfg.SystemTemplate)

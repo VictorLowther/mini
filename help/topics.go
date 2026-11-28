@@ -420,15 +420,18 @@ gate), and it does not edit a running conversation (the catalog is rendered once
 session, and a skill added mid-session arrives as an appended notice rather than as a
 change to the prompt already under the model's answer).
 
-A resumed session is the one case where the prompt is replaced rather than appended
-to, and it happens exactly once per revision. Within the prompt revision the session
-started under, the stored prompt wins: the catalog in it is the one the model was
-shown, and flipping agent.skills_enabled cannot quietly change what an ongoing
-conversation believes it is doing. When mini ships a new prompt revision, a resume
-re-renders onto it once, because a methodology change that reaches only conversations
-nobody has started yet reaches nobody who needs it. That replacement happens before
-the loop works out what the model has already been told, so the upgrade does not
-also re-announce the whole catalog.
+A resumed session is the one case where mini tells the model something about its own
+instructions, and it happens exactly once per revision. Within the prompt revision the
+session started under, the stored prompt wins: the catalog in it is the one the model
+was shown, and flipping agent.skills_enabled cannot quietly change what an ongoing
+conversation believes it is doing. When mini ships a new prompt revision, the next
+resume appends the current instructions as a harness notice, because a methodology
+change that reaches only conversations nobody has started yet reaches nobody who needs
+it. Appended, never substituted: the stored system message is the prompt cache prefix,
+and rewriting it would cost every later request its prefill to achieve what one appended
+notice achieves for free - the same reason a job result or a new skill is appended
+rather than edited in. The notice is folded into what the loop counts as already shown,
+so an upgrade does not also re-announce the whole catalog.
 
 Parsing is deliberately forgiving. A name that disagrees with its directory, or a
 description that is longer than the spec allows, is warned about and loaded anyway —

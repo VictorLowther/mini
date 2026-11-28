@@ -61,6 +61,11 @@ func versionedLoop(t *testing.T, outputs ...model.Message) (*Loop, *session.Sess
 		&env.Local{Timeout: 5 * time.Second})
 	l.Cfg = c
 	l.Sess = sess
+	// The real session as the recorder, not the fake one newRecorderLoop installs.
+	// With a fake nothing reaches the store, a resumed transcript comes back empty,
+	// and every "does this survive a restart" assertion below passes while testing
+	// nothing - which is how the first version of this feature shipped a Critical.
+	l.Recorder = sess
 	return l, sess, st
 }
 
@@ -115,70 +120,6 @@ func TestResumeKeepsItsStoredPromptWithinOneRevision(t *testing.T) {
 	}
 }
 
-func TestStaleResumeRendersTheCurrentPromptOnce(t *testing.T) {
-	l, sess, st := versionedLoop(t, done("finished"))
-	resumedAs(t, l, sess, st, PromptVersion-1)
-
-	if _, err := run(t, l, "carry on"); err != nil {
-		t.Fatal(err)
-	}
-	msgs := l.Messages()
-	got, _ := msgs[0]["content"].(string)
-	if got == storedPrompt {
-		t.Error("a session on an older prompt revision kept the old prompt; §12.5's rollout does not happen")
-	}
-	if !strings.Contains(got, "You are a helpful assistant") {
-		t.Errorf("the re-rendered first message is not the shipped prompt:\n%.200s", got)
-	}
-	// Once, not per resume: the stamp has to be written before the next step, or
-	// every boundary pays a cache miss for the rest of the session's life.
-	back, err := st.Get(sess.Row.ID)
-	if err != nil {
-		t.Fatalf("re-read: %v", err)
-	}
-	if back.Row.PromptVersion != PromptVersion {
-		t.Errorf("row still says revision %d after the re-render", back.Row.PromptVersion)
-	}
-	// The replacement edits in place rather than stacking a second system message:
-	// two prompts in one history is a transcript that contradicts itself, and the
-	// server would be sent both.
-	for i, m := range msgs[1:] {
-		if role, _ := m["role"].(string); role == "system" {
-			t.Errorf("a second system message appeared at %d; the re-render must replace, not append", i+1)
-		}
-	}
-}
-
-// The interaction that makes this change dangerous, and the reason the re-render is
-// ordered before the diff base is taken. advertisedBaseline rebuilds what the model
-// has been shown by reading the system prompt, so if it ran first it would read the
-// old prompt, find no catalog, and every revision bump would re-announce the entire
-// skill list to every resumed session - reinstating on a schedule exactly the spam
-// commit 4950cee removed.
-func TestStaleResumeDoesNotReAnnounceTheCatalog(t *testing.T) {
-	set, _ := skillTree(t, "revising", "Use when a session needs the revision skill.")
-	l, sess, st := versionedLoop(t, done("finished"))
-	l.Skills = set
-	resumedAs(t, l, sess, st, PromptVersion-1)
-
-	if _, err := run(t, l, "carry on"); err != nil {
-		t.Fatal(err)
-	}
-	for _, m := range l.Messages() {
-		extra, _ := m["extra"].(map[string]any)
-		if kind, _ := extra["interrupt_type"].(string); kind == model.KindSkillsUpdate {
-			t.Errorf("a revision bump re-announced the catalog:\n%.200v", m["content"])
-		}
-	}
-	// Belt for the same fact from the other side: the re-rendered prompt really
-	// does carry the catalog, so the test above is declining to repeat something
-	// the model has now been shown rather than passing because nothing was loaded.
-	sys, _ := l.Messages()[0]["content"].(string)
-	if !strings.Contains(sys, "<available_skills>") {
-		t.Fatal("the re-rendered prompt has no catalog, so the assertion above proves nothing")
-	}
-}
-
 // A loop with no session row is the headless and subagent shape, and it must keep
 // working: there is nothing to compare against, so the prompt it renders now is the
 // one it runs, and no resume of that shape exists to be wrong.
@@ -230,4 +171,155 @@ func TestShippedPromptRevisionMatchesItsTemplate(t *testing.T) {
 			"same commit. If it is a typo fix, re-pin the digest and say so.\n"+
 			"want %s\ngot  %s", PromptVersion, shippedPromptDigest, got)
 	}
+}
+
+// TestStaleResumeIsToldTheNewPromptWithoutEditingHistory is the rollout, asserted the
+// way the design now requires: the stored system message is untouched, and the current
+// instructions arrive as one appended harness notice.
+//
+// Both halves matter. Replacing the system message is what §12.5 was first built to do
+// and it is wrong: that message is the prompt cache prefix, so editing it costs every
+// later request its prefill to achieve something an appended message achieves for
+// free. And an appended message nobody persists is equally wrong - it is the bug the
+// first version of this feature shipped with, where the row claimed the new revision
+// while the store still held the old prompt.
+func TestStaleResumeIsToldTheNewPromptWithoutEditingHistory(t *testing.T) {
+	l, sess, st := versionedLoop(t, done("finished"))
+	resumedAs(t, l, sess, st, PromptVersion-1)
+
+	if _, err := run(t, l, "carry on"); err != nil {
+		t.Fatal(err)
+	}
+	msgs := l.Messages()
+
+	// The prefix survives byte for byte.
+	if got, _ := msgs[0]["content"].(string); got != storedPrompt {
+		t.Error("the stored system message was edited; the prompt cache prefix is not ours to rewrite")
+	}
+
+	// The current instructions are present, once, as harness guidance.
+	hits := 0
+	for _, m := range msgs[1:] {
+		extra, _ := m["extra"].(map[string]any)
+		if kind, _ := extra["interrupt_type"].(string); kind != model.KindPromptUpdate {
+			continue
+		}
+		hits++
+		content, _ := m["content"].(string)
+		if !strings.Contains(content, "You are a helpful assistant") {
+			t.Errorf("the prompt update carries no current instructions:\n%.200s", content)
+		}
+		if !strings.Contains(content, promptRevisionBegin) || !strings.Contains(content, promptRevisionEnd) {
+			t.Error("the injected instructions are not delimited, so the model cannot tell where they end")
+		}
+	}
+	if hits != 1 {
+		t.Errorf("%d prompt-update notices in one resume, want exactly 1", hits)
+	}
+
+	back, err := st.Get(sess.Row.ID)
+	if err != nil {
+		t.Fatalf("re-read: %v", err)
+	}
+	if back.Row.PromptVersion != PromptVersion {
+		t.Errorf("row still says revision %d after the session was told", back.Row.PromptVersion)
+	}
+}
+
+// The regression test for the Critical: the notice is persisted, so a *second* resume
+// from the same store still runs under the current instructions and does not receive a
+// second copy. The first version of this feature passed every test written against it
+// and failed exactly this one - the re-render lived in memory only, the row was stamped
+// anyway, and the next resume replayed the stale prompt forever while claiming the new
+// revision. A guard that compares a row against a transcript the row never described is
+// not a guard.
+func TestSecondResumeKeepsTheNewPromptAndStopsAnnouncingIt(t *testing.T) {
+	l, sess, st := versionedLoop(t, done("finished"))
+	resumedAs(t, l, sess, st, PromptVersion-1)
+	if _, err := run(t, l, "carry on"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Re-open exactly as host does: load the transcript back out of the store.
+	back, err := st.Get(sess.Row.ID)
+	if err != nil {
+		t.Fatalf("re-read: %v", err)
+	}
+	stored, err := back.Transcript()
+	if err != nil {
+		t.Fatalf("transcript: %v", err)
+	}
+	l2, _, _ := versionedLoopFrom(t, st, back)
+	l2.Resume(stored)
+	if _, err := run(t, l2, "carry on again"); err != nil {
+		t.Fatal(err)
+	}
+
+	// What the model is actually sent on the second resume must contain the current
+	// instructions somewhere in the request, whether or not the first message is old.
+	var sent strings.Builder
+	for _, m := range l2.Messages() {
+		c, _ := m["content"].(string)
+		sent.WriteString(c)
+	}
+	if !strings.Contains(sent.String(), "You are a helpful assistant") {
+		t.Error("the second resume runs without ever seeing the current prompt: the rollout lasts one process")
+	}
+	notices := 0
+	for _, m := range l2.Messages() {
+		extra, _ := m["extra"].(map[string]any)
+		if kind, _ := extra["interrupt_type"].(string); kind == model.KindPromptUpdate {
+			notices++
+		}
+	}
+	if notices != 1 {
+		t.Errorf("%d prompt-update notices after two resumes, want the one already in the history", notices)
+	}
+}
+
+func TestStaleResumeDoesNotReAnnounceTheCatalog(t *testing.T) {
+	set, _ := skillTree(t, "revising", "Use when a session needs the revision skill.")
+	l, sess, st := versionedLoop(t, done("finished"))
+	l.Skills = set
+	resumedAs(t, l, sess, st, PromptVersion-1)
+
+	if _, err := run(t, l, "carry on"); err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range l.Messages() {
+		extra, _ := m["extra"].(map[string]any)
+		if kind, _ := extra["interrupt_type"].(string); kind == model.KindSkillsUpdate {
+			t.Errorf("a revision bump re-announced the catalog:\n%.200v", m["content"])
+		}
+	}
+	// The prompt update really did carry a catalog, so the assertion above declines
+	// to repeat something shown rather than passing because nothing was loaded.
+	var seen bool
+	for _, m := range l.Messages() {
+		extra, _ := m["extra"].(map[string]any)
+		if kind, _ := extra["interrupt_type"].(string); kind == model.KindPromptUpdate {
+			content, _ := m["content"].(string)
+			seen = strings.Contains(content, "<available_skills>")
+		}
+	}
+	if !seen {
+		t.Fatal("the injected prompt has no catalog, so the assertion above proves nothing")
+	}
+}
+
+// versionedLoopFrom builds a second loop bound to an existing session row, which is the
+// only way to ask what a later process sends.
+func versionedLoopFrom(t *testing.T, st *session.Store, sess *session.Session) (*Loop, *session.Session, *session.Store) {
+	t.Helper()
+	m, err := config.Embedded("mini")
+	if err != nil {
+		t.Fatalf("config: %v", err)
+	}
+	c := agentConfig(t)
+	c.SystemTemplate = config.String(m, "agent.system_template", "")
+	l, _ := newRecorderLoop(t, &model.Deterministic{CostPerCall: 1, Outputs: []model.Message{done("finished")}},
+		&env.Local{Timeout: 5 * time.Second})
+	l.Cfg = c
+	l.Sess = sess
+	return l, sess, st
 }
