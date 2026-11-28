@@ -22,8 +22,8 @@ import (
 	"time"
 
 	"github.com/VictorLowther/mini/config"
-	minictx "github.com/VictorLowther/mini/context"
 	"github.com/VictorLowther/mini/env"
+	"github.com/VictorLowther/mini/instructions"
 	"github.com/VictorLowther/mini/job"
 	"github.com/VictorLowther/mini/memory"
 	"github.com/VictorLowther/mini/model"
@@ -345,7 +345,7 @@ type Loop struct {
 	// not a degraded one: Render is nil-safe and the template section is conditional,
 	// so a session with no instruction files renders a prompt byte-identical to the
 	// one this feature shipped without.
-	Instructions *minictx.Set
+	Instructions *instructions.Set
 	// Memory is this project's remembered context (§7.8), loaded when the session was
 	// built. Nil is normal: a project with no memory renders no section, and Block is
 	// nil-safe, which is what lets the template variable be supplied unconditionally

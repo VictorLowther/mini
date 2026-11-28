@@ -42,8 +42,8 @@ import (
 
 	"github.com/VictorLowther/mini/agent"
 	"github.com/VictorLowther/mini/config"
-	minictx "github.com/VictorLowther/mini/context"
 	"github.com/VictorLowther/mini/env"
+	"github.com/VictorLowther/mini/instructions"
 	"github.com/VictorLowther/mini/job"
 	"github.com/VictorLowther/mini/memory"
 	"github.com/VictorLowther/mini/model"
@@ -520,11 +520,11 @@ func (p *Process) Open(spec Spec) (*Session, error) {
 	// recorded is the list of paths, never their contents, so the staleness is only
 	// about which files exist - a file edited mid-session is read fresh the moment
 	// the model opens it, and a resume re-points.
-	instructions := minictx.Discover(e.CWD, sess.Project, home)
-	for _, w := range instructions.Warnings() {
+	found := instructions.Discover(e.CWD, sess.Project, home)
+	for _, w := range found.Warnings() {
 		log.Warn("instructions: " + w)
 	}
-	l.Instructions = instructions
+	l.Instructions = found
 
 	// Remembered context (§7.8), project-keyed and project-external so a project's
 	// learned skills and its memory are one deletable subtree. Loaded once, like the

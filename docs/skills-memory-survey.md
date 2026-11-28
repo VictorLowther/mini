@@ -1255,7 +1255,7 @@ mechanism at all today (§1.6) while every peer does.
 | 3 | `/skills` listing + `/skills <name>` user-message injection (reuses the `UserNewTask` path) | 60 | `ui/slash.go`, `ui/fyneview.go`, `agent` |
 | 4 | Config keys `agent.skill_dirs`, `agent.skill_catalog_bytes`, `agent.skills_enabled` in the ladder | 20 | `config/configs/mini.yaml`, `session` settings |
 | — | *(separate, not a skills step)* `read` tool, per §7.4: whole-file reads with no result file | ~90 | `model/tools.go`, `agent/agent.go:2291-2302`, `session/calls.go` |
-| 5 | AGENTS.md/MINI.md context files (§7.5) | 90 | `context/` or `skills` sibling, template vars |
+| 5 | AGENTS.md/MINI.md context files (§7.5) | 90 | `instructions/` or `skills` sibling, template vars |
 | 6 | memory block: `learned.md`/`summary.md` read + scrub-at-render + `memory_block` var (§7.8) | 150 | new `memory/`, template vars, `mini.yaml` |
 | 7 | `/remember`, `/memory` (editor), cap-with-notice eviction (§7.8) | 70 | `ui/slash.go`, `memory/` |
 | 8 | `/memory consolidate` as a subagent task, fail-closed (§7.8) | 60 | `agent`, `ui/slash.go` |

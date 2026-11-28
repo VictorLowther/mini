@@ -25,8 +25,8 @@ import (
 	"uuid"
 
 	"github.com/VictorLowther/mini/config"
-	minictx "github.com/VictorLowther/mini/context"
 	"github.com/VictorLowther/mini/env"
+	"github.com/VictorLowther/mini/instructions"
 	"github.com/VictorLowther/mini/model"
 	"github.com/VictorLowther/mini/session"
 )
@@ -155,7 +155,7 @@ func TestResumeReissuesTheInstructionSteer(t *testing.T) {
 		t.Fatal(err)
 	}
 	os.WriteFile(filepath.Join(repo, "AGENTS.md"), []byte("read me"), 0o644)
-	l.Instructions = minictx.Discover(repo, repo, dir)
+	l.Instructions = instructions.Discover(repo, repo, dir)
 	resumedAs(t, l, l.Sess, st, PromptVersion)
 
 	if _, err := run(t, l, "carry on"); err != nil {
@@ -191,7 +191,7 @@ func TestFreshSessionIsNotSteered(t *testing.T) {
 	l, _, _ := versionedLoop(t, done("finished"))
 	dir := t.TempDir()
 	os.WriteFile(filepath.Join(dir, "AGENTS.md"), []byte("x"), 0o644)
-	l.Instructions = minictx.Discover(dir, dir, dir)
+	l.Instructions = instructions.Discover(dir, dir, dir)
 	if _, err := run(t, l, "answer"); err != nil {
 		t.Fatal(err)
 	}

@@ -1,4 +1,4 @@
-// Package context finds the instruction files that arrive with the checkout: the
+// Package instructions finds the instruction files that arrive with the checkout: the
 // human-owned markdown that tells an agent how this repository, or this operator, wants
 // work done.
 //
@@ -13,7 +13,7 @@
 // harness's own instructions in the one part of the context that outranks everything else.
 // A pointer costs a line, is acted on only when the task needs it, and a file opened with
 // `read` is current at the moment it is read rather than at the moment the session began.
-// See Guidance in render.go for the text this produces.
+// See List in render.go for the text this produces.
 //
 // Two deliberate non-goals, both from §7.5's explicit out-list. There is no `@import`:
 // two harnesses spent 300-500 lines each on reference parsing, cycle detection and a ReDoS
@@ -21,7 +21,7 @@
 // there is no directory-walked context path: crush walks a context directory recursively
 // with no size cap and no extension filter, which is the failure mode §2.1 exists to
 // record. Both candidate names are treated as files at one path per directory, or absent.
-package context
+package instructions
 
 import (
 	"os"

@@ -13,7 +13,7 @@ import (
 	"strings"
 	"testing"
 
-	minictx "github.com/VictorLowther/mini/context"
+	"github.com/VictorLowther/mini/instructions"
 	"github.com/VictorLowther/mini/model"
 )
 
@@ -47,7 +47,7 @@ func TestAnInstructionFileIsNamedAndNotPasted(t *testing.T) {
 		t.Error("a session with no instruction files got no guidance about them")
 	}
 
-	l.Instructions = minictx.Discover(dir, dir, home)
+	l.Instructions = instructions.Discover(dir, dir, home)
 	if len(l.Instructions.Files()) != 1 {
 		t.Fatalf("discovered %d files, want the one user file", len(l.Instructions.Files()))
 	}
