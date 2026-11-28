@@ -25,20 +25,6 @@ import (
 // stop reading it has traded one problem for a worse one, and a renamed file leaves
 // the question "what did mini find on my machine" answerable after the fact.
 
-// envToSetting is the whole of the old file's vocabulary, mapped onto the one
-// vocabulary the tiers share. Keys absent from this map are not settings -- they are
-// foreign variables a user parked for PATH/EDITOR convenience, and survey 6.6
-// established that the loader could only ever supply variables NOT already set, so
-// the common ones never worked anyway. They stay in the renamed file for the owner to
-// move wherever they actually belong.
-var envToSetting = map[string]string{
-	"MINI_MODEL_NAME":                     "model.model_name",
-	"MINI_BASE_URL":                       "model.base_url",
-	"MINI_API_KEY":                        "model.api_key",
-	"MINI_THINKING":                       "model.reasoning_effort",
-	"MINI_MODEL_RETRY_STOP_AFTER_ATTEMPT": "model.retry_stop_after_attempt",
-}
-
 // migratedDotEnvName is what the file becomes. Kept in the same directory, with a
 // name that says what happened to it, because the alternative -- deleting it -- makes
 // the migration unreviewable by anyone but the person who ran it.
@@ -121,11 +107,17 @@ func migrateDotEnv(store *session.Store) error {
 	}
 	moved, skipped := 0, 0
 	write := map[string]string{}
-	for envName, key := range envToSetting {
-		raw, ok := values[envName]
+	// Only the names in envSettingLayer are settings. Anything else in the file was
+	// a convenience variable parked there for PATH/EDITOR, and survey 6.6 established
+	// that the retired loader could only supply variables NOT already set, so the
+	// common ones never worked anyway. They stay in the renamed file for their owner
+	// to move wherever they actually belong.
+	for _, e := range envSettingLayer {
+		raw, ok := values[e.name]
 		if !ok || strings.TrimSpace(raw) == "" {
 			continue
 		}
+		key := e.path
 		if _, taken := existing[key]; taken {
 			// A remembered setting wins over what the file said. The file is the
 			// older answer, and overwriting a choice with a leftover is how a

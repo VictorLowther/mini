@@ -19,6 +19,8 @@ import (
 // One table instead of scattered fallbacks also makes the tier auditable: this is
 // the whole contract of what mini reads from the environment as configuration,
 // which is more than can be said for five call sites that each knew their own name.
+// It is also the vocabulary of the MINI_ aliases `mini config set` accepts and of
+// the retired .env's migration; all three read this table, so none can drift.
 //
 // Bootstrap variables are deliberately not here. MINI_STATE_DIR, MINI_CONFIG_DIR,
 // MINI_CONFIG_PATH and MINI_GLOBAL_CONFIG_DIR select where the other tiers live, so

@@ -170,11 +170,16 @@ func runConfigCommand(args []string, stdin *os.File, stdout io.Writer) error {
 // settingKey normalises what a human typed into a settings key. The MINI_ aliases are
 // kept on purpose: they are the only spelling a decade of `.env` files, shell
 // profiles and blog posts taught people, and refusing them here would mean the
-// migration is discoverable only by losing a setting.
+// migration is discoverable only by losing a setting. They resolve from
+// envSettingLayer -- the table the environment tier itself reads -- so the two
+// vocabularies cannot drift apart.
 func settingKey(name string) (string, error) {
 	trimmed := strings.TrimSpace(name)
-	if key, ok := envToSetting[strings.ToUpper(trimmed)]; ok {
-		return key, nil
+	upper := strings.ToUpper(trimmed)
+	for _, e := range envSettingLayer {
+		if e.name == upper {
+			return e.path, nil
+		}
 	}
 	if strings.Contains(trimmed, ".") {
 		return trimmed, nil
