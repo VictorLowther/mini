@@ -470,14 +470,31 @@ func TestEndToEndOverRealRootLayout(t *testing.T) {
 		t.Errorf("a hidden authored skill must still report itself and its authorship: %q %v",
 			shadow[0].Label(), shadow[0].Shadowed())
 	}
-	var rule int
+	// The two collisions need different sentences, because they have different
+	// remedies and the old single message sent the second one to the wrong place.
+	// Losing to a human's skill is precedence working: §7.10 Rule 1, nothing to fix.
+	// Losing to a skill shipped with mini is a naming mistake, since a shipped name is
+	// never going to move and the loser can no longer be archived out of sight. Saying
+	// "human roots always win" over a builtin winner tells the reader to go look for a
+	// precedence bug in a table that is behaving exactly as designed.
+	var precedence, rename int
 	for _, w := range set.Warnings() {
-		if strings.Contains(w, "Rule 1") {
-			rule++
+		switch {
+		case strings.Contains(w, "Rename it"):
+			rename++
+			if !strings.Contains(w, "shipped with mini") {
+				t.Errorf("the naming warning does not say what it collides with: %q", w)
+			}
+		case strings.Contains(w, "Rule 1"):
+			if strings.Contains(w, "shipped") {
+				t.Errorf("a builtin must not be reported as a human root: %q", w)
+			}
+			precedence++
 		}
 	}
-	if rule != 2 {
-		t.Errorf("both collisions must be reported to the human as Rule 1, got %d of %v", rule, set.Warnings())
+	if precedence != 1 || rename != 1 {
+		t.Errorf("want 1 precedence warning and 1 naming warning, got %d and %d of %v",
+			precedence, rename, set.Warnings())
 	}
 }
 

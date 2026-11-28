@@ -408,9 +408,16 @@ Roots are scanned in this order, and the first match on a name wins:
   ~/.mini/projects/<slug>/skills, ~/.mini/skills-learned    written by the agent
   ~/.mini/skills              shipped with the binary
 
-So a human's skill always beats the agent's, and the agent's beats the shipped one —
-which matters because ~/.mini/skills is re-extracted on upgrade and can therefore never
-be the place you put an override. An override has to be a file you own.
+Two orders and they are not the same one, which is worth stating because the list above
+reads as a single ranking. The catalog is *listed* human, then agent, then shipped, and
+shipped is last because ~/.mini/skills is re-extracted on upgrade and can therefore never
+be where you put an override - an override has to be a file you own. But a *name* is
+claimed by human skills first, including the shipped ones, and only then by skills the
+agent wrote. That is deliberate: a learned file should not be able to replace shipped
+methodology by picking its name, and the consequence is that an agent must never reuse a
+name already in the list. A skill that loses is kept, marked and reported in the log; it
+is not run, and the disuse sweep leaves it alone, because a skill nobody was ever shown
+is unreachable rather than unused.
 
 What mini does not do: it budgets nothing (the catalog prints every skill in full, and
 how long a description is its author's business), it matches nothing for you (no
@@ -457,9 +464,10 @@ would otherwise keep claiming to be the shipped version.
 
 A session may write skills of its own. Two directories under ~/.mini are its to write
 in - projects/<slug>/skills for what it learns about this repository and skills-learned
-for what generalises - and a skill it authors carries a
-"metadata: {origin: mini-learned}" frontmatter line, which is what makes the file its
-own to update later. There is no capture agent and no skill-writing tool: authoring is the model
+for what generalises - and a skill it authors carries a two-line frontmatter block,
+"metadata:" then "origin: mini-learned", which is what makes the file its own to update
+later. The flow form on one line is rejected by the Agent Skills reference validator, so
+mini teaches the block. There is no capture agent and no skill-writing tool: authoring is the model
 writing a directory with bash, guided by the prompt, and the only enforcement is that a
 human's skill always wins a shared name, so a learned skill that collides is hidden and
 reported rather than run.

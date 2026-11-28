@@ -103,9 +103,13 @@ a rule you expect to be resisted needs its exception stated rather than its forc
 - Prefer improving a skill that already exists to adding a second that overlaps it.
   Two skills whose descriptions both fire is a routing bug you have just authored, and
   the fix is a merge, not a `Not for` line.
-- A skill in one of mini's own roots without `metadata: {origin: mini-learned}` makes
+- A skill in one of mini's own roots with no `origin: mini-learned` marker makes
   no claim about who wrote it. Rewrite it only if the human asks; otherwise add the
   marker line to your own new skill beside it, and say which is which.
+- Write the marker as a two-line block, `metadata:` then `  origin: mini-learned`. The
+  flow form `metadata: {origin: mini-learned}` parses under lenient readers and is rejected
+  by the Agent Skills reference validator, so a skill written that way is malformed to
+  every other tool that might load it.
 - If you cannot write a reliable procedure because there are too many unknowns, do not
   write the skill. A vague procedure is a cost with no payoff.
 

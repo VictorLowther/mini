@@ -802,19 +802,15 @@ func TestArchivedSkillIsInertAfterTheMove(t *testing.T) {
 	}
 }
 
-// TestSweepIncludesAShadowedLearnedSkill: a learned skill that lost its name is advertised
-// nowhere, so the model is never handed its path and it can never accrue a read. Aging it
-// on mtime is honest in a way that keeping it forever is not - it is the dead weight
-// Rule 3 names - and Rule 1's promise is about a scan, which reports it right up until the
-// sweep files it.
-//
-// The winner has to be a human skill. Two learned copies of one name resolve by scope, so a
-// project copy learned against a general one *wins* and is advertised; writing that setup
-// leaves the test sweeping an ordinary visible skill and saying it swept a hidden one,
-// which is how this file was wrong the first time.
-//
-// Red on: sweeping Set.All() only.
-func TestSweepIncludesAShadowedLearnedSkill(t *testing.T) {
+// TestSweepLeavesAShadowedLearnedSkillAlone is the reversal of an earlier decision here,
+// taken after the adversarial review. This test used to assert the hidden copy WAS
+// archived, on the grounds that §7.10's "kept, marked and reported" describes a scan
+// rather than a lifetime. That is what it did, and it was wrong in a way the naming rule
+// makes expensive: a shadowed skill is advertised nowhere, so it can never accrue a
+// read, and mtime alone condemns it. The sweep would then print "no read or edit in 90d"
+// about a file that was never reachable enough to be read, and the archive hides the one
+// symptom telling a human the name was taken. Unreachable is not unused.
+func TestSweepLeavesAShadowedLearnedSkillAlone(t *testing.T) {
 	l := newLayout(t)
 	plain(t, l.userRoot, "deploy", "deploy", "the human's own deploy procedure")
 	hidden := mark(t, l.projectRoot, "auto-deploy", "deploy") // §7.10's own shape, hidden
@@ -829,47 +825,44 @@ func TestSweepIncludesAShadowedLearnedSkill(t *testing.T) {
 	if err != nil {
 		t.Fatalf("sweep: %v", err)
 	}
-	if len(res.Archived) != 1 || res.Archived[0].From != hidden {
-		t.Fatalf("archived %+v, want the hidden project copy", res.Archived)
+	if len(res.Archived) != 0 {
+		t.Errorf("archived %+v; a skill that was never advertised cannot be judged unused", res.Archived)
 	}
-	if sk := advertised(l.scan(), "deploy"); sk == nil || sk.Origin != OriginUser {
-		t.Errorf("the human's skill moved with the agent's: %+v", sk)
-	}
-	if _, err := os.Stat(filepath.Join(l.projectRoot, "auto-deploy", FileName)); !os.IsNotExist(err) {
-		t.Errorf("the hidden skill is still in the learned root: %v", err)
+	if _, err := os.Stat(filepath.Join(hidden, FileName)); err != nil {
+		t.Errorf("the hidden skill was moved: %v", err)
 	}
 }
 
-// TestSweepKeysReadsByDirectoryNotName is the reason the fold cannot key by catalog name:
-// a shadowed learned skill shares its name with whatever beat it, so a read of the
-// winner's file would otherwise keep the loser advertised forever - the accumulation
-// Rule 3 was written to stop.
-//
-// Red on: into[name] in lastReads, or a fold that credits every candidate with the name
-// the row matched.
+// TestSweepKeysReadsByDirectoryNotName keeps the activity fold keyed on the directory
+// rather than the name. The sweep walks shadowed entries too, so a name-keyed fold would
+// let a read of a hidden file keep an idle visible one in the catalog forever - the
+// direction that quietly refills the catalog, which is the one thing Rule 3 must not do.
 func TestSweepKeysReadsByDirectoryNotName(t *testing.T) {
+
 	l := newLayout(t)
-	// Both are the agent's own, so both are candidates; only the project one wins the
-	// name, and the read below is of the skill the model was actually handed.
-	read := mark(t, l.projectRoot, "deploy", "deploy")
+	// Two agent-authored directories claiming one name. The visible one is idle and
+	// unedited; the ledger records a read of the HIDDEN one. If activity were keyed
+	// by name the visible skill would be spared by a file the model was never handed,
+	// and it is the file it was handed that has to move.
+	visible := mark(t, l.projectRoot, "deploy", "deploy")
 	hidden := mark(t, l.generalRoot, "other-deploy", "deploy")
 	if len(l.scan().Shadowed()) != 1 {
 		t.Fatalf("the general copy should be the hidden one: %v", l.scan().Shadowed())
 	}
-	for _, d := range []string{read, hidden} {
+	for _, d := range []string{visible, hidden} {
 		aged(t, d, 200*day)
 	}
 	now := time.Now()
 	res, err := l.scan().SweepAged(Aging{Learned: l.learned, TTL: 90 * day, Now: now,
-		Ledger: rowsLedger(readRow(filepath.Join(read, FileName), now.Add(-1*day)))})
+		Ledger: rowsLedger(readRow(filepath.Join(hidden, FileName), now.Add(-1*day)))})
 	if err != nil {
 		t.Fatalf("sweep: %v", err)
 	}
-	if len(res.Archived) != 1 || res.Archived[0].From != hidden {
-		t.Fatalf("archived %+v, want the hidden copy and not the skill that was read", res.Archived)
+	if len(res.Archived) != 1 || res.Archived[0].From != visible {
+		t.Fatalf("archived %+v, want the idle visible skill and not the hidden one", res.Archived)
 	}
-	if _, err := os.Stat(filepath.Join(read, FileName)); err != nil {
-		t.Errorf("the read skill moved: %v", err)
+	if _, err := os.Stat(filepath.Join(hidden, FileName)); err != nil {
+		t.Errorf("the hidden skill was archived: it is unreachable, not unused")
 	}
 }
 

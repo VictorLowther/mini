@@ -77,7 +77,8 @@ announced to the model as a notice rather than silently changing the prompt.
 Precedence is fixed and you cannot override a human with it. A learned skill whose `name`
 matches one in a `.agents/skills` directory loses: the human's copy is the one that loads,
 and the scan warns that yours is shadowed. Label what you wrote so a person reading the
-directory knows who authored it — `metadata: {origin: mini-learned}` in the frontmatter is
+directory knows who authored it — `metadata:
+  origin: mini-learned` in the frontmatter is
 conventional and ignored by the loader.
 
 **Project-scoped is the default home.** A procedure learned while working in one repo

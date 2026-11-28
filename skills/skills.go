@@ -51,7 +51,8 @@ const (
 // LearnedMarker is the frontmatter claim that a skill's text was written by an
 // agent rather than by a human:
 //
-//	metadata: {origin: mini-learned}
+//	metadata:
+//	  origin: mini-learned
 //
 // It goes in `metadata` because that is the spec's extension point, a string map the
 // guide tells vendors to use for exactly this (§8.1), whereas an invented top-level
@@ -314,7 +315,18 @@ func (s *Set) claim(owner map[string]*Skill, sk *Skill) {
 	sk.ShadowedBy = prev
 	s.shadowed = append(s.shadowed, sk)
 	rule := ""
-	if sk.Origin == OriginLearned && prev.Origin != OriginLearned {
+	if sk.Origin == OriginLearned && prev.Origin == OriginBuiltin {
+		// A different failure with a different remedy, and the one line that would
+		// otherwise send the author hunting for a precedence bug. §7.10 puts learned
+		// above shipped on the ladder; this build ranks shipped first deliberately, so
+		// the contract has to be that an agent never takes a shipped methodology name
+		// in the first place. Say the remedy, not the rule.
+		s.warnings = append(s.warnings, fmt.Sprintf(
+			"skill %q in %s is not loaded: a skill shipped with mini already uses that name. "+
+				"Rename it - do not reuse a shipped name - or the file will sit in a scanned "+
+				"root and never run", sk.Name, dirLabel(sk)))
+		return
+	} else if sk.Origin == OriginLearned && prev.Origin != OriginLearned {
 		// Only when a human root is the winner. Said out loud because a reader
 		// of this line will assume the ordinary "project shadows user" reading and
 		// go looking for a bug in a precedence table, and the two cases need

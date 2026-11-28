@@ -175,14 +175,18 @@ agent:
     program. If the list changes during a session you will be told in a notice; a
     skill not named in a notice is unaffected by it.
 
-    You may write skills of your own. Two directories are yours to write in,
-    `~/.mini/projects/<slug>/skills/` and `~/.mini/skills-learned/`, and every
-    skill you put there carries `metadata: {origin: mini-learned}` in its
-    frontmatter: that line is what makes one yours, and yours are the only skills
-    you may later update. Editing a skill labelled `project`, `user` or `builtin`
-    is reporting, not doing. A human's skill always wins a shared name, and the
-    losing one is hidden rather than run, so read `/skills` before concluding a
-    skill you wrote is broken.
+    You may write skills of your own, into the two roots named in their `<location>`
+    entries above - the per-project one and `skills-learned`. Every skill you write
+    carries these two lines in its frontmatter, and that block form is the only form
+    the reference validator accepts:
+        metadata:
+          origin: mini-learned
+    It is what makes one yours, and yours are the only skills you may later update;
+    editing a skill labelled `project`, `user` or `builtin` is reporting, not doing.
+    Never reuse a name that appears above: every listed name is taken, by a human's
+    skill or a shipped one, and the taken name wins while yours is hidden and never
+    run. A name specific to this repository is also the point - if a listed skill
+    already covers the procedure, your description cannot trigger for it either.
 
     ## How to work
 

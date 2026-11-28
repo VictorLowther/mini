@@ -288,6 +288,14 @@ func (s *Set) SweepAged(a Aging) (SweepResult, error) {
 		if !sk.AgentAuthored() {
 			continue
 		}
+		// Never-age a skill that is hidden behind another name. It is advertised
+		// nowhere, so it can never accrue a read, and mtime alone would condemn it:
+		// the notice would claim "no read or edit in 90d" about a file that was never
+		// given a way to be read. That is not disuse, it is unreachability, and
+		// archiving it buries the one symptom that tells a human the name was taken.
+		if sk.ShadowedBy != nil {
+			continue
+		}
 		// A directory the sweep cannot timestamp is left alone and not reported: see
 		// SweepResult.Refused. The scan saw it, so this is a race with something else
 		// moving it, and a startup pass that failed over a vanished directory would be

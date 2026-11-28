@@ -41,10 +41,14 @@ import (
 
 // Each ceiling is the measured spend rounded up to the next round figure - a rule
 // anyone can recompute rather than a number pasted from a run. Measured: the
-// top-level system prompt 15,338 characters / 3,169 tokens, a subagent's 13,697 /
+// top-level system prompt 15,577 characters / 3,216 tokens, a subagent's 13,936 /
 // 2,842, the marshalled top-level tool set 13,876 bytes. Rounding up rather than
 // padding by a percentage is what makes a ~100-token addition trip it, which is the
 // increment §12.4 is watching for.
+//
+// Raised again (15,400 / 3,200 -> 15,650 / 3,250) for the naming rule below, +239 characters
+// and 47 tokens: the cost of replacing a sentence that sent the model to a command the
+// harness does not implement with one that tells it which names are already taken.
 //
 // These were raised from 15,000 / 3,100 for §7.10 Rule 4 - the nine prompt lines that
 // tell a session where it may write a skill and that a human wins a shared name, at
@@ -63,8 +67,8 @@ import (
 // what the next commit spends, so that the difference has to be typed by hand into
 // the constant that just refused to hold.
 const (
-	maxSystemPromptChars  = 15_400
-	maxSystemPromptTokens = 3_200
+	maxSystemPromptChars  = 15_650
+	maxSystemPromptTokens = 3_250
 	maxToolSchemaBytes    = 14_000
 )
 
