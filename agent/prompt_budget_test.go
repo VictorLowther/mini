@@ -24,7 +24,8 @@ package agent
 // have installed. That separation is the point of §12.4 - the catalog is bounded
 // per-skill by skills/builtin_test.go, and this is the rest of it.
 //
-// Headroom is deliberately thin (~4% on each), and a failing run here is not a bug
+// Headroom is deliberately thin - 62 characters and 31 tokens, about 0.4% - and a
+// failing run here is not a bug
 // report: it is the harness asking whoever changed the prompt to say the number out
 // loud. Raise the ceiling in the same commit as the prose, and say what was bought.
 
@@ -55,8 +56,8 @@ import (
 // 628 characters and 134 tokens. It is the first spend this ratchet has had to
 // approve, and both ceilings moved because both bind. The character one is the
 // tighter: the estimator counts non-space bytes over four, so indented prose runs
-// about 4.6 characters to a token, and 291 characters of headroom was never 65 tokens
-// of headroom. Four of Rule 4's quotes are authoring judgment rather than always-on
+// about 4.6 characters to a token, so 291 characters of headroom was never the 65 tokens
+// it looked like, and the ceiling that binds first is the character one. Four of Rule 4's quotes are authoring judgment rather than always-on
 // fact, so they went into skills/builtin/authoring-skills, whose description already
 // triggers at exactly that moment, instead of being paid by every session, subagent
 // and resume: §11.3's argument against prompt-side methodology applied to our own

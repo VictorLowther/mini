@@ -127,7 +127,7 @@ CREATE TABLE IF NOT EXISTS sessions (
 	-- toggle and fatal for a loop rewrite, since the sessions that most need the
 	-- new habit are the ones already carrying an old one (docs/skills-memory-survey.md
 	-- §12.5). A resume appends the current text when this differs from agent.PromptVersion, and
-	-- not otherwise, so flipping agent.builtin_skills still cannot silently move a
+	-- not otherwise, so flipping agent.skills_enabled still cannot silently move a
 	-- session from one arm of a comparison to the other.
 	--
 	-- 0 rather than 1 as the default is the rollout, not a gap: every database

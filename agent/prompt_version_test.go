@@ -105,7 +105,7 @@ func TestNewSessionIsStampedWithThePromptRevision(t *testing.T) {
 // The guarantee constraint 2 was written for, which the stamp must not erode: within
 // one revision a resumed session keeps the prompt it started with, even though the
 // current config would render something different. This is what makes
-// agent.builtin_skills a switch a comparison can rely on rather than a change that
+// agent.skills_enabled a switch a comparison can rely on rather than a change that
 // quietly lands on a live conversation.
 func TestResumeKeepsItsStoredPromptWithinOneRevision(t *testing.T) {
 	l, sess, st := versionedLoop(t, done("finished"))

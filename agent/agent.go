@@ -1157,17 +1157,13 @@ func announcedSkills(v any) map[string]string {
 	return nil
 }
 
-// parseAdvertisedSkills reads the name/description pairs out of an
-// <available_skills> block. It is deliberately small and forgiving: an unparseable block
-// reports "not found" and the caller treats the baseline as the current scan, so the
-// worst case is one redundant notice rather than a wrong catalog.
 // PromptVersion is the revision of the shipped system prompt. Bump it by one in the
 // same commit that changes what the loop tells the model, and nothing else.
 //
 // It exists because of a tension §12.5 names and the plan had not accounted for. A
 // resumed session replays the system prompt stored on its row, deliberately: the
 // database is the source of truth for a conversation already in progress, so that
-// flipping agent.builtin_skills or editing a config tier cannot quietly change what
+// flipping agent.skills_enabled or editing a config tier cannot quietly change what
 // an ongoing session believes it is doing. That is right for configuration and
 // fatal for a methodology change, because the sessions that most need a new habit
 // are the long ones already carrying an old prompt, and a rollout that reaches only
@@ -1254,6 +1250,10 @@ func (l *Loop) stampPromptVersion() {
 	}
 }
 
+// parseAdvertisedSkills reads the name/description pairs out of an
+// <available_skills> block. It is deliberately small and forgiving: an unparseable block
+// reports "not found" and the caller treats the baseline as the current scan, so the
+// worst case is one redundant notice rather than a wrong catalog.
 func parseAdvertisedSkills(prompt string) (map[string]string, bool) {
 	start := strings.Index(prompt, "<available_skills>")
 	if start < 0 {
