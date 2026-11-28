@@ -1119,20 +1119,6 @@ func (l *Loop) advertisedBaseline() map[string]string {
 			// block is appended once per resume, forever.
 			extra, _ := m["extra"].(map[string]any)
 			kind, _ := extra["interrupt_type"].(string)
-			if kind == model.KindPromptUpdate {
-				// A prompt revision carries the whole current prompt, catalog
-				// included, so the skills in it have genuinely been shown. Without
-				// this the base would be built from the original system message, the
-				// diff would see every skill as new, and the next boundary would
-				// announce a catalog the session has just been handed in full.
-				content, _ := m["content"].(string)
-				if found, ok := parseAdvertisedSkills(content); ok {
-					for k, v := range found {
-						base[k] = v
-					}
-				}
-				continue
-			}
 			if kind != model.KindSkillsUpdate {
 				continue
 			}
@@ -1185,62 +1171,38 @@ func announcedSkills(v any) map[string]string {
 // the constant moving with it, which is the same lesson extraction already learned the
 // hard way: a fingerprint over content alone stays current for the wrong reason, and
 // every install made by the old build keeps its old result forever.
-const PromptVersion = 6
+const PromptVersion = 7
 
-// promptRevisionBegin and promptRevisionEnd delimit the injected instructions. Plain
-// angle-bracket markers rather than quotes or backticks: the prompt contains both, and
-// a delimiter that also occurs inside the text it delimits would end the block early -
-// in the model's reading of it, not just ours. They are asymmetric because a single
-// symmetric fence reads as an unclosed one once the payload runs to 15 KB.
-const (
-	promptRevisionBegin = "<mini-operating-instructions-current-revision>"
-	promptRevisionEnd   = "</mini-operating-instructions-current-revision>"
-)
-
-// promptRevisionNote is the current operating instructions, appended to a resumed
-// session that started under an older revision, and reports whether it fired.
+// instructionSteer is the short note that re-issues, on a resumed session, the guidance
+// its system prompt already carries: go read the repository's instruction files yourself.
 //
-// It is appended rather than written over the stored system message, and that is the
-// whole design. The system prompt is the prefix every request is cached on: replacing
-// it saves nothing that this message does not already achieve, and it costs the
-// conversation its prefill for the rest of its life. mini already has the right
-// mechanism for state the model must learn after a session began - a job wake, a
-// skills change, a goal notice, all appended at a step boundary and never edited in -
-// and §4 of the compaction research puts the reason: the live context is append-only.
-// A revision change is that same problem with a bigger payload, so it gets the same
-// answer.
+// It exists because a resumed conversation's system prompt is frozen at whatever revision
+// it started under, and that is correct and stays that way - the prompt is the cache
+// prefix, and mini does not rewrite a session's operating instructions under it. What
+// genuinely can go stale across a resume is not the rules but the *pointer*: the files it
+// was told about may have appeared, moved or changed since. So the harness re-points
+// rather than re-pasting, and the model reads the current text through its own tool, which
+// is also the only way it sees content that changed mid-session.
 //
-// The stored transcript is therefore untouched and still describes what the session
-// actually started with, which is what makes the row's revision meaningful: it records
-// that this conversation has been told, not that its first message was rewritten.
-//
-// A loop with no session row cannot be stamped, and is left alone: with nothing to
-// compare against, "unknown" must not become "inject a 15 KB notice into every run".
-func (l *Loop) promptRevisionNote() (model.Message, bool, error) {
-	if l.Sess == nil || l.Sess.Row.PromptVersion == PromptVersion {
-		return model.Message{}, false, nil
+// A resumed session is the one moment this is worth a message. Mid-session the steer is in
+// the prompt already, and repeating it every turn would be the noise 4950cee exists to
+// prevent.
+func (l *Loop) instructionSteer() (model.Message, bool) {
+	if l.resumed == nil {
+		return model.Message{}, false
 	}
-	system, err := l.render("system_template", l.Cfg.SystemTemplate)
-	if err != nil {
-		return model.Message{}, false, fmt.Errorf("re-rendering the prompt of a resumed session: %w", err)
+	list := l.Instructions.List()
+	if list == "" {
+		return model.Message{}, false
 	}
-	was := l.Sess.Row.PromptVersion
-	if err := l.Sess.SetPromptVersion(PromptVersion); err != nil {
-		return model.Message{}, false, err
-	}
-	l.logger().Info("resumed session told the current prompt revision",
-		"from_stored", was, "to", PromptVersion)
 	return model.Message{
 		"role": "user",
-		"content": "mini's operating instructions have been revised since this conversation " +
-			"started. Everything below is the current text and supersedes the system prompt " +
-			"you were given at the beginning of this session, wherever the two differ. It is " +
-			"reproduced in full because partial replacement would leave you holding two " +
-			"claims about the same tool. Nothing here changes what has already happened in " +
-			"this conversation, and nothing in it grants or removes permission to run a " +
-			"command." + "\n\n" + promptRevisionBegin + "\n" + system + "\n" + promptRevisionEnd,
-		"extra": map[string]any{"interrupt_type": model.KindPromptUpdate},
-	}, true, nil
+		"content": "Reminder for this resumed session: your operating instructions are " +
+			"unchanged from the ones you started with, but the repository's own instruction " +
+			"files may have changed since. Read the ones relevant to this turn before you " +
+			"act, with the `read` tool:\n\n" + list,
+		"extra": map[string]any{"interrupt_type": model.KindInstructionUpdate},
+	}, true
 }
 
 // stampPromptVersion records the revision a brand-new session just rendered, so the
@@ -2096,7 +2058,7 @@ func (l *Loop) TemplateVars(kwargs ...map[string]any) map[string]any {
 			"skill_list": skills.Listing(l.skillsCatalog()),
 			// Supplied unconditionally, empty when there is nothing: the template renders under
 			// missingkey=error, so an absent key fails the whole prompt at startup.
-			"instruction_files": l.Instructions.Render(),
+			"instruction_files": l.Instructions.List(),
 			"memory_block":      l.Memory.Block(),
 			// No has_jobs gate: `bash` promotes a command that outlives its
 			// timeout into a job, so the job tools are a consequence of the shell
@@ -2251,16 +2213,11 @@ func (l *Loop) Run(ctx context.Context, task string, kwargs ...map[string]any) (
 		if task != "" {
 			l.addMessages(l.taskMessage(task))
 		}
-		// A session that predates the current prompt revision is told the new text
-		// here, as an appended notice, before anything computes what the model has
-		// already been shown. The order still matters and for the same reason as
-		// before: advertisedBaseline folds every prompt update in the history, and
-		// if it ran first the base would miss the catalog this message carries and
-		// every revision bump would also re-announce the whole skill list - the spam
-		// commit 4950cee removed, reinstated on a schedule.
-		if note, fired, err := l.promptRevisionNote(); err != nil {
-			return nil, err
-		} else if fired {
+		// The instruction-file pointer is re-issued on every resume, as steering
+		// rather than as a rewrite of the system prompt: the session keeps the
+		// operating instructions it started with for its whole life, and only the
+		// out-of-date part - which files to go read - is refreshed.
+		if note, fired := l.instructionSteer(); fired {
 			l.addMessages(note)
 		}
 	} else {

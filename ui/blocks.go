@@ -208,6 +208,12 @@ func harnessSummary(subtype string, extra map[string]any) []string {
 		if names := strList(extra[model.SkillsUpdateNamesKey]); len(names) > 0 {
 			return []string{"Skills Updated: " + strings.Join(names, ", ")}
 		}
+	case model.KindInstructionUpdate:
+		// Same rule as the skills notice: the event is that the pointer was
+		// refreshed, and the paths it names are one press away. The list can be
+		// several lines of absolute paths, which is exactly the body a collapsed
+		// card exists to keep out of the transcript.
+		return []string{"Instruction files re-pointed"}
 	case model.KindLookBack:
 		return []string{"Look-back asked"}
 	case model.KindGoalUpdate:

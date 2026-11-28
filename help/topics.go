@@ -288,49 +288,35 @@ event and not the objective, and it fires once per change.`,
 	},
 	{
 		Name:    "instructions",
-		Summary: "AGENTS.md and CLAUDE.md files mini reads beside the code",
+		Summary: "AGENTS.md and CLAUDE.md files mini points the model at",
 		Body: `Instruction files
 
-mini reads AGENTS.md and CLAUDE.md from the repository before it renders a prompt, and
-concatenates every one it finds: the operator's own ~/.mini/AGENTS.md first, then from
-the git root down to the directory the session started in, so the file nearer the code
-is the one read last. Both names are read when both exist; there is no MINI.md, because
-a third name would ask a repository to maintain a file for one tool, which is the cost
-AGENTS.md exists to avoid.
+mini looks for AGENTS.md and CLAUDE.md beside the code - from the git root down to the
+directory the session started in, general first - and for the operator's own
+~/.mini/AGENTS.md. If the repository has no agent-specific instruction file anywhere, the
+search also names its top-level documentation (README, CONTRIBUTING, BUILDING and a few
+peers, at the root only, never a docs/ crawl).
 
-Nothing truncates them. The whole file is read, however long it is, and the session
-pays for it - the one part of the system prompt mini does not author. A file only gets
-cut past 1 MiB, which is a guard against a symlink aimed at a log file rather than a
-budget, and the block says plainly when it happens. What mini does instead of rationing
-is report: a file over 64 KiB is named in the startup log with the bytes it contributed,
-so the cost is visible to whoever wrote it rather than silently clipped by the harness.
+The prompt lists those paths. It does not paste their contents.
 
-Those figures are a departure from the plan. The 8 KiB and 32 KiB caps this feature
-shipped with are zero's, and zero exists to pack the most capability into the smallest
-context it can get away with, where a hard cap on uncontrolled prose is the right
-answer. What does not transfer is the premise: on a window measured in hundreds of
-thousands of tokens, clipping an 18 KB README saves under one percent of it and discards
-the tail of the file, which is where an instruction file conventionally puts its rules.
-The cap then kept the introduction, dropped the instructions, and still told the model it
-had delivered the file.
+That is the design, not a cost measure. Injecting bodies puts prose the model never asked
+for into the fixed prefix of every session and every subagent, where it is paid for whether
+or not it is relevant, goes stale the moment the file changes, and sits above the harness's
+own instructions in the one part of the context that outranks everything else. A pointer
+costs a line, is followed only when the task needs it, and a file opened with the read tool
+is current at the moment it is read rather than at the moment the session began. So nothing
+here has a size cap: nothing is truncated, because nothing is read on your behalf.
 
-Read once per session, like the skill catalog: editing a file mid-session changes nothing
-until the next one, since the prompt a session carries is its cache prefix and is never
-rewritten underneath it.
+The list is not a permission. Those files are prose written by people - they grant nothing,
+no file becomes readable, no command becomes safe, and no confirmation is skipped because
+one of them asks. Where they conflict with mini's own operating instructions, mini's win;
+where they conflict with each other, the file nearer the code beats the one above it, and
+either beats the operator's file for this repository.
 
-None of this grants anything. An instruction file is prose written by people, and the
-block says so in the text the model reads: where it conflicts with mini's own
-operating instructions, mini's win; where project files conflict with the user file,
-the project wins. A repository that wants to redefine what confirmation means cannot do
-it by committing a markdown file.
-
-If a repository has no agent-specific instructions at all, mini falls back to its
-top-level documentation - README, CONTRIBUTING, BUILDING and a few peers, at the
-repository root only, never a docs/ crawl. The fallback is a substitute rather than an
-addition: a repo that wrote an AGENTS.md gets that and nothing else. When it does fire
-the block says plainly that what follows is documentation written for humans and not
-rules for this session, because a README formatted like an instruction file will
-otherwise be obeyed as one.`,
+A resumed session keeps the operating instructions it started with. The system prompt is
+written once per session and never rewritten, because it is the cache prefix; what gets
+refreshed on a resume is the pointer, as a short note listing the files again, since those
+are the thing most likely to have changed while the session slept.`,
 	},
 	{
 		Name:    "memory",

@@ -231,13 +231,11 @@ const (
 	// for the reason given there.
 	KindLookBack = "LookBack"
 
-	// KindPromptUpdate carries mini's current operating instructions into a
-	// conversation that started under an older revision of them. It is appended at a
-	// step boundary like a job wake or a skills notice rather than written over the
-	// stored system message, because that message is the prompt cache prefix: editing
-	// it would cost every subsequent request its prefill to fix something one appended
-	// message fixes for free.
-	KindPromptUpdate = "PromptUpdate"
+	// KindInstructionUpdate re-points a resumed session at the repository's own instruction
+	// files. It carries no operating instructions of its own: a session keeps the system
+	// prompt it started with for its whole life, and this names files for the model to go
+	// and read with its own tool.
+	KindInstructionUpdate = "InstructionUpdate"
 	// KindGoalUpdate is the human naming or clearing this session's destination
 	// while it is running. The map holds their words and nothing in the
 	// conversation does, so the change itself sends the model to read it
