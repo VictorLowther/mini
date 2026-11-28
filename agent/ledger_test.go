@@ -24,10 +24,18 @@ import (
 // human's write.
 func ledgerLoop(t *testing.T, origin string) (*Loop, *session.Session) {
 	t.Helper()
+	return ledgerLoopKind(t, origin, session.KindTop)
+}
+
+// ledgerLoopKind is the same session with a chosen row kind, for the behaviour that
+// differs by it - the look-back, which is a question for a session that can resume work
+// and not for one whose final turn is its deliverable.
+func ledgerLoopKind(t *testing.T, origin, kind string) (*Loop, *session.Session) {
+	t.Helper()
 	st, _ := openParallelStore(t)
 	t.Cleanup(func() { st.Close() })
 	sess, err := st.Create(session.Row{
-		ID: uuid.NewV7(), Kind: session.KindTop, Workdir: t.TempDir(),
+		ID: uuid.NewV7(), Kind: kind, Workdir: t.TempDir(),
 		Project: "test", ModelName: "test-model",
 	})
 	if err != nil {
@@ -931,6 +939,40 @@ func TestLookBackWithoutAConditionSaysWhichThingIsMissing(t *testing.T) {
 	}
 	if _, again := l.lookBackNote(); again {
 		t.Error("the look-back fired twice from the loop alone")
+	}
+}
+
+// TestSubagentIsNeverAskedToLookBack is the ruling that replaced a wording fix: the
+// look-back is meant for a session that can pick the work back up, and a subagent cannot -
+// its final turn is its deliverable, so an injected "examine the result before you stop"
+// competes with the artifact for the same text. Three reviews were lost that way.
+//
+// Asserted from both ends, because the interesting failure is the gate applying to
+// everybody: a top-level session with the same closed route and the same mutating run must
+// still be asked.
+//
+// Red if: the kind check is dropped, or inverted, or the note moves off the shared path.
+func TestSubagentIsNeverAskedToLookBack(t *testing.T) {
+	asked := func(t *testing.T, kind string) int {
+		t.Helper()
+		l, _ := ledgerLoopKind(t, "the work is shipped", kind)
+		l.mu.Lock()
+		l.mutated = true
+		l.mu.Unlock()
+		l.ledgerObservation(ledgerAction(map[string]any{
+			"items": []any{map[string]any{"content": "build it", "status": "done"}},
+		}))
+		_, ok := l.lookBackNote()
+		if ok {
+			return 1
+		}
+		return 0
+	}
+	if n := asked(t, session.KindSubagent); n != 0 {
+		t.Error("a subagent was asked to look back; its final turn is its deliverable")
+	}
+	if n := asked(t, session.KindTop); n != 1 {
+		t.Error("a top-level session was not asked; the gate must not silence everyone")
 	}
 }
 

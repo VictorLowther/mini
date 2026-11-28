@@ -8,6 +8,7 @@ import (
 
 	"github.com/VictorLowther/mini/env"
 	"github.com/VictorLowther/mini/model"
+	"github.com/VictorLowther/mini/session"
 )
 
 // The ledger tool: the session's map. docs/polya-rewrite.md is the design; this
@@ -250,11 +251,21 @@ func (l *Loop) MarkLooked() {
 // be generic prose about tests. And it always leaves an exit ramp: without the
 // "or stop anyway" sentence the note reads as a demand to keep working, which is
 // how a look-back prompt becomes a continuation loop.
+// Subagents are excluded, and not because they do less work. The note is aimed at a
+// session that is about to stop and can still pick the work back up; a subagent has no
+// such option, because its final turn *is* its deliverable and there is nobody downstream
+// of it but the parent's parser. So an injection that says "examine the result before you
+// stop" lands on the one boundary where the text it displaces is the artifact: three
+// reviews this session came back as "I'll print my full report verbatim" and an
+// enumeration of findings withheld from a reply that never arrived, because the note
+// invited a status report about the work at the exact moment the work had to be written
+// out. A subagent's acceptance check is its report; the parent's look-back, which does
+// get this note, is where the pair is examined.
 func (l *Loop) lookBackNote() (model.Message, bool) {
 	l.mu.Lock()
 	mutated := l.mutated
 	l.mu.Unlock()
-	if !mutated || l.Sess == nil {
+	if !mutated || l.Sess == nil || l.Sess.Row.Kind == session.KindSubagent {
 		return model.Message{}, false
 	}
 	l.ledgerMu.Lock()
