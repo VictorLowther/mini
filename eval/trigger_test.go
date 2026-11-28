@@ -550,3 +550,42 @@ func TestSessionIDParseTracksTheBinariesOwnMessage(t *testing.T) {
 			`; it cannot recover a session id and the harness measures nothing`)
 	}
 }
+
+// TestTrialsRunFromANeutralDirectory pins the one property of the run phase that decides
+// whether its numbers mean anything, and it is a property of ordering rather than
+// contents: the trial loop must already have left the repository by the time it invokes
+// the binary.
+//
+// The cwd of a trial decides which project the session resolves to, and that decides
+// what is in the prompt before the question is asked - the AGENTS.md/CLAUDE.md walk, the
+// documentation fallback when there are none, and the checkout's own skills. Run from
+// the repo root, every trial carries this repository's README.md: 18 KB, larger than the
+// prompt under measurement, and written about builtins, the catalog and progressive
+// disclosure. The trials would then answer "does this description trigger when the model
+// has also been handed the manual for descriptions", and the PASS/FAIL table would not
+// transfer to any user's session.
+//
+// Red if: the cd is dropped, or moves below the loop.
+func TestTrialsRunFromANeutralDirectory(t *testing.T) {
+	src, err := os.ReadFile("run.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(src)
+	ci := strings.Index(text, `cd "$trials"`)
+	rp := strings.Index(text, `"$bin" -p -y -t`)
+	if ci < 0 {
+		t.Fatal(`no cd "$trials" in run.sh: trials inherit the invocation cwd`)
+	}
+	if rp < 0 {
+		t.Fatal(`cannot find the trial invocation; this test's anchor has gone stale`)
+	}
+	if ci > rp {
+		t.Errorf("the cd into the neutral directory happens after the first trial runs; every trial would still run in the repo")
+	}
+	// The directory must be emptied, or a previous sweep's checkout-supplied files
+	// (an AGENTS.md someone wrote while iterating) leak into the next measurement.
+	if !strings.Contains(text, `rm -rf "$trials"`) {
+		t.Error(`the trial directory is not recreated, so one sweep inherits the last one's working files`)
+	}
+}

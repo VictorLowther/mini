@@ -76,6 +76,21 @@ fi
 manifest=$work/manifest.tsv
 if [[ $skip_run == 0 ]]; then
   mkdir -p "$state"
+  # A neutral working directory, emptied on every sweep.
+  #
+  # The trial's cwd decides which project the session resolves to, and the project
+  # decides what goes into the prompt before the question is even asked: the git-root
+  # walk for AGENTS.md/CLAUDE.md, the top-level documentation fallback when there are
+  # none, and any .agents/skills the checkout ships. Running the sweep from the repo
+  # root therefore measures a prompt with mini's own README.md pasted into it - 18 KB,
+  # larger than the prompt under test, and full of prose about builtins, the catalog and
+  # progressive disclosure. The trials would answer "does this description trigger when
+  # the model has also been handed the manual for descriptions", which is not the
+  # question §12.6 item 1 asks.
+  trials=$work/trial
+  rm -rf "$trials"
+  mkdir -p "$trials"
+  cd "$trials" || { echo "run.sh: cannot enter $trials" >&2; exit 1; }
   bin=$work/mini
   ( cd "$repo" && go build -o "$bin" ./cmd/mini )
   : > "$manifest"
