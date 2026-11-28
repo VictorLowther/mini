@@ -496,6 +496,7 @@ func (p *Process) Open(spec Spec) (*Session, error) {
 		// not be able to prevent a conversation (§7.3.3) - and the set is rescanned
 		// either way, because whatever the sweep decided before failing is already
 		// on disk.
+		p.forgetMissingSkillUse()
 		res, err := set.SweepAged(skills.Aging{
 			Learned: learned,
 			TTL: time.Duration(config.Int(agentSection, "skills_learn_ttl",
@@ -960,4 +961,39 @@ func (p *Process) skillUsage() map[string]time.Time {
 		}
 	}
 	return out
+}
+
+// forgetMissingSkillUse drops usage rows for skill directories that are no longer on
+// disk, so the table tracks the skills rather than the history of the machine.
+//
+// It runs before the sweep, and it is deliberately given only directories this process
+// has just confirmed absent with os.Stat. That is the whole safety of the operation: a
+// row is never deleted for a skill that exists, because deleting one is exactly the
+// false miss the table was built to remove - the skill silently becomes "never used" and
+// ages out on its mtime. A store that cannot be read is left alone rather than cleared.
+//
+// Rows are bounded by the number of skills, so this is a handful of stats per start and
+// not a scan of anything.
+func (p *Process) forgetMissingSkillUse() {
+	if p.Store == nil {
+		return
+	}
+	uses, err := p.Store.SkillUses("")
+	if err != nil {
+		return // logged by skillUsage on the same store; no second line for one failure
+	}
+	var gone []string
+	for _, u := range uses {
+		if _, err := os.Stat(u.Dir); os.IsNotExist(err) {
+			gone = append(gone, u.Dir)
+		}
+	}
+	if len(gone) == 0 {
+		return
+	}
+	if err := p.Store.ForgetSkillUsage(gone); err != nil {
+		p.logger().Warn("skills: could not prune the usage table", "err", err)
+		return
+	}
+	p.logger().Info("skills: forgot the recorded use of deleted skills", "count", len(gone))
 }

@@ -175,3 +175,49 @@ func TestSkillTTLZeroTurnsTheSweepOff(t *testing.T) {
 		t.Errorf("skills_learn_ttl: 0 still aged a skill out: %v", err)
 	}
 }
+
+// TestOpeningASessionForgetsTheUseOfADeletedSkill is the consumer half: the table has to
+// track the skills on disk rather than the history of the machine, or a directory deleted
+// and later recreated under the same path inherits a use record and never ages.
+//
+// Red if: the prune is not called at all (the accessor would then be dead code, which is
+// the defect this change set has been reviewed for three times), or if it deletes the
+// wrong rows.
+func TestOpeningASessionForgetsTheUseOfADeletedSkill(t *testing.T) {
+	p, state := newProcess(t)
+	cfg := testConfig(t)
+	repo, project := workRepo(t)
+
+	sess, err := p.Open(Spec{Config: cfg, Workdir: repo, Project: project})
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	learned := skills.Learned{StateDir: state, Project: sess.Project}
+	fatalIfNoProject(t, learned)
+
+	alive := plantSkill(t, learned.ProjectRoot(), "alive", authored, 10*24*time.Hour)
+	doomed := filepath.Join(learned.ProjectRoot(), "doomed")
+	if err := os.MkdirAll(doomed, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []string{alive, doomed} {
+		if err := sess.Sess.RecordSkillUse(d, filepath.Base(d), skills.OriginLearned, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The skill the human deleted. The row survives until a session opens and looks.
+	if err := os.RemoveAll(doomed); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := p.Open(Spec{Config: cfg, Workdir: repo, Project: project}); err != nil {
+		t.Fatalf("second open: %v", err)
+	}
+	uses, err := p.Store.SkillUses("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(uses) != 1 || filepath.Clean(uses[0].Dir) != filepath.Clean(alive) {
+		t.Fatalf("want only the live skill's use kept, got %+v", uses)
+	}
+}
