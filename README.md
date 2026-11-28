@@ -177,10 +177,11 @@ window, not a second configuration.
 ## Testing
 
 Everything is offline and read-only against `testdata/`, and the GUI suite
-runs headless against an injected test app — no display needed:
+runs headless against an injected test app — no display needed. The race
+detector is part of the run:
 
 ```bash
-go test ./...
+go test --race ./...
 ```
 
 The bubble mockup is the one thing that does need a display, since it opens a
