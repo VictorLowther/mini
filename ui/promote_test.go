@@ -9,6 +9,7 @@ package ui
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"fyne.io/fyne/v2"
@@ -140,4 +141,49 @@ func TestPromoteMenuItemMovesTheSkillAndReports(t *testing.T) {
 		t.Errorf("the skill did not arrive at the global learned root: %v", err)
 	}
 	waitForNote(t, p, "keepers")
+}
+
+// TestPromoteListsBothArchivedSkillsOfTheSameName is the case a name-keyed listing got
+// wrong. The sweep ages shadowed entries too, so the same skill name can be archived in
+// both learned roots - one project, one general - and the listing exists precisely so a
+// human can move one back. Printed by name with a name-keyed path lookup, it showed the
+// count as 2 and sent both rows to the same directory, one of them wrong.
+func TestPromoteListsBothArchivedSkillsOfTheSameName(t *testing.T) {
+	l, learned, _ := promoteFixture(t, false)
+	p := newGUIForTest(t, l.Cfg, l)
+
+	// Same final component, two archive roots.
+	for _, root := range []string{learned.Root(), learned.ProjectRoot()} {
+		arch := filepath.Join(skills.ArchivedRoot(root), "deploy-check")
+		if err := os.MkdirAll(arch, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(arch, skills.FileName),
+			[]byte("---\nname: deploy-check\ndescription: Use when testing.\n---\nb\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	child := findMenuItem(sessionMenu(t, p).Items, "Promote").ChildMenu
+	var lines []string
+	for _, it := range child.Items {
+		if strings.HasPrefix(it.Label, "  deploy-check") {
+			lines = append(lines, it.Label)
+		}
+	}
+	if len(lines) != 2 {
+		t.Fatalf("got %d archived rows for two same-named skills: %v", len(lines), lines)
+	}
+	if lines[0] == lines[1] {
+		t.Errorf("both archived entries print the same path, so one sends the human to the wrong directory: %q", lines[0])
+	}
+	// The archives are siblings of the learned roots, not children, so the assertion
+	// names the archive paths; comparing against Root() would look for
+	// .../skills-learned inside a path that reads .../skills-archived.
+	joined := strings.Join(lines, "\n")
+	for _, want := range []string{skills.ArchivedRoot(learned.Root()), skills.ArchivedRoot(learned.ProjectRoot())} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("no row names the archive %q; got %v", want, lines)
+		}
+	}
 }

@@ -67,24 +67,32 @@ func (sh *shell) promoteItems() []*fyne.MenuItem {
 	// re-reads, and a sweep that moves directories out of the catalog with no way to
 	// see where they went looks exactly like deletion - which is the one thing
 	// §7.10 Rule 3 promises it never is.
-	names, dirs := sh.archived(learned)
-	if len(names) > 0 {
+	archived := sh.archived(learned)
+	if len(archived) > 0 {
 		items = append(items, fyne.NewMenuItemSeparator())
-		items = append(items, disabledItem(fmt.Sprintf("Archived (%d), never deleted", len(names))))
-		for _, name := range names {
-			items = append(items, disabledItem("  "+name+" \u2192 "+dirs[name]))
+		items = append(items, disabledItem(fmt.Sprintf("Archived (%d), never deleted", len(archived))))
+		for _, a := range archived {
+			items = append(items, disabledItem("  "+a))
 		}
 	}
 	return items
 }
 
-// archived lists what sits in each learned root's own archive sibling, keyed back to the
-// directory it is in. A read failure is skipped rather than surfaced: this is a
-// convenience listing under a count, and an error on a directory mini itself created is
-// not worth a menu item.
-func (sh *shell) archived(learned skills.Learned) ([]string, map[string]string) {
-	names := []string{}
-	dirs := map[string]string{}
+// archived lists what sits in each learned root's own archive sibling, one entry per
+// directory, already rendered as "name -> path".
+//
+// Entries are strings rather than a name-to-path map because a name is not unique here
+// and the path is the point. The sweep walks shadowed entries too, so a project copy and
+// a general copy of the same skill can both end up archived, in two different archive
+// roots with the same final component. Keying by name printed one path twice and sent a
+// human to move a file back from the wrong directory - the one action this listing exists
+// to enable, since the archive is otherwise known only from a startup log line.
+//
+// A read failure is skipped rather than surfaced: this is a convenience listing under a
+// count, and an error on a directory mini itself created is not worth a menu item.
+func (sh *shell) archived(learned skills.Learned) []string {
+	type entry struct{ name, path string }
+	var found []entry
 	for _, root := range []string{learned.Root(), learned.ProjectRoot()} {
 		arch := skills.ArchivedRoot(root)
 		if arch == "" {
@@ -96,13 +104,23 @@ func (sh *shell) archived(learned skills.Learned) ([]string, map[string]string) 
 		}
 		for _, e := range entries {
 			if e.IsDir() {
-				names = append(names, e.Name())
-				dirs[e.Name()] = filepath.Join(arch, e.Name())
+				found = append(found, entry{e.Name(), filepath.Join(arch, e.Name())})
 			}
 		}
 	}
-	sort.Strings(names)
-	return names, dirs
+	// Name first, then path: two entries sharing a name sit adjacent, which is the only
+	// way the listing reads as a collision rather than as a duplicated line.
+	sort.Slice(found, func(i, j int) bool {
+		if found[i].name != found[j].name {
+			return found[i].name < found[j].name
+		}
+		return found[i].path < found[j].path
+	})
+	out := make([]string, 0, len(found))
+	for _, f := range found {
+		out = append(out, f.name+" \u2192 "+f.path)
+	}
+	return out
 }
 
 // promote moves one skill and reports what the package decided, in the package's own
