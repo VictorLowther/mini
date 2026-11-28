@@ -1,12 +1,16 @@
 ---
-name: sizing-a-change
+name: smallest-change
 description: >
-  Use when adding a helper, a dependency, an option, a layer or a file to code, when a diff
-  has outgrown what the task named, or when the human says it is over-built. Not for
-  vetting a design that has no code yet (the design-review skill).
+  Use when about to write, change, fix or refactor code, and before adding a helper,
+  file, dependency, option or layer; when a diff has outgrown the task or the human
+  says it is over-built. Not for a design with no code yet (the design-review skill).
 ---
 
-# Sizing a change
+# The smallest change that works
+
+Active from the first choice in a coding task, not only once a diff looks big. By the
+time a diff has outgrown the task the cost is already paid, and a trigger that fires
+there can only prune, never prevent.
 
 The best code is the code never written, and the work is finding the first rung that
 holds. Stop climbing the moment one does — a later rung that also works is not better, it

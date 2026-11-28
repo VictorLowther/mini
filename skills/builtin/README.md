@@ -38,7 +38,7 @@ than rewritten, the quote is attributed in the body itself.
 | `authoring-skills` | superpowers `writing-skills` and its `references/discovery.md`; the description standard in go-skills `CONTRIBUTING.md` |
 | `capturing-lessons` | superpowers `diagnosing-superpowers` transcript detectors; go-skills `docs/topic-strategy.md`; mini's own survey §7.10 |
 | `auditing-skills` | superpowers `writing-skills` testing and bulletproofing sections; go-skills `REVIEW.md` and its ratchet log |
-| `sizing-a-change` | the necessity ladder in go-skills `go`; ponytail's minimal-change discipline |
+| `smallest-change` | the necessity ladder in go-skills `go`; ponytail's minimal-change discipline |
 | `writing-tests` | superpowers `test-driven-development` and `writing-good-tests.md`; go-skills testing reference; ponytail |
 | `parallel-work` | superpowers `using-git-worktrees` and `dispatching-parallel-agents` |
 | `adversarial-review` | superpowers `requesting-code-review` and `subagent-driven-development` reviewer prompts; ponytail `review` for the finding format |
