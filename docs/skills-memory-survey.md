@@ -2287,13 +2287,16 @@ checks angle brackets, TODO placeholders, the 1024-char cap, and the key whiteli
 oracle). A test that fails on our own bloat is the opposite of a runtime budget: it keeps
 the harness out of the user's editorial decisions while making ours deliberate.
 
-> **Amended 2026-11-27.** The hard-enforcement half of this recommendation was built and
-> then removed. `skills/builtin_test.go` now *reports* every shipped body's size and fails
-> on none of it. Enforcing a recommendation converts it into a shape to write to, and the
-> 150-line figure was never the spec's anyway — `specification.mdx:221` recommends
-> "< 5000 tokens" and says nothing about lines, while §12.2's own cited upper bound
-> (goose's `compare-tasks`, 228 lines) is looser than the number it recommended. The
-> discipline is a reviewer reading a printed number, not a build gate.
+> **Amended 2026-11-27.** The enforce-with-a-test half of this recommendation was built,
+> then deleted outright — including the softened "report the size instead" version, which
+> was the same busywork wearing a `t.Logf`. Nothing measures or caps builtin body size in
+> this repository. Two reasons: a recommendation enforced is a shape to write to, so the
+> body that legitimately needs the room gets truncated to clear the gate; and the 150-line
+> figure was never the spec's anyway — `specification.mdx:221` recommends "< 5000 tokens"
+> and says nothing about lines, while this section's own cited upper bound (goose's
+> `compare-tasks`, 228 lines) is looser than the number it recommends. What remains of
+> §12.2 is the discipline itself, which is a reviewer's judgment, plus the description
+> validator and the structural checks that catch actual errors rather than sizes.
 
 **12.3 The prompt may point at builtin *names*, and that survives shadowing.**
 §7.11 flagged a tension: the loop wants to say *"when you are about to claim completion,

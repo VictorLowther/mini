@@ -55,17 +55,16 @@ delegated ones, forever.
 
 ## The body
 
-The spec's own figure for a SKILL.md body is **"< 5000 tokens recommended"**
-(`specification.mdx`, tier 2 of progressive disclosure), and mini suggests ~150 lines
-beside it. Both are recommendations and `skills/builtin_test.go` enforces neither: it
-prints every shipped body's size so a reviewer sees the cost next to the diff. A
-recommendation turned into a build failure stops being a judgment and becomes a shape to
-write to - the first body that genuinely needs the room gets truncated to clear the gate,
-which is worse than the bloat the gate was meant to catch. Line count is also the wrong
-unit: cost tracks tokens, and tokens drift from lines with line length.
+Nothing in this repository measures or caps body size, and you should not add a check
+that does. The spec gives "< 5000 tokens recommended" (`specification.mdx`, tier 2 of
+progressive disclosure) and §12.2 suggested ~150 lines; both are recommendations, and a
+number nobody is obliged to hit does not need a build step enforcing it. A gate on a soft
+target becomes a shape to write to - the body that genuinely needs the room gets truncated
+to clear it, and every honest rewording ends with someone inventing a justification for a
+constant they made up.
 
-Judge length by whether the body can be followed in one read. If it cannot, split it and
-make the split point a `When NOT to use` line in each half.
+The check is whether the body can be followed in one read. If it cannot, split it and make
+the split point a `When NOT to use` line in each half.
 
 Shape that works, in order:
 
