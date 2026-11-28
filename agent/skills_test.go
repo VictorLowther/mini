@@ -422,3 +422,30 @@ func TestResumeAnnouncesNewSkillsOnce(t *testing.T) {
 		}
 	}
 }
+
+// TestSkilllessSessionStillPaysTheSkillsSection states the cost plainly instead of
+// letting the old claim stand. The Loop.Skills comment asserted for a while that a fresh
+// install "pays nothing" because the section was gated on a non-empty listing; the
+// gating was deliberately removed (TestNoSkillsStillGetsTheGuidance), and the comment
+// outlived it.
+//
+// Red if: someone re-gates the section - which would break the mid-session notice - or
+// removes the guidance text, in which case this file's own claim about the cost is the
+// thing that has gone stale.
+func TestSkilllessSessionStillPaysTheSkillsSection(t *testing.T) {
+	l := promptLoop(t)
+	l.Skills = skills.Discover([]skills.Root{{Dir: filepath.Join(t.TempDir(), "absent"), Origin: skills.OriginUser}})
+
+	sys, err := l.render("system_template", l.Cfg.SystemTemplate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"## Skills", skills.NoSkillsLine, "You may write skills of your own"} {
+		if !strings.Contains(sys, want) {
+			t.Errorf("a skill-less session is missing %q, which the Loop.Skills comment says is not rendered at all", want)
+		}
+	}
+	if strings.Contains(sys, "<available_skills>") {
+		t.Error("a skill-less session rendered a catalog it does not have")
+	}
+}

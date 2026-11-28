@@ -321,11 +321,18 @@ type Loop struct {
 	// gets the subagent tool set (§5.6).
 	Spawner Spawner
 	// Skills is the catalog this session advertises, already scanned from the
-	// roots the caller resolved. nil means this session has no skills at all,
-	// which is not a degraded mode but the same prompt a build without the
-	// feature renders: the catalog block is gated on the listing being
-	// non-empty, so a fresh install pays nothing (§7.3.3, and zero's
-	// skill-less-run test at skills_context_test.go:53-88).
+	// roots the caller resolved. nil means this session has no skills at all, which
+	// is not a degraded mode: the Skills section still renders, with "No skills
+	// loaded." as its stated value.
+	//
+	// It used to be gated on the listing being non-empty, on zero's byte-identical
+	// guarantee, and that was reversed on purpose - a session that picked up a skill
+	// mid-run had been told nothing about how to use one, and its notice described a
+	// capability the prompt never mentioned. So a fresh install pays the section, and
+	// this field no longer claims otherwise: the comment said "pays nothing" for as
+	// long as the section has been unconditional, which is the sort of sentence that
+	// sends the next person trimming prompt cost to optimise a saving that is not
+	// there. What is free is the catalog listing itself, not the prose around it.
 	//
 	// The loop is deliberately handed a scanned set rather than a list of
 	// directories: knowing where skills live is a product rule about checkouts
