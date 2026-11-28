@@ -30,8 +30,8 @@ const (
 	// figure is in tokens. Line count is the hard ceiling; this is the backstop for a body
 	// that stays short in lines and runs long in words.
 	maxBuiltinTokens = 5000
-	minBuiltinDesc   = 40
-	maxBuiltinDesc   = 300
+	minBuiltinDesc   = 40  // bytes, as len() measures them, not runes
+	maxBuiltinDesc   = 300 // ditto; ~75 tokens, paid by every session and subagent
 )
 
 // builtinCoercion catches a description commanding that it be used, which is a different
@@ -126,10 +126,15 @@ func TestBuiltinSkillsConform(t *testing.T) {
 				t.Errorf("description must open with `Use when ` or `Use on ` and a triggering condition, got %q", first(sk.Description, 60))
 			}
 			if len(sk.Description) < minBuiltinDesc {
-				t.Errorf("description is %d characters; a trigger that short routes nothing", len(sk.Description))
+				t.Errorf("description is %d bytes; a trigger that short routes nothing", len(sk.Description))
 			}
 			if len(sk.Description) > maxBuiltinDesc {
-				t.Errorf("description is %d characters, over the %d limit; it is re-sent to every session and every subagent forever",
+				// Bytes, not characters: this compares len(), and the two differ for any
+				// description carrying an em-dash or a non-ASCII name. A limit whose own
+				// failure message states the wrong unit is a limit people set wrong - the
+				// shipped trigger reads as 277 characters and 281 bytes, and the commit
+				// that introduced the ceiling reported the first against the second.
+				t.Errorf("description is %d bytes, over the %d-byte limit; it is re-sent to every session and every subagent forever",
 					len(sk.Description), maxBuiltinDesc)
 			}
 			if m := builtinCoercion.FindAllString(sk.Description, -1); len(m) > 0 {
