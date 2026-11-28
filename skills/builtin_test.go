@@ -25,13 +25,19 @@ import (
 )
 
 const (
-	maxBuiltinLines = 150
-	// Rough, and named as such: bytes/4 is the usual estimate for prose, and the survey's
-	// figure is in tokens. Line count is the hard ceiling; this is the backstop for a body
-	// that stays short in lines and runs long in words.
-	maxBuiltinTokens = 5000
-	minBuiltinDesc   = 40  // bytes, as len() measures them, not runes
-	maxBuiltinDesc   = 300 // ditto; ~75 tokens, paid by every session and subagent
+	// Targets, not gates. The spec recommends "< 5000 tokens" for a SKILL.md body
+	// (docs/specification.mdx:221, tier 2 of progressive disclosure) and §12.2 recommends
+	// ≤150 lines on top of that; both are stated as recommendations, and neither is
+	// enforced here. Codifying a recommendation as a build failure turns a judgment into a
+	// wall: the first body that legitimately needs 180 lines gets truncated to clear the
+	// gate, which is the opposite of what a size note is for, and 150 lines is not even the
+	// right unit - it was set tighter than the 228-line peer body §12.2 cites as the
+	// practical upper bound, and line count drifts from cost with line length. Size is
+	// reported so review can weigh it. See the sizes table this test prints.
+	targetBuiltinLines  = 150
+	targetBuiltinTokens = 5000
+	minBuiltinDesc      = 40  // bytes, as len() measures them, not runes
+	targetBuiltinDesc   = 300 // ditto; ~75 tokens, paid by every session and subagent
 )
 
 // builtinCoercion catches a description commanding that it be used, which is a different
@@ -96,6 +102,7 @@ func TestBuiltinSkillsConform(t *testing.T) {
 	}
 
 	names := map[string]bool{}
+	sizes := []string{}
 	for _, sk := range set.All() {
 		names[sk.Name] = true
 	}
@@ -111,31 +118,27 @@ func TestBuiltinSkillsConform(t *testing.T) {
 				t.Errorf("name %q is not lowercase letters, digits and single hyphens", sk.Name)
 			}
 
-			lines := strings.Count(sk.Body, "\n") + 1
-			if lines > maxBuiltinLines {
-				t.Errorf("body is %d lines, over the %d-line builtin ceiling", lines, maxBuiltinLines)
-			}
-			if tok := len(sk.Body) / 4; tok > maxBuiltinTokens {
-				t.Errorf("body is ~%d tokens, over the %d-token ceiling", tok, maxBuiltinTokens)
-			}
+			sizes = append(sizes, fmt.Sprintf("%-24s %3d lines  ~%4d tokens",
+				sk.Name, strings.Count(sk.Body, "\n")+1, len(sk.Body)/4))
 
-			// Open on a condition. "Use when" and "Use on" both do; what is being
+			// Open on a condition. When, on, before and while all do; what is being
 			// prevented is a description that opens by summarising the procedure, which
 			// then gets obeyed instead of read.
-			if !strings.HasPrefix(sk.Description, "Use when ") && !strings.HasPrefix(sk.Description, "Use on ") {
-				t.Errorf("description must open with `Use when ` or `Use on ` and a triggering condition, got %q", first(sk.Description, 60))
+			if !hasTriggerOpening(sk.Description) {
+				t.Errorf("description must open `Use when/on/before/while ` and a triggering condition, got %q", first(sk.Description, 60))
 			}
 			if len(sk.Description) < minBuiltinDesc {
 				t.Errorf("description is %d bytes; a trigger that short routes nothing", len(sk.Description))
 			}
-			if len(sk.Description) > maxBuiltinDesc {
-				// Bytes, not characters: this compares len(), and the two differ for any
-				// description carrying an em-dash or a non-ASCII name. A limit whose own
-				// failure message states the wrong unit is a limit people set wrong - the
-				// shipped trigger reads as 277 characters and 281 bytes, and the commit
-				// that introduced the ceiling reported the first against the second.
-				t.Errorf("description is %d bytes, over the %d-byte limit; it is re-sent to every session and every subagent forever",
-					len(sk.Description), maxBuiltinDesc)
+			if len(sk.Description) > targetBuiltinDesc {
+				// Reported, not refused, for the same reason the body sizes are: the
+				// figure is "under ~250 characters if you can" in authoring-skills, and a
+				// soft target enforced as a build failure gets a trigger written to fit
+				// the box instead of to match the moment. The cost is real - this string
+				// rides every session and subagent - so it is said out loud here and the
+				// reviewer decides.
+				t.Logf("%s: description is %d bytes, over the ~%d target; it rides every session and subagent",
+					sk.Name, len(sk.Description), targetBuiltinDesc)
 			}
 			if m := builtinCoercion.FindAllString(sk.Description, -1); len(m) > 0 {
 				t.Errorf("description coerces rather than triggering: %v; name the condition the reader can observe instead", m)
@@ -164,6 +167,29 @@ func TestBuiltinSkillsConform(t *testing.T) {
 			}
 		})
 	}
+
+	// Reported, never failed. §12.2 and the spec both say "recommended"; the numbers are
+	// here so a reviewer sees the cost of a body beside the diff, which is the only thing
+	// a size figure is good for once it stops being a gate.
+	sort.Strings(sizes)
+	t.Logf("builtin body sizes (targets: %d lines / ~%d tokens; neither is enforced)",
+		targetBuiltinLines, targetBuiltinTokens)
+	for _, line := range sizes {
+		t.Log("  " + line)
+	}
+}
+
+// hasTriggerOpening is the description's opening rule: the first words must state when the
+// skill applies. When, on, before and while all do. What is refused is an opening that
+// summarises the procedure instead, because a summarised procedure gets obeyed rather than
+// read, and the body then becomes documentation nobody opens.
+func hasTriggerOpening(desc string) bool {
+	for _, open := range []string{"Use when ", "Use on ", "Use before ", "Use while ", "Use at "} {
+		if strings.HasPrefix(desc, open) {
+			return true
+		}
+	}
+	return false
 }
 
 // Every directory under the shipped root must be a skill. A stray one is a half-written
@@ -252,7 +278,7 @@ func TestDescriptionChecksRejectBadOnes(t *testing.T) {
 			opens := strings.HasPrefix(tc.desc, "Use when ") || strings.HasPrefix(tc.desc, "Use on ")
 			coerces := builtinCoercion.MatchString(tc.desc)
 			tooShort := len(tc.desc) < minBuiltinDesc
-			tooLong := len(tc.desc) > maxBuiltinDesc
+			tooLong := len(tc.desc) > targetBuiltinDesc
 			if !(!opens || coerces || tooShort || tooLong) {
 				t.Errorf("a %s description passed every check: %q", tc.want, tc.desc)
 			}
@@ -276,7 +302,7 @@ func TestDescriptionChecksRejectBadOnes(t *testing.T) {
 		if m := builtinCoercion.FindAllString(good, -1); len(m) > 0 {
 			t.Errorf("a description with no coercion was flagged %v: %q", m, first(good, 40))
 		}
-		if len(good) < minBuiltinDesc || len(good) > maxBuiltinDesc {
+		if len(good) < minBuiltinDesc || len(good) > targetBuiltinDesc {
 			t.Errorf("length %d is outside the accepted band: %q", len(good), first(good, 40))
 		}
 	}

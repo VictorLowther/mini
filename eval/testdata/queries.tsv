@@ -14,7 +14,7 @@ trigger	writing-tests	-	There is no test for what config.Dir() does when MINI_ST
 trigger	adversarial-review	-	The compaction change is finished and the suite is green. I want to call it done and merge, but not on my own say-so.
 trigger	adjudicating-findings	-	The review came back with nine findings. Three of them look wrong to me and two agree with each other, and I need to settle what actually gets changed.
 trigger	design-review	-	Here is the RFC for the queue subsystem. Nothing is written yet; before anyone builds it, tell me whether the design holds up.
-trigger	smallest-change	-	This fix needed a helper, then an interface, then a new key in the config ladder, and the diff is four files for a one-line behaviour change.
+trigger	coding-principles	-	This fix needed a helper, then an interface, then a new key in the config ladder, and the diff is four files for a one-line behaviour change.
 trigger	parallel-work	-	I need three independent investigations into the flaky suite at once, and there is another agent committing to this checkout right now.
 trigger	authoring-skills	-	We keep re-teaching this agent how to triage incident reports. Make that a skill: pick the name and write the frontmatter.
 trigger	auditing-skills	-	The go skill's description plainly matches this prompt and it still did not load. Find out whether that wording works before you change it.
@@ -24,7 +24,7 @@ avoid	writing-tests	debugging	TestStepBoundaryDeliversAnUnseenEnding fails about
 avoid	adversarial-review	design-review	Nothing has been implemented yet, just docs/queue.md. Before I let anyone start on it, is the design sound?
 avoid	design-review	adversarial-review	The change is committed and green. I want a context that did not write it to attack the code itself, not the idea behind it.
 avoid	adjudicating-findings	debugging	I have patched the same function twice and the test still fails. Work out what is actually going on before I touch it again.
-avoid	smallest-change	design-review	There is a spec for a plugin layer that already needs three packages and a registry before a line of code exists. Is it over-built?
+avoid	coding-principles	design-review	There is a spec for a plugin layer that already needs three packages and a registry before a line of code exists. Is it over-built?
 avoid	parallel-work	debugging	One of the three background jobs I started earlier reported a failure and the other two finished fine. Why did that one break?
 avoid	authoring-skills	auditing-skills	This skill is meant to fire on exactly this prompt and it does not. Is the trigger wording the problem, or something else?
 avoid	auditing-skills	authoring-skills	Write a brand-new skill for dependency triage from scratch: name, description frontmatter, body.

@@ -88,4 +88,4 @@ contradictory that every reading is a guess.
 
 The code already exists: the adversarial-review skill, which is a delegated job. Judging
 whether a decision in the plan is over-built once you are the one writing it: the
-smallest-change skill.
+coding-principles skill.

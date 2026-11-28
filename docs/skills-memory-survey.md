@@ -2287,6 +2287,14 @@ checks angle brackets, TODO placeholders, the 1024-char cap, and the key whiteli
 oracle). A test that fails on our own bloat is the opposite of a runtime budget: it keeps
 the harness out of the user's editorial decisions while making ours deliberate.
 
+> **Amended 2026-11-27.** The hard-enforcement half of this recommendation was built and
+> then removed. `skills/builtin_test.go` now *reports* every shipped body's size and fails
+> on none of it. Enforcing a recommendation converts it into a shape to write to, and the
+> 150-line figure was never the spec's anyway — `specification.mdx:221` recommends
+> "< 5000 tokens" and says nothing about lines, while §12.2's own cited upper bound
+> (goose's `compare-tasks`, 228 lines) is looser than the number it recommended. The
+> discipline is a reviewer reading a printed number, not a build gate.
+
 **12.3 The prompt may point at builtin *names*, and that survives shadowing.**
 §7.11 flagged a tension: the loop wants to say *"when you are about to claim completion,
 load `verification-before-compliance`"*, but §7.3.1 makes builtins shadowable. Naming by

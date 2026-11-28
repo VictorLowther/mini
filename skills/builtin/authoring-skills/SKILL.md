@@ -55,9 +55,17 @@ delegated ones, forever.
 
 ## The body
 
-Hard ceiling for anything shipped inside mini: **150 lines, ~5,000 tokens**, checked by
-`skills/builtin_test.go`. A body that must be read twice to be followed has failed; if it
-cannot fit, split it and make the split point a `When NOT to use` line in each half.
+The spec's own figure for a SKILL.md body is **"< 5000 tokens recommended"**
+(`specification.mdx`, tier 2 of progressive disclosure), and mini suggests ~150 lines
+beside it. Both are recommendations and `skills/builtin_test.go` enforces neither: it
+prints every shipped body's size so a reviewer sees the cost next to the diff. A
+recommendation turned into a build failure stops being a judgment and becomes a shape to
+write to - the first body that genuinely needs the room gets truncated to clear the gate,
+which is worse than the bloat the gate was meant to catch. Line count is also the wrong
+unit: cost tracks tokens, and tokens drift from lines with line length.
+
+Judge length by whether the body can be followed in one read. If it cannot, split it and
+make the split point a `When NOT to use` line in each half.
 
 Shape that works, in order:
 
