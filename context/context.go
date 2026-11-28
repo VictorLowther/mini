@@ -88,8 +88,11 @@ const (
 )
 
 // FallbackNames are the top-level documentation files read when a repository has no
-// agent-specific instructions. Bounded by the list itself, not by a count: a repo
-// that maintains all of these has that much to say about building it.
+// agent-specific instructions. Bounded by the list itself rather than a count: the
+// prefixes below are chosen to be things that explain how to build or change the code,
+// so a repo that maintains all of them has that much to say, and CHANGELOG, LICENSE,
+// CODE_OF_CONDUCT and SECURITY.md - which are the files a busy root actually has and
+// the ones that say nothing about either - are simply not on the list.
 // userDirName is mini's own state directory name. The user file is found under
 // $HOME/.mini rather than under config.StateDir() on purpose: MINI_STATE_DIR is a
 // development and test redirect, and an operator's standing instructions should not
@@ -123,12 +126,6 @@ const (
 var fallbackPrefixes = []string{
 	"README", "CONTRIBUTING", "BUILDING", "DEVELOPMENT", "HACKING", "INSTALL", "USAGE",
 }
-
-// fallbackMaxFiles bounds how many documentation files one session reads. A busy
-// repository root has README, CONTRIBUTING, CHANGELOG, CODE_OF_CONDUCT, LICENSE,
-// AUTHORS and SECURITY.md, and only some of those say anything about how to build
-// or change the code. Beyond a few the marginal file is boilerplate.
-const fallbackMaxFiles = 4
 
 // Candidate is one path that might hold instructions, in the order it would be
 // rendered. Separating the candidate list from reading it is what makes the ordering
@@ -192,8 +189,16 @@ func Discover(workdir, project, homeDir string) *Set {
 	// The trigger is repository scope rather than "the block is empty", because a
 	// ~/.mini/AGENTS.md that exists while the repo says nothing would otherwise
 	// suppress the only description of what this project is.
-	s.fallback = true
+	before := len(s.files)
 	s.load(DocumentationCandidates(project, workdir))
+	// Only say "this is documentation, not instructions" if there is documentation to
+	// say it about. Setting the flag before the load made the block open by telling the
+	// model that what follows is repository prose it should not trust, in the common
+	// case of an operator file and a repo that ships neither an agent file nor any
+	// top-level documentation at all - where the only thing in the block is the
+	// operator's own standing instructions. That is the harness actively degrading the
+	// one instruction source it does control.
+	s.fallback = len(s.files) > before
 	return s
 }
 
@@ -369,9 +374,12 @@ func Load(candidates []Candidate) *Set {
 	return s
 }
 
-// load appends candidates to an existing Set under the same budget. Split out of Load
-// because Discover may read twice - instruction files, then documentation if there
-// were none - and two independent 32 KiB allowances would quietly double the cap.
+// load appends candidates to an existing Set. Split out of Load because Discover may
+// read twice - instruction files, then documentation if there were none - and the two
+// passes are one discovery, sharing warnings and render order rather than starting a
+// fresh block. There is no total cap any more for them to double: MaxFileBytes bounds
+// each file, and the second pass is counted by the first only in the sense that both
+// append to the same Set.
 func (s *Set) load(candidates []Candidate) {
 	for _, c := range candidates {
 		body, truncated, ok := s.read(c.Path, MaxFileBytes)

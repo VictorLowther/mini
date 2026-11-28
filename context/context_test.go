@@ -835,3 +835,51 @@ func TestMarkerIsValidUTF8AndSixteenBytes(t *testing.T) {
 			"not a token budget, and setting it low re-introduces the truncation this replaced", MaxFileBytes)
 	}
 }
+
+// TestOperatorFileIsNotLabelledUntrustworthyDocumentation is the case the fallback note
+// was getting wrong. An operator's own ~/.mini/AGENTS.md plus a repository that ships
+// neither an agent file nor any top-level documentation used to open with "no
+// AGENTS.md or CLAUDE.md exists ... what follows is the documentation it maintains for
+// humans ... the documentation is the thing that is wrong. Say so rather than following
+// it" - about a block whose only content is the one instruction source the operator
+// wrote on purpose. The flag was set before the load, so it claimed documentation had
+// been found when nothing was.
+//
+// Red if: fallback is set without files actually arriving, which is the original bug,
+// or if the note is dropped from the case where documentation really was read.
+func TestOperatorFileIsNotLabelledUntrustworthyDocumentation(t *testing.T) {
+	bare := newLayout(t)
+	bare.put(t, bare.home, filepath.Join(".mini", "AGENTS.md"), "OPERATOR: always run the lint")
+
+	s := Discover(bare.cwd, bare.root, bare.home)
+	got := s.Render()
+	if s.Fallback() {
+		t.Error("Fallback() is true when no documentation was found")
+	}
+	for _, forbidden := range []string{"not instructions written for an", "Say so rather than following it"} {
+		if strings.Contains(got, forbidden) {
+			t.Errorf("the operator's own instructions were framed as untrustworthy repo docs: %q", forbidden)
+		}
+	}
+	if !strings.Contains(got, "OPERATOR: always run the lint") {
+		t.Error("the operator file itself went missing")
+	}
+
+	// And the note is still correct where it belongs, so this is not just silencing it.
+	withDocs := newLayout(t)
+	withDocs.put(t, withDocs.home, filepath.Join(".mini", "AGENTS.md"), "OPERATOR: always run the lint")
+	withDocs.put(t, withDocs.root, "README.md", "what this repo is")
+	s2 := Discover(withDocs.cwd, withDocs.root, withDocs.home)
+	if !s2.Fallback() {
+		t.Fatal("Fallback() is false when documentation really was read")
+	}
+	block := s2.Render()
+	if !strings.Contains(block, "not instructions written for an") {
+		t.Error("the note vanished from the case it describes")
+	}
+	// The operator's file keeps its own label; the note is about the repository's
+	// prose, not a blanket distrust of everything in the block.
+	if !strings.Contains(block, "("+OriginDocs+")") {
+		t.Error("the documentation is not labelled as documentation")
+	}
+}
