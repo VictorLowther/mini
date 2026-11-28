@@ -261,6 +261,13 @@ func (l *Loop) MarkLooked() {
 // invited a status report about the work at the exact moment the work had to be written
 // out. A subagent's acceptance check is its report; the parent's look-back, which does
 // get this note, is where the pair is examined.
+// The note stays a verification prompt, by ruling: what the map has earned its keep on is
+// being a better todo list, and the check against `condition` is the half that makes it one
+// rather than a scratchpad. Whether a finished session should also *harvest* anything from
+// itself - a memory to write, a learned skill to author - is a separate and open question,
+// and it is deliberately not bolted on here. Doing so would make the one injected
+// interruption in the loop carry two purposes, one of which has a better home: see
+// agent/memory.go, which consolidates without touching any session's context at all.
 func (l *Loop) lookBackNote() (model.Message, bool) {
 	l.mu.Lock()
 	mutated := l.mutated
