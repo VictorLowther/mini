@@ -230,7 +230,7 @@ func TestPromoteRestartsTheDisuseClock(t *testing.T) {
 	if _, err := l.scan().Promote(l.learned, "own"); err != nil {
 		t.Fatalf("promote: %v", err)
 	}
-	res, err := l.scan().SweepAged(Aging{Learned: l.learned, TTL: 90 * day, Now: time.Now(), Ledger: emptyLedger()})
+	res, err := l.scan().SweepAged(Aging{Learned: l.learned, TTL: 90 * day, Now: time.Now(), LastUsed: noUseAt()})
 	if err != nil {
 		t.Fatalf("sweep: %v", err)
 	}
@@ -485,7 +485,7 @@ func TestPromoteAndArchiveAreNotTheSameMove(t *testing.T) {
 	// Age it again by hand, and this time it does go to the archive beside the general
 	// root - the general root's own sibling, not the project's.
 	aged(t, promoted, 200*day)
-	res, err := l.scan().SweepAged(Aging{Learned: l.learned, TTL: 90 * day, Now: time.Now(), Ledger: emptyLedger()})
+	res, err := l.scan().SweepAged(Aging{Learned: l.learned, TTL: 90 * day, Now: time.Now(), LastUsed: noUseAt()})
 	if err != nil {
 		t.Fatalf("sweep: %v", err)
 	}

@@ -40,8 +40,7 @@ func TestSweepArchivesAnIdleLearnedSkillIntoItsOwnRootsSibling(t *testing.T) {
 	want := filepath.Join(l.state, "projects", ProjectSlug(l.repo), ArchivedDirName, "paperclip")
 
 	now := time.Now()
-	led := &fakeLedger{}
-	res, err := l.scan().SweepAged(Aging{Learned: l.learned, TTL: 90 * day, Now: now, Ledger: led.walk})
+	res, err := l.scan().SweepAged(Aging{Learned: l.learned, TTL: 90 * day, Now: now, LastUsed: noUseAt()})
 	if err != nil {
 		t.Fatalf("sweep: %v", err)
 	}
@@ -77,9 +76,6 @@ func TestSweepArchivesAnIdleLearnedSkillIntoItsOwnRootsSibling(t *testing.T) {
 	}
 	// The walk is bounded by the TTL, which session/callhistory.go says is the only knob
 	// there is for its cost.
-	if len(led.since) != 1 || !led.since[0].Equal(now.Add(-90*day)) {
-		t.Errorf("ledger asked for rows since %v; want the TTL cutoff %v, which is the only thing bounding the walk", led.since, now.Add(-90*day))
-	}
 }
 
 // TestSweepNeverTouchesAHandWrittenSkillInTheLearnedRoot is §7.11's lesson, one root
@@ -104,7 +100,7 @@ func TestSweepNeverTouchesAHandWrittenSkillInTheLearnedRoot(t *testing.T) {
 	}
 	handBody, foreignBody := mustRead(t, filepath.Join(hand, FileName)), mustRead(t, filepath.Join(foreign, FileName))
 
-	res, err := l.scan().SweepAged(Aging{Learned: l.learned, TTL: 90 * day, Ledger: emptyLedger()})
+	res, err := l.scan().SweepAged(Aging{Learned: l.learned, TTL: 90 * day, LastUsed: noUseAt()})
 	if err != nil {
 		t.Fatalf("sweep: %v", err)
 	}
@@ -150,7 +146,7 @@ func TestSweepNeverReachesOutsideTheAgentRoots(t *testing.T) {
 	for _, d := range []string{userMarked, builtin, projectCheckedIn} {
 		aged(t, d, 400*day)
 	}
-	res, err := l.scan().SweepAged(Aging{Learned: l.learned, TTL: 90 * day, Ledger: emptyLedger()})
+	res, err := l.scan().SweepAged(Aging{Learned: l.learned, TTL: 90 * day, LastUsed: noUseAt()})
 	if err != nil {
 		t.Fatalf("sweep: %v", err)
 	}
@@ -183,7 +179,7 @@ func TestSweepKeepsASkillTheLedgerSaysWasRead(t *testing.T) {
 	now := time.Now()
 
 	res, err := l.scan().SweepAged(Aging{Learned: l.learned, TTL: 90 * day, Now: now,
-		Ledger: rowsLedger(readRow(filepath.Join(dir, FileName), now.Add(-1*day)))})
+		LastUsed: usesOf(opened(filepath.Join(dir, FileName), now.Add(-1*day)))})
 	if err != nil {
 		t.Fatalf("sweep: %v", err)
 	}
@@ -198,15 +194,18 @@ func TestSweepKeepsASkillTheLedgerSaysWasRead(t *testing.T) {
 	}
 }
 
-// TestSweepCreditsAReadInsideTheSkillDirectoryButNotASiblings is the boundary rule
-// arriving through the seam. A skill that says "read references/notes.md" has been
-// engaged, so the directory match has to cover what is inside it; and `/root/go` is a
-// literal substring of `/root/golang`, so a sibling's read must not keep a dead skill
-// alive forever, which is the direction of error that refills the catalog.
+// Crediting is by directory, and the failure this guards is the one that refills the
+// catalog: /root/go is a literal prefix of /root/golang, so a substring match would let
+// a sibling's read keep a dead skill alive forever.
 //
-// Red on: matching with strings.Contains, or crediting by name (both skills here claim
-// distinct names, so only the path boundary distinguishes them).
-func TestSweepCreditsAReadInsideTheSkillDirectoryButNotASiblings(t *testing.T) {
+// Under the tool-call trawl this was a matcher property and needed a test per spelling.
+// Keyed by directory against a table it is structural - two directories are two keys -
+// so the test now asserts that structural fact, plus the half that must still credit: a
+// read of a file inside a skill directory is a read of that skill.
+//
+// Red on: keying by skill name (both here claim distinct names, so only the directory
+// distinguishes them), or normalising the key so a prefix matches.
+func TestSweepCreditsTheSkillDirectoryAndNotASibling(t *testing.T) {
 	l := newLayout(t)
 	goDir := mark(t, l.generalRoot, "go", "go")
 	golang := mark(t, l.generalRoot, "golang", "golang")
@@ -214,22 +213,18 @@ func TestSweepCreditsAReadInsideTheSkillDirectoryButNotASiblings(t *testing.T) {
 	aged(t, golang, 200*day)
 	now := time.Now()
 
-	led := &fakeLedger{rows: []ReadCall{
-		readRow(golang, now.Add(-2*day)),                                          // the sibling's directory
-		bashRow("sed -n 1,20p "+filepath.Join(golang, FileName), now.Add(-2*day)), // ...and its file
-	}}
-	res, err := l.scan().SweepAged(Aging{Learned: l.learned, TTL: 90 * day, Now: now, Ledger: led.walk})
+	res, err := l.scan().SweepAged(Aging{Learned: l.learned, TTL: 90 * day, Now: now,
+		LastUsed: usesOf(opened(filepath.Join(golang, FileName), now.Add(-2*day)))})
 	if err != nil {
 		t.Fatalf("sweep: %v", err)
 	}
 	if len(res.Archived) != 1 || res.Archived[0].Name != "go" {
-		t.Fatalf("archived %+v, want only go", res.Archived)
+		t.Fatalf("archived %+v, want only go; a sibling's read must not keep a dead skill alive", res.Archived)
 	}
 	if _, err := os.Stat(filepath.Join(golang, FileName)); err != nil {
 		t.Errorf("a sibling's read moved a live skill: %v", err)
 	}
 
-	// And the inside-the-directory case, which is the half that must credit.
 	l2 := newLayout(t)
 	own := mark(t, l2.generalRoot, "go", "go")
 	note := filepath.Join(own, "references", "notes.md")
@@ -239,25 +234,20 @@ func TestSweepCreditsAReadInsideTheSkillDirectoryButNotASiblings(t *testing.T) {
 	if err := os.WriteFile(note, []byte("notes"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	aged(t, own, 200*day) // Chtimes last: writing above bumped the directory
+	aged(t, own, 200*day)
+	// The key is the skill directory, because that is what the read site records:
+	// SkillForPath resolves references/notes.md to the skill that owns it before
+	// anything is written, so a nested file never becomes its own key. That resolution
+	// is tested where it happens, in agent; here the table's shape is the contract.
 	res2, err := l2.scan().SweepAged(Aging{Learned: l2.learned, TTL: 90 * day, Now: now,
-		Ledger: rowsLedger(bashRow("cat "+note, now.Add(-5*day)))})
+		LastUsed: usesOf(use{dir: own, at: now.Add(-2 * day)})})
 	if err != nil {
-		t.Fatalf("sweep: %v", err)
+		t.Fatalf("sweep 2: %v", err)
 	}
-	if !res2.Empty() {
-		t.Errorf("reading a skill's own reference file did not count as reading it: %+v", res2)
+	if len(res2.Archived) != 0 {
+		t.Errorf("a read of a file inside the skill did not credit it: %+v", res2.Archived)
 	}
 }
-
-// TestSweepKeepsASkillWhoseFileWasEditedInPlace is the term §7.10's formula is missing.
-// Rule 4's authoring path is the agent updating an existing skill, which rewrites
-// SKILL.md and leaves the directory's mtime where it was - renaming nothing into a
-// directory is not a change to the directory. On the survey's formula alone, the skill
-// polished every week for a month is archived on the strength of the day it was created.
-//
-// Red on: dropping sk.Path from lastActivity, which is the one place this file
-// deliberately contradicts §7.10.
 func TestSweepKeepsASkillWhoseFileWasEditedInPlace(t *testing.T) {
 	l := newLayout(t)
 	dir := mark(t, l.generalRoot, "deploy", "deploy")
@@ -269,7 +259,7 @@ func TestSweepKeepsASkillWhoseFileWasEditedInPlace(t *testing.T) {
 		t.Fatal(err)
 	}
 	agedDirOnly(t, dir, 200*day) // the write bumped the directory; put it back
-	res, err := l.scan().SweepAged(Aging{Learned: l.learned, TTL: 90 * day, Now: time.Now(), Ledger: emptyLedger()})
+	res, err := l.scan().SweepAged(Aging{Learned: l.learned, TTL: 90 * day, Now: time.Now(), LastUsed: noUseAt()})
 	if err != nil {
 		t.Fatalf("sweep: %v", err)
 	}
@@ -304,11 +294,11 @@ func TestSweepStopsAtTheTTLBoundary(t *testing.T) {
 			l := newLayout(t)
 			dir := mark(t, l.generalRoot, "own", "own")
 			stamp(t, dir, now.Add(-tc.dirAge))
-			led := emptyLedger()
+			used := noUseAt()
 			if tc.readAge >= 0 {
-				led = rowsLedger(readRow(filepath.Join(dir, FileName), now.Add(-tc.readAge)))
+				used = usesOf(opened(filepath.Join(dir, FileName), now.Add(-tc.readAge)))
 			}
-			res, err := l.scan().SweepAged(Aging{Learned: l.learned, TTL: 90 * day, Now: now, Ledger: led})
+			res, err := l.scan().SweepAged(Aging{Learned: l.learned, TTL: 90 * day, Now: now, LastUsed: used})
 			if err != nil {
 				t.Fatalf("sweep: %v", err)
 			}
@@ -333,7 +323,7 @@ func TestNoticeStaysOneLineWhenTheWholeDirectoryAges(t *testing.T) {
 		aged(t, dir, 200*day)
 		names = append(names, name)
 	}
-	res, err := l.scan().SweepAged(Aging{Learned: l.learned, TTL: 90 * day, Now: time.Now(), Ledger: emptyLedger()})
+	res, err := l.scan().SweepAged(Aging{Learned: l.learned, TTL: 90 * day, Now: time.Now(), LastUsed: noUseAt()})
 	if err != nil {
 		t.Fatalf("sweep: %v", err)
 	}
@@ -355,51 +345,6 @@ func TestNoticeStaysOneLineWhenTheWholeDirectoryAges(t *testing.T) {
 		if a.Name != names[i] {
 			t.Errorf("report entry %d = %s, want %s", i, a.Name, names[i])
 		}
-	}
-}
-
-// TestSweepOpensTheLedgerOnlyWhenSomethingIsIdle is the cost property. The walk is the
-// expensive half (~0.3 s per 17,692 rows in session/callhistory.go, per store and per
-// scope), and this feature is proposed for every process start, so a machine with nothing
-// old in its learned roots must not pay it at all. Since activity is a max, a fresh
-// directory cannot be aged by any amount of ledger evidence, which is what makes the gate
-// free rather than lucky.
-//
-// Red on: walking the ledger before filtering by mtime.
-func TestSweepOpensTheLedgerOnlyWhenSomethingIsIdle(t *testing.T) {
-	l := newLayout(t)
-	mark(t, l.generalRoot, "fresh", "fresh")
-	mark(t, l.projectRoot, "fresher", "fresher")
-
-	led := &fakeLedger{}
-	res, err := l.scan().SweepAged(Aging{Learned: l.learned, TTL: 90 * day, Now: time.Now(), Ledger: led.walk})
-	if err != nil {
-		t.Fatalf("sweep: %v", err)
-	}
-	if len(led.asks) != 0 {
-		t.Errorf("a fresh tree cost %d ledger walks (%v)", len(led.asks), led.asks)
-	}
-	if !res.Empty() {
-		t.Errorf("fresh skills were archived: %+v", res)
-	}
-
-	// One idle entry in each root costs two walks, not one per skill: the store's own
-	// note is that a pass answers every directory in a root, and N passes over the same
-	// table is the shape a caller reaches for if the sweep is written per skill.
-	mark(t, l.generalRoot, "old-one", "old-one")
-	two := mark(t, l.generalRoot, "old-two", "old-two")
-	mark(t, l.projectRoot, "old-three", "old-three")
-	aged(t, two, 100*day)
-	// The third one needs its own directory to age, so re-list what the mark calls made.
-	for _, d := range []string{filepath.Join(l.generalRoot, "old-one"), filepath.Join(l.projectRoot, "old-three")} {
-		aged(t, d, 100*day)
-	}
-	led2 := &fakeLedger{}
-	if _, err := l.scan().SweepAged(Aging{Learned: l.learned, TTL: 90 * day, Now: time.Now(), Ledger: led2.walk}); err != nil {
-		t.Fatalf("sweep: %v", err)
-	}
-	if len(led2.asks) != 2 {
-		t.Errorf("%d ledger walks for two roots, want one per root and not one per skill: %v", len(led2.asks), led2.asks)
 	}
 }
 
@@ -432,7 +377,7 @@ func TestSweepMovesASymlinkAndNotWhatItPointsAt(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	res, err := l.scan().SweepAged(Aging{Learned: l.learned, TTL: 90 * day, Now: time.Now(), Ledger: emptyLedger()})
+	res, err := l.scan().SweepAged(Aging{Learned: l.learned, TTL: 90 * day, Now: time.Now(), LastUsed: noUseAt()})
 	if err != nil {
 		t.Fatalf("sweep: %v", err)
 	}
@@ -466,7 +411,7 @@ func TestSweepRefusesWhenTheArchiveIsAFile(t *testing.T) {
 	if err := os.WriteFile(ArchivedRoot(l.generalRoot), []byte("not a directory"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	res, err := l.scan().SweepAged(Aging{Learned: l.learned, TTL: 90 * day, Now: time.Now(), Ledger: emptyLedger()})
+	res, err := l.scan().SweepAged(Aging{Learned: l.learned, TTL: 90 * day, Now: time.Now(), LastUsed: noUseAt()})
 	if err != nil {
 		t.Fatalf("a sweep that cannot write its archive should report, not fail: %v", err)
 	}
@@ -478,100 +423,6 @@ func TestSweepRefusesWhenTheArchiveIsAFile(t *testing.T) {
 	}
 	if !strings.Contains(res.Notice(), "not archived") {
 		t.Errorf("the notice hides the failure: %q", res.Notice())
-	}
-}
-
-// TestSweepAgesEachRootAgainstItsOwnLedgerScope is the one behavioural difference between
-// the two agent roots. A project's learned root is only in that project's catalog, so its
-// reads are only ever in that project's rows; the general root is in every catalog, and
-// §7.10 says per-project aging there "would archive a skill that another project reads
-// daily". So the sweep must ask narrowly for one root and widely for the other, and a
-// scope that came out the same for both is a skill in the general root aging on one
-// checkout's history.
-//
-// Red on: Aging.scope returning one constant for both roots.
-func TestSweepAgesEachRootAgainstItsOwnLedgerScope(t *testing.T) {
-	l := newLayout(t)
-	general := mark(t, l.generalRoot, "own", "own")
-	project := mark(t, l.projectRoot, "own-project", "own-project")
-	for _, d := range []string{general, project} {
-		aged(t, d, 200*day)
-	}
-	now := time.Now()
-	// Each skill was read only where its own root's query looks.
-	led := &fakeLedger{rowsByProject: map[string][]ReadCall{
-		l.repo: {readRow(filepath.Join(project, FileName), now.Add(-1*day))},
-		"":     {readRow(filepath.Join(general, FileName), now.Add(-1*day))},
-	}}
-	res, err := l.scan().SweepAged(Aging{Learned: l.learned, TTL: 90 * day, Now: now, Ledger: led.walk})
-	if err != nil {
-		t.Fatalf("sweep: %v", err)
-	}
-	if !res.Empty() {
-		t.Errorf("both skills were read inside their own scope, yet %+v moved", res.Archived)
-	}
-	if !sameStrings(led.asks, []string{l.repo, ""}) {
-		t.Errorf("scopes asked = %v, want the project for its own root and then every project (%v)",
-			led.asks, []string{l.repo, ""})
-	}
-
-	// Swap the evidence: a read recorded only in *another* project's rows does not
-	// reach the project-scoped query, so that skill ages - while the general root,
-	// queried with every project, still finds its read.
-	led2 := &fakeLedger{rowsByProject: map[string][]ReadCall{
-		"": {readRow(filepath.Join(general, FileName), now.Add(-1*day))},
-	}}
-	res2, err := l.scan().SweepAged(Aging{Learned: l.learned, TTL: 90 * day, Now: now, Ledger: led2.walk})
-	if err != nil {
-		t.Fatalf("sweep: %v", err)
-	}
-	if len(res2.Archived) != 1 || res2.Archived[0].From != project {
-		t.Fatalf("archived %+v, want only the project-scoped skill", res2.Archived)
-	}
-
-	// And a run with no project - which Roots() answers with no project root at all -
-	// must not narrow the general root's query to nothing.
-	l2 := newLayout(t)
-	only := mark(t, l2.generalRoot, "own", "own")
-	aged(t, only, 200*day)
-	noProject := l2.scan()
-	res3, err := noProject.SweepAged(Aging{
-		Learned: Learned{StateDir: l2.state}, TTL: 90 * day, Now: now,
-		Ledger: scopedLedger(map[string][]ReadCall{"": {readRow(filepath.Join(only, FileName), now.Add(-1*day))}}),
-	})
-	if err != nil {
-		t.Fatalf("sweep: %v", err)
-	}
-	if !res3.Empty() {
-		t.Errorf("a project-less run narrowed the general root's query and archived a read skill: %+v", res3.Archived)
-	}
-}
-
-// TestSweepDoesNotOpenTheLedgerForABoundaryEntry makes the gate in front of the walk
-// observable. An entry whose own files are exactly the TTL old cannot be archived - the
-// decision after the walk needs evidence strictly older than the cutoff, and the entry's
-// activity is at least its directory - so opening the ledger for it is pure cost. A gate
-// one nanosecond looser than the decision pays that cost on every start for a skill that
-// is about to be archived anyway, and no behavioural assertion can see it: the decision
-// re-checks the same instant and keeps the entry either way. Only the walk count can.
-//
-// Red on: comparing the gate with <= instead of <, which every age assertion survives.
-func TestSweepDoesNotOpenTheLedgerForABoundaryEntry(t *testing.T) {
-	now := time.Now()
-	l := newLayout(t)
-	dir := mark(t, l.generalRoot, "own", "own")
-	stamp(t, dir, now.Add(-90*day))
-	led := &fakeLedger{}
-	res, err := l.scan().SweepAged(Aging{Learned: l.learned, TTL: 90 * day, Now: now, Ledger: led.walk})
-	if err != nil {
-		t.Fatalf("sweep: %v", err)
-	}
-	if !res.Empty() {
-		t.Errorf("an entry exactly at the cutoff was archived: %+v", res.Archived)
-	}
-	if len(led.asks) != 0 {
-		t.Errorf("a boundary entry cost %d ledger walks (%v): the gate is looser than the decision",
-			len(led.asks), led.asks)
 	}
 }
 
@@ -593,7 +444,7 @@ func TestSweepSaysNothingAboutADirectoryThatVanished(t *testing.T) {
 	if err := os.RemoveAll(dir); err != nil {
 		t.Fatal(err)
 	}
-	res, err := scan.SweepAged(Aging{Learned: l.learned, TTL: 90 * day, Now: time.Now(), Ledger: emptyLedger()})
+	res, err := scan.SweepAged(Aging{Learned: l.learned, TTL: 90 * day, Now: time.Now(), LastUsed: noUseAt()})
 	if err != nil {
 		t.Fatalf("a vanished skill failed the sweep: %v", err)
 	}
@@ -608,43 +459,13 @@ func TestSweepSaysNothingAboutADirectoryThatVanished(t *testing.T) {
 	}
 }
 
-// TestSweepMovesNothingWhenTheLedgerFails is the direction-of-error rule. Partial evidence
-// is the false-miss direction, and a false miss renames a live skill out of the catalog;
-// an extra pass with no evidence keeps a dead skill advertised, which is merely untidy.
-//
-// Red on: ignoring the walk's error and ageing on the mtime half alone.
-func TestSweepMovesNothingWhenTheLedgerFails(t *testing.T) {
-	l := newLayout(t)
-	a := mark(t, l.generalRoot, "own", "own")
-	b := mark(t, l.projectRoot, "own-project", "own-project")
-	for _, d := range []string{a, b} {
-		aged(t, d, 200*day)
-	}
-	res, err := l.scan().SweepAged(Aging{Learned: l.learned, TTL: 90 * day, Now: time.Now(),
-		Ledger: failingLedger(errors.New("database is locked"))})
-	if err == nil {
-		t.Fatal("a failed ledger walk reported success")
-	}
-	if !strings.Contains(err.Error(), "locked") || !strings.Contains(err.Error(), "nothing was archived") {
-		t.Errorf("error should say the walk failed and nothing moved: %v", err)
-	}
-	if len(res.Archived) != 0 {
-		t.Errorf("skills moved despite the evidence being incomplete: %+v", res)
-	}
-	for _, d := range []string{a, b} {
-		if _, err := os.Stat(filepath.Join(d, FileName)); err != nil {
-			t.Errorf("%s moved anyway: %v", d, err)
-		}
-	}
-}
-
-// TestSweepRefusesWithoutALedger: aging on mtime alone is the curator §7.10 cites qwen
+// TestSweepRefusesWithoutAnyEvidence: aging on mtime alone is the curator §7.10 cites qwen
 // for having, so a caller that cannot supply the read signal has to be told rather than
 // quietly given a different feature. TTL <= 0 stays a silent no-op, because that is how a
 // caller says it is not configured.
 //
 // Red on: treating a nil ledger as "no reads" instead of "no signal".
-func TestSweepRefusesWithoutALedger(t *testing.T) {
+func TestSweepRefusesWithoutAnyEvidence(t *testing.T) {
 	l := newLayout(t)
 	dir := mark(t, l.generalRoot, "own", "own")
 	aged(t, dir, 400*day)
@@ -689,7 +510,7 @@ func TestSweepNeverMergesAnExistingArchiveName(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	res, err := l.scan().SweepAged(Aging{Learned: l.learned, TTL: 90 * day, Now: time.Now(), Ledger: emptyLedger()})
+	res, err := l.scan().SweepAged(Aging{Learned: l.learned, TTL: 90 * day, Now: time.Now(), LastUsed: noUseAt()})
 	if err != nil {
 		t.Fatalf("sweep: %v", err)
 	}
@@ -723,7 +544,7 @@ func TestSweepArchivesEachRootIntoItsOwnSibling(t *testing.T) {
 	for _, d := range []string{general, project} {
 		aged(t, d, 100*day)
 	}
-	res, err := l.scan().SweepAged(Aging{Learned: l.learned, TTL: 90 * day, Now: time.Now(), Ledger: emptyLedger()})
+	res, err := l.scan().SweepAged(Aging{Learned: l.learned, TTL: 90 * day, Now: time.Now(), LastUsed: noUseAt()})
 	if err != nil {
 		t.Fatalf("sweep: %v", err)
 	}
@@ -757,7 +578,7 @@ func TestSweepArchivesEachRootIntoItsOwnSibling(t *testing.T) {
 func TestSweepDoesNotCreateAnEmptyArchive(t *testing.T) {
 	l := newLayout(t)
 	mark(t, l.generalRoot, "own", "own")
-	if _, err := l.scan().SweepAged(Aging{Learned: l.learned, TTL: 90 * day, Ledger: emptyLedger()}); err != nil {
+	if _, err := l.scan().SweepAged(Aging{Learned: l.learned, TTL: 90 * day, LastUsed: noUseAt()}); err != nil {
 		t.Fatal(err)
 	}
 	for _, root := range []string{l.generalRoot, l.projectRoot} {
@@ -780,7 +601,7 @@ func TestArchivedSkillIsInertAfterTheMove(t *testing.T) {
 	l := newLayout(t)
 	dir := mark(t, l.generalRoot, "own", "own")
 	aged(t, dir, 100*day)
-	res, err := l.scan().SweepAged(Aging{Learned: l.learned, TTL: 90 * day, Now: time.Now(), Ledger: emptyLedger()})
+	res, err := l.scan().SweepAged(Aging{Learned: l.learned, TTL: 90 * day, Now: time.Now(), LastUsed: noUseAt()})
 	if err != nil {
 		t.Fatalf("sweep: %v", err)
 	}
@@ -821,7 +642,7 @@ func TestSweepLeavesAShadowedLearnedSkillAlone(t *testing.T) {
 		t.Fatalf("the agent's copy should be the hidden one: %v", l.scan().Shadowed())
 	}
 	aged(t, hidden, 200*day)
-	res, err := l.scan().SweepAged(Aging{Learned: l.learned, TTL: 90 * day, Now: time.Now(), Ledger: emptyLedger()})
+	res, err := l.scan().SweepAged(Aging{Learned: l.learned, TTL: 90 * day, Now: time.Now(), LastUsed: noUseAt()})
 	if err != nil {
 		t.Fatalf("sweep: %v", err)
 	}
@@ -854,7 +675,7 @@ func TestSweepKeysReadsByDirectoryNotName(t *testing.T) {
 	}
 	now := time.Now()
 	res, err := l.scan().SweepAged(Aging{Learned: l.learned, TTL: 90 * day, Now: now,
-		Ledger: rowsLedger(readRow(filepath.Join(hidden, FileName), now.Add(-1*day)))})
+		LastUsed: usesOf(opened(filepath.Join(hidden, FileName), now.Add(-1*day)))})
 	if err != nil {
 		t.Fatalf("sweep: %v", err)
 	}
@@ -873,12 +694,12 @@ func TestSweepKeysReadsByDirectoryNotName(t *testing.T) {
 // Red on: dereferencing the receiver before the TTL check.
 func TestSweepSurvivesAnEmptyAndANilSet(t *testing.T) {
 	var set *Set
-	res, err := set.SweepAged(Aging{Learned: Learned{StateDir: "/state", Project: "/repo"}, TTL: 90 * day, Ledger: emptyLedger()})
+	res, err := set.SweepAged(Aging{Learned: Learned{StateDir: "/state", Project: "/repo"}, TTL: 90 * day, LastUsed: noUseAt()})
 	if err != nil || !res.Empty() {
 		t.Errorf("a nil set answered %+v, %v", res, err)
 	}
 	l := newLayout(t)
-	res, err = l.scan().SweepAged(Aging{Learned: l.learned, TTL: 90 * day, Ledger: emptyLedger()})
+	res, err = l.scan().SweepAged(Aging{Learned: l.learned, TTL: 90 * day, LastUsed: noUseAt()})
 	if err != nil || !res.Empty() {
 		t.Errorf("an empty tree answered %+v, %v", res, err)
 	}

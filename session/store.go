@@ -281,6 +281,32 @@ CREATE TABLE IF NOT EXISTS pending_messages (
 	FOREIGN KEY (session_id) REFERENCES sessions (id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS idx_pending_messages_undelivered ON pending_messages (session_id, delivered_at, id);
+-- skill_usage is one row per skill directory that has ever been opened, and it
+-- deliberately has NO foreign key to sessions.
+--
+-- The alternative was to derive skill use by trawling tool_calls for commands whose
+-- text names a skill path, which is what the first version did. That couples a
+-- long-lived lifecycle decision to the shortest-lived data in the database: the
+-- collector deletes session trees (and their cascaded tool_calls) after gc.idle_days,
+-- so a skill read three weeks ago looks identical to one never read, and the default
+-- 15-day window sits inside the default 90-day disuse TTL. Measured against a real
+-- store, that archived a skill used 21 days earlier under a notice claiming 90 days of
+-- disuse. Aging one subsystem off another subsystem's retention policy is the mismatch;
+-- the fact "this skill was read at T" belongs to skill management and is kept here.
+--
+-- Keyed by directory rather than name because two learned roots can hold the same name
+-- and only one of them was opened. The uses column is kept for reporting; last_used is the only
+-- field aging reads. Rows are tiny and bounded by the number of skills on disk, so
+-- there is no retention policy for this table and adding one would recreate the bug.
+CREATE TABLE IF NOT EXISTS skill_usage (
+	dir       TEXT    NOT NULL PRIMARY KEY,
+	skill     TEXT    NOT NULL DEFAULT '',
+	origin    TEXT    NOT NULL DEFAULT '',
+	project   TEXT    NOT NULL DEFAULT '',
+	last_used INTEGER NOT NULL DEFAULT 0,
+	uses      INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_skill_usage_last ON skill_usage (last_used DESC);
 `
 
 // Open prepares the database at path. Result files live under

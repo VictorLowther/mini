@@ -917,3 +917,42 @@ func Listing(catalog string) string {
 	}
 	return catalog
 }
+
+// SkillForPath resolves a path to the skill it belongs to, or nil. IsSkillPath asks
+// only "is this inside a skill repository"; the lifecycle code needs the answer to
+// "which skill was just opened", and those differ at the boundary - a references/
+// subdirectory is inside a skill without being the SKILL.md.
+//
+// Longest matching directory wins, so a nested skill inside another skill's directory
+// credits the inner one rather than the ancestor. Shadowed entries are searched too:
+// a hidden skill is still a directory on disk that a model can open by path, and
+// recording nothing for it would leave the sweep unable to tell "never used" from
+// "used, but invisible to the catalog".
+//
+// Comparison is on cleaned absolute paths with a separator boundary, for the same
+// reason IsSkillPath has one - /skills/go must not claim /skills/golang. Symlinks are
+// not resolved here either, but note the asymmetry that matters: IsSkillPath gates a
+// wider read window, where following a link would only be generous; this attributes a
+// use record, and a misattributed one is worse than a missing one, so the recorded
+// value is the directory as the scan knows it.
+func (s *Set) SkillForPath(p string) *Skill {
+	if s == nil || p == "" {
+		return nil
+	}
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return nil
+	}
+	abs = filepath.Clean(abs)
+	var best *Skill
+	for _, sk := range append(append([]*Skill{}, s.all...), s.shadowed...) {
+		dir := filepath.Clean(sk.Dir)
+		if abs != dir && !strings.HasPrefix(abs, dir+string(filepath.Separator)) {
+			continue
+		}
+		if best == nil || len(dir) > len(filepath.Clean(best.Dir)) {
+			best = sk
+		}
+	}
+	return best
+}

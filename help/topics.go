@@ -487,8 +487,12 @@ Age counts the newest of the directory, the SKILL.md inside it, and the last tim
 session's recorded commands named it - the file timestamp matters because editing a
 skill rewrites the file and leaves the directory's own mtime untouched, so the
 two-term formula this replaced would archive the skill a session had just polished.
-A sweep that cannot see the record of past reads declines to run at all, because
-mtime alone condemns exactly the skills that get read every day.
+Use is recorded in its own table when a skill is opened, not reconstructed later from
+session history: session records are collected after gc.idle_days, so deriving disuse
+from them would archive a skill used three weeks ago as "unused for 90 days", and one
+subsystem's lifecycle would be driven by another's retention policy. A sweep with no
+usage table to consult declines to run at all, because mtime alone condemns exactly the
+skills that get read every day.
 
 Still not built: explicit skill invocation. The model reads a description and opens a
 file; there is no command that forces a skill on.`,

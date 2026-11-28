@@ -500,7 +500,7 @@ func (p *Process) Open(spec Spec) (*Session, error) {
 			Learned: learned,
 			TTL: time.Duration(config.Int(agentSection, "skills_learn_ttl",
 				int(skills.DefaultLearnTTL/(24*time.Hour)))) * 24 * time.Hour,
-			Ledger: p.skillReads(),
+			LastUsed: p.skillUsage(),
 		})
 		if err != nil {
 			log.Warn("skills: disuse sweep did not finish", "err", err)
@@ -934,18 +934,30 @@ func NewEnvironment(cfg map[string]any) *env.Local {
 	return l
 }
 
-// skillReads hands the disuse sweep the tool-call ledger as skills understands it.
-// Unix milliseconds are the store's units and time.Time is the API's, and skills has
-// no business naming a store: the seam is a callback for the same reason Spawner and
-// Recorder are, and because session's own tests import skills, so the package
-// dependency is unavailable in principle, not merely by taste.
-func (p *Process) skillReads() skills.ReadLedger {
+// skillUsage is the recorded use of every skill, newest per directory, handed to the
+// disuse sweep as a plain map. skills never sees a store: the sweep's whole evidence is
+// a lookup table now, which is why this replaced a callback over tool_calls - those rows
+// are deleted with their session tree by the collector, so deriving "was it read" from
+// them made skill aging a function of gc.idle_days, and archived skills whose only crime
+// was having been used three weeks ago.
+//
+// Nil when there is no store, or when the table cannot be read: SweepAged treats nil as
+// "no evidence" and refuses to act, which is the safe direction, rather than falling
+// back to a directory mtime that condemns exactly the skills in daily use.
+func (p *Process) skillUsage() map[string]time.Time {
 	if p.Store == nil {
 		return nil
 	}
-	return func(project string, since time.Time, fn func(skills.ReadCall) error) error {
-		return p.Store.WalkToolCalls(project, since.UnixMilli(), func(r session.ToolCallRef) error {
-			return fn(skills.ReadCall{Tool: r.Name, Command: r.Command, At: time.UnixMilli(r.CreatedAt)})
-		})
+	uses, err := p.Store.SkillUses("")
+	if err != nil {
+		p.logger().Warn("skills: could not read the usage table; the disuse sweep will age nothing", "err", err)
+		return nil
 	}
+	out := make(map[string]time.Time, len(uses))
+	for _, u := range uses {
+		if _, seen := out[u.Dir]; !seen {
+			out[u.Dir] = u.LastUsed
+		}
+	}
+	return out
 }

@@ -5,6 +5,7 @@ import (
 	"hash/fnv"
 	"path/filepath"
 	"sync"
+	"time"
 
 	"github.com/VictorLowther/mini/env"
 	"github.com/VictorLowther/mini/model"
@@ -57,6 +58,7 @@ func (l *Loop) readObservation(action model.Action) env.Result {
 	if err != nil {
 		return readFailure(err)
 	}
+	l.noteSkillUse(path)
 	// The model needs nothing beside the observation: the header line IS the
 	// metadata (window, unit, total) and the ledger row already carries the path
 	// under `command`. One key is recorded anyway, for the other reader - a
@@ -230,4 +232,40 @@ func (l *Loop) skillWindow(path string) int {
 		return model.SkillMaxViewLines
 	}
 	return model.MaxViewLines
+}
+
+// skillRecorder is the optional half of Recorder. The loop is not allowed to know what
+// a store is - that is why Recorder, Hooks and Spawner are all seams - so use is
+// reported through an interface the recorder may or may not satisfy, and a loop with
+// nowhere to record simply does not record.
+type skillRecorder interface {
+	RecordSkillUse(dir, skill, origin string, at time.Time) error
+}
+
+// noteSkillUse records that this session opened a file inside a skill, which is the
+// single event the skill lifecycle is driven from.
+//
+// It is recorded here, on the resolved path and at the moment the read succeeded, and
+// not reconstructed later by scanning recorded command text for path-shaped substrings.
+// That reconstruction is what the first version did, and it fails in both directions:
+// `cat ~/.mini/skills-learned/foo/SKILL.md` through bash matches nothing because the
+// stored text is the model's raw argument with the tilde unexpanded, while
+// `cat > skills/builtin/x/SKILL.md` matches and records an authoring session as a read.
+// A fact about behaviour belongs at the site that has the resolved path.
+//
+// Failure is logged rather than returned. Losing one usage row costs a skill its
+// evidence for one session; failing a read the model asked for costs the session its
+// work, and the read has already happened by the time this runs.
+func (l *Loop) noteSkillUse(path string) {
+	sk := l.SkillsSet().SkillForPath(path)
+	if sk == nil {
+		return
+	}
+	su, ok := l.Recorder.(skillRecorder)
+	if !ok {
+		return
+	}
+	if err := su.RecordSkillUse(sk.Dir, sk.Name, sk.Origin, time.Now()); err != nil {
+		l.logger().Warn("could not record the use of a skill", "skill", sk.Name, "err", err)
+	}
 }

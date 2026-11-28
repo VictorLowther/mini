@@ -68,3 +68,69 @@ func TestAnInstructionFileReachesThePromptAndNothingBeforeIt(t *testing.T) {
 		t.Errorf("prompt with an instruction file is %d chars, not larger than the %d without", len(with), len(without))
 	}
 }
+
+// TestReadingASkillRecordsItsUse is the other half of the lifecycle's evidence chain.
+// skills consumes a map and session stores it; the only place either is true is the read
+// site, and an unused accessor is the failure this change set has now been reviewed for
+// once.
+//
+// It asserts the directory, not the file: SkillForPath resolves references/notes.md to
+// the skill that owns it, so a nested read credits the skill and never becomes a key of
+// its own. That resolution happens here and nowhere else, so it is tested here.
+//
+// Red if: noteSkillUse is dropped, if it keys on the SKILL.md path, or if the assertion
+// on the recorder interface stops matching what host hands the loop.
+func TestReadingASkillRecordsItsUse(t *testing.T) {
+	set, root := skillTree(t, "creditme", "Use when testing that a read is recorded.")
+	l, sess, st := versionedLoop(t,
+		turnActions("read the skill", readAction(filepath.Join(root, "creditme", "SKILL.md"), nil)),
+		done("read it"),
+	)
+	l.Skills = set
+	l.Instructions = nil
+
+	if _, err := run(t, l, "read the skill"); err != nil {
+		t.Fatal(err)
+	}
+	uses, err := st.SkillUses("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(uses) != 1 {
+		t.Fatalf("%d use records, want one: %+v", len(uses), uses)
+	}
+	want := filepath.Join(root, "creditme")
+	if filepath.Clean(uses[0].Dir) != filepath.Clean(want) {
+		t.Errorf("recorded dir = %q, want the skill directory %q", uses[0].Dir, want)
+	}
+	if uses[0].Skill != "creditme" || uses[0].Origin != "user" {
+		t.Errorf("recorded name/origin = %q/%q, want creditme/user", uses[0].Skill, uses[0].Origin)
+	}
+	if uses[0].Project != sess.Row.Project {
+		t.Errorf("recorded project = %q, want the session's %q", uses[0].Project, sess.Row.Project)
+	}
+}
+
+// TestReadingANonSkillFileRecordsNothing keeps the table honest: it holds one row per
+// skill, so a read of ordinary source must not appear in it. A row per read, or a row
+// per file, would make the table grow with use instead of with the number of skills -
+// which is the property that lets it have no retention policy at all.
+func TestReadingANonSkillFileRecordsNothing(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "main.go")
+	if err := os.WriteFile(target, []byte("package main\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	l, _, st := versionedLoop(t, turnActions("read the source", readAction(target, nil)), done("read it"))
+
+	if _, err := run(t, l, "read a file"); err != nil {
+		t.Fatal(err)
+	}
+	uses, err := st.SkillUses("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(uses) != 0 {
+		t.Errorf("a plain file was recorded as skill use: %+v", uses)
+	}
+}

@@ -25,7 +25,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -36,53 +35,6 @@ import (
 // the fallback for a caller that reads the key and gets nothing, so that a missing
 // config line means "age after 90 days" rather than "never age" or "age everything".
 const DefaultLearnTTL = 90 * 24 * time.Hour
-
-// ReadCall is one recorded tool call, in the shape the sweep can use. It mirrors
-// session.ToolCallRef rather than importing it. An import of session from here is not
-// available even in principle: session's tests are internal (callhistory_test.go is
-// `package session`) and they import this package to prove the store and the matcher
-// agree, so skills depending back on session would close a cycle in that test binary.
-// The layering argument points the same way - skills should not know what a store is, for
-// the same reason agent should not (see Loop.Skills and Loop.Recorder).
-type ReadCall struct {
-	// Tool is the tool that ran. Carried and not consulted, which is the decision
-	// session.ToolCallRef names for the same field: a `read` of a path proves the file
-	// was opened while a job id naming one proves nothing, but "this session read that
-	// skill" already has an owner in Skill.credits, and a sweep crediting a different set
-	// of calls than /skills reports would archive a skill the status line still calls
-	// read. Change the matcher in one place or not at all.
-	Tool string
-	// Command is the text the ledger stored for the call: the bare path for `read`, the
-	// whole shell line for bash. Both count, which is why this is not called Path.
-	Command string
-	// At is when the call ran. A zero At is no evidence of anything and is ignored.
-	At time.Time
-}
-
-// ReadLedger supplies the recorded tool calls at or after since, newest first. It is
-// session.(*Store).WalkToolCalls with the units the caller already has - unix
-// milliseconds are the storage's business, time.Time is the API's - so the host's side of
-// the seam is a five-line adapter and this package never names a store.
-//
-// The caller picks the scope. §7.10 wants every project for the general learned root (a
-// skill there is read from whatever checkout the human happens to be in), and a
-// project-scoped root's reads can only come from that project's sessions, since nothing
-// else has it in a catalog. The sweep asks for each separately, so the ordinary start
-// pays one bounded walk and not a whole-store scan.
-//
-// A walk rather than a finished map for one reason: which command names which skill is
-// Skill.credits and the containsPath boundary test under it, and that has to stay in this
-// package. A precomputed map
-// means the caller deciding that question, which either duplicates the predicate away
-// from its tests or replaces it with a substring match - and a substring match is how
-// `/skills/go` keeps a dead `/skills/golang` advertised forever, the direction of error
-// that fills the directory back up. It is also what keeps 10 MB of command text out of
-// memory: the busiest project on the author's machine holds 17,692 rows.
-//
-// since is the only cost bound there is. The order lets a caller stop early, but the scan
-// happens either way (session/callhistory.go measured both, and says so at length), so
-// nothing here tries to.
-type ReadLedger func(project string, since time.Time, fn func(ReadCall) error) error
 
 // Aging configures one disuse sweep. The zero value does nothing at all, which is the
 // right failure for a preference layer: a TTL that arrived as zero would otherwise
@@ -96,11 +48,24 @@ type Aging struct {
 	// TTL is agent.skills_learn_ttl. Zero or negative disables the sweep, so a host that
 	// wants the feature off passes 0 and a host that forgot the key gets nothing done.
 	TTL time.Duration
-	// Ledger is the "was it read" half of the signal. Nil with a positive TTL is an error
-	// and not an mtime-only sweep: the newest read of a learned skill is normally much
-	// later than its directory mtime, so without the ledger the sweep ages out the skills
-	// that get used every day and keeps the ones nobody opened.
-	Ledger ReadLedger
+	// LastUsed is the "was it read" half of the signal: the newest recorded use of
+	// each skill directory, keyed by that directory as the scan spells it. It comes
+	// from the store's own skill_usage table, which is why it can be a plain map - the
+	// sweep needs no database, no callback and no walk, and nothing in this package
+	// has to know that a session store exists.
+	//
+	// A nil map with a positive TTL is an error and not an mtime-only sweep. The
+	// newest read of a learned skill is normally far later than its directory mtime, so
+	// without evidence the sweep ages out the skills that get opened daily and keeps
+	// the ones nobody touched.
+	//
+	// A directory simply absent from the map means something different than it did when
+	// this was a trawl over tool_calls. There, absence could mean "collected by GC 15
+	// days ago"; here the table has no retention policy and no foreign key to sessions,
+	// so absence means it was never recorded as used. That distinction is the reason
+	// this replaced the query: aging must not be bounded by another subsystem's
+	// collection policy.
+	LastUsed map[string]time.Time
 	// Now is the instant age is measured against; zero means time.Now(). It is a field so
 	// the TTL boundary can be tested at a fixed instant instead of by backdating files,
 	// which is how embed_test.go pins its own dates.
@@ -266,11 +231,11 @@ func (s *Set) SweepAged(a Aging) (SweepResult, error) {
 	if s == nil || a.TTL <= 0 {
 		return res, nil
 	}
-	if a.Ledger == nil {
+	if a.LastUsed == nil {
 		// Not "age on mtime alone": that is the mtime-only curator §7.10 cites qwen for
 		// having, and here it would archive the skills that are read daily while keeping
 		// the ones nobody opened. Loud and inert beats silent and wrong.
-		return res, errors.New("skills: the disuse sweep needs the tool-call ledger; on a directory mtime alone it would archive the learned skills that get read every day")
+		return res, errors.New("skills: the disuse sweep needs the recorded use of each learned skill; on a directory mtime alone it would archive the ones that get read every day")
 	}
 	now := a.Now
 	if now.IsZero() {
@@ -310,29 +275,19 @@ func (s *Set) SweepAged(a Aging) (SweepResult, error) {
 		return res, nil
 	}
 
-	// One pass per ledger scope, and every candidate is in exactly one of the two roots
-	// the scan knows about. First-seen order keeps the report deterministic; a map range
-	// would make the notice text depend on Go's hash seed, which is the mistake §7.7's
-	// Diff() comment calls out for the change notice.
-	scopes := []string{}
+	// One lookup per candidate, from the store's own usage table. This is the whole
+	// cost of the evidence phase now, and it is the point of the table: the previous
+	// design walked every recorded command once per learned root, measured at ~0.3s
+	// over 17,692 rows, and paid it at every session open including each subagent.
+	//
+	// The report stays deterministic without a scope pass because it is built from
+	// cands, which the scan yields in first-seen order; a map range would have made the
+	// notice text depend on Go's hash seed, the mistake §7.7's Diff() comment calls out
+	// for the change notice.
+	reads := make(map[string]time.Time, len(cands))
 	for _, sk := range cands {
-		if sc := a.scope(sk.Root); !slices.Contains(scopes, sc) {
-			scopes = append(scopes, sc)
-		}
-	}
-	reads := map[string]time.Time{}
-	for _, scope := range scopes {
-		list := make([]*Skill, 0, len(cands))
-		for _, sk := range cands {
-			if a.scope(sk.Root) == scope {
-				list = append(list, sk)
-			}
-		}
-		if err := lastReads(a.Ledger, scope, cutoff, list, reads); err != nil {
-			// Partial evidence is the false-miss direction, and a false miss renames a
-			// live skill out of the catalog. Abort before the first rename: nothing has
-			// moved yet, because every walk happens before any move.
-			return res, err
+		if at, ok := a.LastUsed[filepath.Clean(sk.Dir)]; ok && !at.IsZero() {
+			reads[sk.Dir] = at
 		}
 	}
 
@@ -387,40 +342,6 @@ func (s *Set) SweepAged(a Aging) (SweepResult, error) {
 // project-scoped root, and every project's for the general one. The fallbacks all widen
 // the evidence rather than narrowing it: with no project, or a root that is not the
 // project's, the answer is "" = every project, which can only ever find more reads and so
-// can only ever keep a skill alive.
-func (a Aging) scope(root string) string {
-	if a.Project != "" && root == a.Learned.ProjectRoot() {
-		return a.Project
-	}
-	return ""
-}
-
-// lastReads folds one scope's ledger walk into the newest read per skill directory,
-// adding to a map shared by every scope so a directory credited twice keeps its newest
-// credit.
-//
-// Keyed by directory rather than by catalog name, because the sweep walks the shadowed
-// entries too and a shadowed skill shares its name with whatever beat it: a fold keyed by
-// name would let a read of the winner keep the loser's copy in the catalog forever, which
-// is the accumulation Rule 3 exists to clear. Set.Loaded answers by name and so cannot be
-// the folder here; what it shares with this is the predicate, extracted to Skill.credits
-// precisely so the two can never disagree about one path.
-func lastReads(ledger ReadLedger, scope string, since time.Time, want []*Skill, into map[string]time.Time) error {
-	if err := ledger(scope, since, func(rc ReadCall) error {
-		if rc.At.IsZero() {
-			return nil // no timestamp is no evidence; the filesystem half still stands
-		}
-		for _, sk := range want {
-			if sk.credits(rc.Command) && rc.At.After(into[sk.Dir]) {
-				into[sk.Dir] = rc.At
-			}
-		}
-		return nil
-	}); err != nil {
-		return fmt.Errorf("skills: disuse sweep could not read the tool-call ledger, so nothing was archived: %w", err)
-	}
-	return nil
-}
 
 // lastActivity is §7.10 Rule 3's age signal: max(dir mtime, last read in the ledger), plus
 // one term the survey's formula does not have - the SKILL.md's own mtime.

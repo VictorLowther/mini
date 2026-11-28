@@ -110,72 +110,35 @@ func agedDirOnly(t *testing.T, dir string, ago time.Duration) {
 	}
 }
 
-// fakeLedger is the read side of the tool-call ledger: rows in the shape
-// session.(*Store).WalkToolCalls hands back (the bare path for a read, the shell line for
-// bash), plus a record of what the sweep asked for, because `since` is the only thing
-// bounding the cost of the whole feature and a regression there is invisible in the
-// report.
-//
-// The real agreement between these rows and the matcher is session's own test
-// (TestWalkToolCallsFeedsTheSkillsMatcher); skills cannot import session, so what is
-// faked here is the store and what is reused for real is Skill.credits.
-// rowsByProject, when set, is consulted instead of rows: the sweep asks for one scope per
-// learned root, and a ledger that answers the same rows whichever scope it is given cannot
-// tell those two asks apart.
-type fakeLedger struct {
-	rows          []ReadCall
-	rowsByProject map[string][]ReadCall
-	walkErr       error
-	asks          []string // the project scope of each walk, in the order they ran
-	since         []time.Time
-}
-
-func (f *fakeLedger) walk(project string, since time.Time, fn func(ReadCall) error) error {
-	f.asks = append(f.asks, project)
-	f.since = append(f.since, since)
-	if f.walkErr != nil {
-		return f.walkErr
-	}
-	rows := f.rows
-	if f.rowsByProject != nil {
-		rows = f.rowsByProject[project]
-	}
-	for _, rc := range rows {
-		if err := fn(rc); err != nil {
-			return err
+// usesOf is the sweep's whole evidence: a map from skill directory to the newest time
+// it was recorded as opened, which is exactly the shape session.SkillUses produces from
+// the skill_usage table. There is no ledger to fake any more, and that is the point -
+// the sweep used to receive a callback over tool_calls, match command text against skill
+// paths, and ask once per project scope, so a test of aging had to model all three. It
+// now receives a map.
+func usesOf(entries ...use) map[string]time.Time {
+	out := map[string]time.Time{}
+	for _, e := range entries {
+		if at, ok := out[e.dir]; !ok || e.at.After(at) {
+			out[e.dir] = e.at
 		}
 	}
-	return nil
+	return out
 }
 
-// rowsLedger and failingLedger are the two ledgers a test needs without inspecting what
-// the sweep asked for; the struct stays available for the ones that do.
-func rowsLedger(rows ...ReadCall) ReadLedger {
-	f := &fakeLedger{rows: rows}
-	return f.walk
+type use struct {
+	dir string
+	at  time.Time
 }
 
-// scopedLedger answers each project scope with its own rows, and "" is the every-project
-// query §7.10 asks for on the general root.
-func scopedLedger(rowsByProject map[string][]ReadCall) ReadLedger {
-	f := &fakeLedger{rowsByProject: rowsByProject}
-	return f.walk
-}
+// opened is a use of one skill, given the path that was opened: tests name the file a
+// session read and the key is the directory, because that is what a skill is.
+func opened(path string, at time.Time) use { return use{dir: filepath.Dir(path), at: at} }
 
-func failingLedger(err error) ReadLedger {
-	f := &fakeLedger{walkErr: err}
-	return f.walk
-}
-
-func emptyLedger() ReadLedger { return (&fakeLedger{}).walk }
-
-func readRow(path string, at time.Time) ReadCall {
-	return ReadCall{Tool: "read", Command: path, At: at}
-}
-
-func bashRow(line string, at time.Time) ReadCall {
-	return ReadCall{Tool: "bash", Command: line, At: time.Now().Add(-2 * day)}
-}
+// noUseAt is an empty but non-nil map: the sweep has evidence, and it says nothing was
+// opened. Distinct from passing nil, which means "there is no evidence to consult" and
+// makes the sweep refuse to move anything.
+func noUseAt() map[string]time.Time { return map[string]time.Time{} }
 
 func sameStrings(a, b []string) bool {
 	if len(a) != len(b) {
