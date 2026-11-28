@@ -416,7 +416,7 @@ change to the prompt already under the model's answer).
 A resumed session is the one case where mini tells the model something about its own
 instructions, and it happens exactly once per revision. Within the prompt revision the
 session started under, the stored prompt wins: the catalog in it is the one the model
-was shown, and flipping agent.skills_enabled cannot quietly change what an ongoing
+was shown, and swapping the shipped skill set cannot quietly change what an ongoing
 conversation believes it is doing. When mini ships a new prompt revision, the next
 resume appends the current instructions as a harness notice, because a methodology
 change that reaches only conversations nobody has started yet reaches nobody who needs

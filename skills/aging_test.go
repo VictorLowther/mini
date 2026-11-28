@@ -688,7 +688,7 @@ func TestSweepKeysReadsByDirectoryNotName(t *testing.T) {
 }
 
 // TestSweepSurvivesAnEmptyAndANilSet, because host leaves Loop.Skills nil when
-// agent.skills_enabled is false and the startup pass will call this whatever it is
+// has no store, and the startup pass will call this whatever it is handed.
 // holding.
 //
 // Red on: dereferencing the receiver before the TTL check.

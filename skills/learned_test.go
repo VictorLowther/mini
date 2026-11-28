@@ -538,7 +538,7 @@ func TestVisibleOrderIsScanOrderBuiltinsLast(t *testing.T) {
 }
 
 // TestAccessorsSurviveADisabledSession: host leaves Loop.Skills nil when
-// agent.skills_enabled is false, and the menu will ask both questions of whatever it is
+// has no store, and the menu will ask both questions of whatever it is
 // holding. A nil check in the UI is a crash waiting for the next caller.
 //
 // Red on: any of the new accessors dereferencing a nil receiver.

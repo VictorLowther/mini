@@ -78,7 +78,7 @@ func TestNoSkillsStillGetsTheGuidance(t *testing.T) {
 		}
 	}
 
-	// And a nil set — a loop built by hand, or a run with skills_enabled false —
+	// And a nil set — a loop built by hand, or a run with no roots to scan —
 	// behaves the same rather than printing "<no value>".
 	l.Skills = nil
 	if vars := l.TemplateVars(); vars["skill_list"] != skills.NoSkillsLine {

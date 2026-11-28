@@ -49,11 +49,6 @@ agent:
   # problem: it contributes no skills, and a missing skills root never stops a
   # session from starting.
   skill_dirs: []
-  # Setting this false leaves the catalog out of the prompt entirely, which is the
-  # same result as having no skills installed. It exists for the other direction:
-  # built-in skills change behaviour, and a behaviour change you cannot switch off
-  # has no baseline to be measured against (§12.4).
-  skills_enabled: true
 
   # How long a learned skill may go unread and unedited before the disuse sweep
   # renames it into the skills-archived/ sibling of the root it came from

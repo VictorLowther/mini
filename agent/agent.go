@@ -1156,7 +1156,7 @@ func announcedSkills(v any) map[string]string {
 // It exists because of a tension §12.5 names and the plan had not accounted for. A
 // resumed session replays the system prompt stored on its row, deliberately: the
 // database is the source of truth for a conversation already in progress, so that
-// flipping agent.skills_enabled or editing a config tier cannot quietly change what
+// changing the shipped skill set, or editing a config tier, cannot quietly change what
 // an ongoing session believes it is doing. That is right for configuration and
 // fatal for a methodology change, because the sessions that most need a new habit
 // are the long ones already carrying an old prompt, and a rollout that reaches only

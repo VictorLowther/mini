@@ -104,26 +104,6 @@ func TestOpenHonorsSkillDirs(t *testing.T) {
 	}
 }
 
-func TestOpenWithSkillsDisabled(t *testing.T) {
-	p, base := newProcess(t)
-	dir := filepath.Join(base, "repo")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	putSkill(t, dir, "present", "Installed but switched off.")
-
-	merged := config.Merge(testConfig(t), map[string]any{
-		"agent": map[string]any{"skills_enabled": false},
-	})
-	s := openSession(t, p, merged, dir, 0, nil)
-	if s.Loop.Skills != nil {
-		t.Errorf("skills_enabled: false still attached %d skills", len(s.Loop.Skills.All()))
-	}
-	if got := s.Loop.TemplateVars()["skill_list"]; got != skills.NoSkillsLine {
-		t.Errorf("a disabled run should say nothing is loaded, got %v", got)
-	}
-}
-
 // TestOpenSurvivesAnUnreadableRoot: a preference layer must never be able to refuse a
 // start (§11.5). A skills path that is a file, or missing, or pointed at nothing is a
 // warning at worst, not an error out of Open.

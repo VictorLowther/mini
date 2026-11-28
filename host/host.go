@@ -479,49 +479,47 @@ func (p *Process) Open(spec Spec) (*Session, error) {
 	// invisible to it — so an unread-looking key would be a false report that a
 	// shipped default has no code behind it.
 	agentSection := config.Sub(spec.Config, "agent")
-	if config.Bool(agentSection, "skills_enabled", true) {
-		home, _ := os.UserHomeDir()
-		learned := skills.Learned{StateDir: config.StateDir(), Project: sess.Project}
-		l.LearnedRoots = learned
-		set := skills.Discover(skills.Roots(
-			e.CWD, sess.Project, config.StateDir(), home,
-			config.StringSlice(agentSection, "skill_dirs")))
+	home, _ := os.UserHomeDir()
+	learned := skills.Learned{StateDir: config.StateDir(), Project: sess.Project}
+	l.LearnedRoots = learned
+	set := skills.Discover(skills.Roots(
+		e.CWD, sess.Project, config.StateDir(), home,
+		config.StringSlice(agentSection, "skill_dirs")))
 
-		// Age out what this session has stopped using before it advertises anything,
-		// so a directory the sweep has just moved is never in the catalog the model
-		// is shown (§7.10 Rule 3). The ledger walk is the expensive half, so
-		// SweepAged declines to take it unless something is already past the TTL by
-		// its own timestamps: an ordinary start pays a few stats. A refusal or a
-		// failure is a warning and never stops the session - a preference layer must
-		// not be able to prevent a conversation (§7.3.3) - and the set is rescanned
-		// either way, because whatever the sweep decided before failing is already
-		// on disk.
-		p.forgetMissingSkillUse()
-		res, err := set.SweepAged(skills.Aging{
-			Learned: learned,
-			TTL: time.Duration(config.Int(agentSection, "skills_learn_ttl",
-				int(skills.DefaultLearnTTL/(24*time.Hour)))) * 24 * time.Hour,
-			LastUsed: p.skillUsage(),
-		})
-		if err != nil {
-			log.Warn("skills: disuse sweep did not finish", "err", err)
-			set = set.Rescan()
-		} else if !res.Empty() {
-			log.Info("skills: " + res.Notice())
-			set = set.Rescan()
-		}
-
-		for _, w := range set.Warnings() {
-			log.Warn("skills: " + w)
-		}
-		l.Skills = set
+	// Age out what this session has stopped using before it advertises anything,
+	// so a directory the sweep has just moved is never in the catalog the model
+	// is shown (§7.10 Rule 3). The ledger walk is the expensive half, so
+	// SweepAged declines to take it unless something is already past the TTL by
+	// its own timestamps: an ordinary start pays a few stats. A refusal or a
+	// failure is a warning and never stops the session - a preference layer must
+	// not be able to prevent a conversation (§7.3.3) - and the set is rescanned
+	// either way, because whatever the sweep decided before failing is already
+	// on disk.
+	p.forgetMissingSkillUse()
+	res, err := set.SweepAged(skills.Aging{
+		Learned: learned,
+		TTL: time.Duration(config.Int(agentSection, "skills_learn_ttl",
+			int(skills.DefaultLearnTTL/(24*time.Hour)))) * 24 * time.Hour,
+		LastUsed: p.skillUsage(),
+	})
+	if err != nil {
+		log.Warn("skills: disuse sweep did not finish", "err", err)
+		set = set.Rescan()
+	} else if !res.Empty() {
+		log.Info("skills: " + res.Notice())
+		set = set.Rescan()
 	}
 
-	// Persistent instructions (§7.5), read once here like the catalog: this is the
-	// one place that knows both the working directory and the project, and the
-	// cadence is a deliberate staleness - a file edited mid-session is picked up by
-	// the next one, not the next turn, because the prompt is the cache prefix.
-	home, _ := os.UserHomeDir()
+	for _, w := range set.Warnings() {
+		log.Warn("skills: " + w)
+	}
+	l.Skills = set
+
+	// Instruction files (§7.5), looked for once here like the catalog: this is the
+	// one place that knows both the working directory and the project. What is
+	// recorded is the list of paths, never their contents, so the staleness is only
+	// about which files exist - a file edited mid-session is read fresh the moment
+	// the model opens it, and a resume re-points.
 	instructions := minictx.Discover(e.CWD, sess.Project, home)
 	for _, w := range instructions.Warnings() {
 		log.Warn("instructions: " + w)
