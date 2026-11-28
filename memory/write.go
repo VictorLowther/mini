@@ -326,7 +326,13 @@ func (m *Memory) WriteSummary(text string) (*SummaryWrite, error) {
 	}
 	// Scrubbed line by line through the read path's own pipeline, so the bytes on disk are
 	// the bytes the block will render and the file cannot drift from what it displays.
-	scrubbed := m.scrubLines(text, MaxLineChars)
+	// The cut count is deliberately dropped. It describes lines of the document being
+	// written, not of the document this value loaded, and m.cutLines feeds the notice
+	// the model sees about what is in the block right now - folding a write's counts
+	// into it made Block() report shortened lines for a summary it had not rendered,
+	// accumulating one per consolidation. Nothing here mutates the receiver: Memory is
+	// a snapshot taken by Load, and the next session's Load recounts from the file.
+	scrubbed, _ := scrubLines(text, MaxLineChars)
 	if strings.TrimSpace(scrubbed) == "" {
 		return nil, ErrNothingToConsolidate
 	}

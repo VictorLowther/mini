@@ -530,3 +530,93 @@ func TestDefaultBudgetActuallyBinds(t *testing.T) {
 		t.Errorf("a corpus far past the default budget rendered with no eviction notice, so the default binds nothing:\n%.300s", block)
 	}
 }
+
+// TestBlockIsPureUnderAConcurrentWrite is the regression guard for a race the read and
+// write halves of this package each looked correct in isolation.
+//
+// WriteSummary scrubbed through the same helper Load uses, and that helper incremented
+// m.cutLines on the loaded value. So a consolidation - which ui runs on its own
+// goroutine - wrote a counter that Block() reads while building the prompt on the agent
+// goroutine, and the notice it produced claimed "N line(s) shortened" for a document the
+// block had never rendered. The fix is not a mutex or an atomic: a value documented as a
+// snapshot has no business being mutated by an operation on the files it was read from,
+// so scrubbing is now a free function and Load is the only writer of the counters.
+//
+// Red if: any write path touches the receiver again. Run with -race.
+func TestBlockIsPureUnderAConcurrentWrite(t *testing.T) {
+	root := t.TempDir()
+	long := "- lesson one " + strings.Repeat("x", MaxLineChars*2) + "\n"
+	if err := os.WriteFile(filepath.Join(root, LearnedFile), []byte(long), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	m := Load(root)
+
+	// Baseline first: the counters are a property of what Load read, and must not move.
+	before := m.Block()
+
+	done := make(chan struct{})
+	go func() {
+		for i := 0; i < 60; i++ {
+			if _, err := m.WriteSummary(strings.Repeat("summary line\n", 400)); err != nil {
+				t.Errorf("write %d: %v", i, err)
+				break
+			}
+		}
+		close(done)
+	}()
+	for i := 0; i < 200; i++ {
+		if got := m.Block(); got != before {
+			t.Fatalf("Block() changed under a concurrent write at iteration %d:\nbefore: %s\nafter:  %s", i, before, got)
+		}
+	}
+	<-done
+
+	if after := m.Block(); after != before {
+		t.Errorf("Block() is not a function of what Load read; a write changed what the model is shown:\n%s\n---\n%s", before, after)
+	}
+}
+
+// TestConsolidationLeavesTheLoadedCountersAlone is the same defect caught without the
+// race detector, because a guard that only fails under -race guards nothing in a suite
+// that is not normally run with it.
+//
+// The observable bug was in what the model is told: three consolidations of an
+// over-long summary each added their own shortened-line count to the loaded value, so
+// the block grew a "3 line(s) shortened" notice about a document it was still rendering
+// unchanged - and the count kept climbing across consolidations that were refused for
+// being over budget, because the scrub ran before the budget check.
+//
+// Red if: any write path touches the receiver again, with or without -race.
+func TestConsolidationLeavesTheLoadedCountersAlone(t *testing.T) {
+	root := t.TempDir()
+	// A lesson long enough that Load itself has something to shorten, so the counter
+	// has a real, non-zero baseline to be compared against.
+	if err := os.WriteFile(filepath.Join(root, LearnedFile),
+		[]byte("- keeper "+strings.Repeat("y", MaxLineChars*2)+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	m := Load(root)
+	before := m.Block()
+	if !strings.Contains(before, "line(s) shortened") {
+		t.Fatal("the fixture never produced a shortened line, so the counter below proves nothing")
+	}
+
+	long := strings.Repeat("oversized summary line "+strings.Repeat("z", MaxLineChars)+"\n", 3)
+	for i := 0; i < 3; i++ {
+		if _, err := m.WriteSummary(long); err != nil {
+			t.Fatalf("consolidation %d: %v", i, err)
+		}
+	}
+	if after := m.Block(); after != before {
+		t.Errorf("three consolidations changed the loaded block:\nbefore: %s\nafter:  %s", before, after)
+	}
+
+	// And a refused write leaves it alone for the same reason: refusing is not a
+	// mutation, and the scrub running before the budget check used to make it one.
+	if _, err := m.WriteSummary(""); err == nil {
+		t.Fatal("an empty summary was accepted")
+	}
+	if after := m.Block(); after != before {
+		t.Errorf("a refused consolidation changed the loaded block:\nbefore: %s\nafter:  %s", before, after)
+	}
+}

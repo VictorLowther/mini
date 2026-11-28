@@ -172,7 +172,9 @@ func LoadWith(root string, limitTokens int) *Memory {
 		return m
 	}
 	if raw, why, ok := read(filepath.Join(root, SummaryFile)); ok {
-		m.summary = m.scrubLines(raw, MaxLineChars)
+		var cut int
+		m.summary, cut = scrubLines(raw, MaxLineChars)
+		m.cutLines += cut
 	} else if why != "" {
 		m.warnings = append(m.warnings, why)
 	}
@@ -208,18 +210,19 @@ func read(path string) (string, string, bool) {
 // runs over every line of both files. The summary is model-written and the consolidation
 // prompt that writes it is fed the repo, so treating it as trusted is treating the
 // injection path as trusted.
-func (m *Memory) scrubLines(raw string, max int) string {
+func scrubLines(raw string, max int) (string, int) {
 	lines := strings.Split(raw, "\n")
+	cut := 0
 	for i, line := range lines {
 		// Bounding is per line, so one pathological line cannot cost more than max;
 		// Block additionally bounds the whole summary against the budget.
-		out, cut := scrub(line, max)
+		out, wasCut := scrub(line, max)
 		lines[i] = out
-		if cut {
-			m.cutLines++
+		if wasCut {
+			cut++
 		}
 	}
-	return strings.Join(lines, "\n")
+	return strings.Join(lines, "\n"), cut
 }
 
 // excerpt is a warning-sized sample of a line that came out of a memory file.
