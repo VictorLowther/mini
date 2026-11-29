@@ -266,6 +266,11 @@ func (p *Print) Message(m model.Message) {
 		p.reasoningKnown = false
 		return
 	}
+	// An interruption (or any other row) ends the generation that was
+	// streaming. Leaving streamed set would suppress the next turn's header,
+	// and leaving reasoningKnown set would hide its replayed thinking.
+	p.streamed = false
+	p.reasoningKnown = false
 	p.closeReasoning()
 	if role == "system" {
 		return // prompt plumbing, not transcript
@@ -360,7 +365,18 @@ func waitLine(ctx context.Context, ch chan lineResult) (string, error) {
 		}
 		return v.line, v.err
 	case <-ctx.Done():
-		return "", ctx.Err()
+		// Work arriving cancels the prompt at the same instant a keystroke can
+		// land. Both cases may be ready, so a select that takes Done must still
+		// take the answer already in the buffer rather than discard it.
+		select {
+		case v, ok := <-ch:
+			if !ok {
+				return "", io.EOF
+			}
+			return v.line, v.err
+		default:
+			return "", ctx.Err()
+		}
 	}
 }
 
@@ -415,7 +431,12 @@ func (p *Print) Ask(ctx context.Context, q Question) (Answer, error) {
 			continue // re-prompt: a toggle is not an answer to the question
 		}
 		text, reprompt := slash(ctx, p.Cfg, p.Loop, line, p.Out, func() string { return p.readMultiline(ctx) })
-		if reprompt {
+		// /m with no body is the editor closed without a word, not a deliberate
+		// empty comment. At a confirmation an empty line means yes, so taking it
+		// as an answer would approve a batch nobody answered. The opening task
+		// keeps its error rather than re-prompting: on exhausted stdin that would
+		// spin forever.
+		if reprompt || (q.Kind == AskConfirm && line == "/m" && text == "") {
 			continue
 		}
 		return p.answerFor(q, text)

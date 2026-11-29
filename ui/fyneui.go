@@ -797,6 +797,16 @@ func (g *GUI) MessageQueued(m model.Message) {
 
 // RetryNotice tells the transcript that a model call is being retried.
 func (g *GUI) RetryNotice(attempt, max int, err error, wait time.Duration) {
+	// The attempt that failed may have streamed a partial answer already. It is
+	// not this turn's text: clearing its buffers keeps the next attempt from
+	// appending to it, and the note belongs to the harness rather than the model.
+	// The clear is posted, like the retirement in blockFor, so it lands behind
+	// the chunks that attempt already promised to paint.
+	g.post(func() {
+		g.mu.Lock()
+		g.stream = streamState{}
+		g.mu.Unlock()
+	})
 	g.note(retryNotice(attempt, max, err, wait))
 }
 
@@ -891,6 +901,14 @@ func (g *GUI) Ask(ctx context.Context, q Question) (Answer, error) {
 	case ans := <-reply:
 		return ans, nil
 	case <-ctx.Done():
+		// A job can wake the loop on the same keystroke that answers this
+		// question. Select picks a ready case at random; if it picked Done,
+		// take the answer already waiting rather than throw the keystroke away.
+		select {
+		case ans := <-reply:
+			return ans, nil
+		default:
+		}
 		g.mu.Lock()
 		g.pending = nil
 		g.mu.Unlock()
@@ -984,12 +1002,15 @@ func (g *GUI) export(path string) {
 		g.v.noteLocal("this session has no stored id to export yet")
 		return
 	}
-	written, err := g.sh.exporter(g.sessionID, path)
-	if err != nil {
-		g.v.noteLocal("could not export this session: " + err.Error())
-		return
-	}
-	g.v.noteLocal("exported this session's trajectory to " + written)
+	exporter, id := g.sh.exporter, g.sessionID
+	go func() {
+		written, err := exporter(id, path)
+		if err != nil {
+			g.note("could not export this session: " + err.Error())
+			return
+		}
+		g.note("exported this session's trajectory to " + written)
+	}()
 }
 
 // working reports whether this session has something in flight that leaving would
@@ -1210,7 +1231,7 @@ func (g *GUI) finishRun() bool {
 // UsesSlashCommands reports false: this front end has no command line.
 //
 // Every command the slash words used to reach is on the menu bar or behind a
-// chord now — Run ▸ Mode (⌥1/⌥2/⌥3) for /y /c /u, Run ▸ Compact now for /compact,
+// chord now — Run ▸ Mode (⌥1/⌥2/⌥3) for /y /c /u, Run ▸ Compact now (⌥4) for compactions,
 // Session ▸ Pause/resume for /pause and /resume, Session ▸ Export for /export,
 // View ▸ Show thinking for /t, Help ▸ Keyboard shortcuts for /h, and the window's
 // own quit for /quit — so there is nothing left for a leading "/" to mean except

@@ -279,3 +279,18 @@ func TestPrintAskHonoursCancellationWhileReadingStdin(t *testing.T) {
 		t.Fatal("a print prompt blocked on stdin ignored its cancellation")
 	}
 }
+
+// A job firing and a typed line can make both select cases ready at once.
+// Take the line: it is an answer the human gave, not a keystroke to discard.
+func TestWaitLineKeepsAnAnswerThatRacesWithWork(t *testing.T) {
+	for range 32 {
+		ch := make(chan lineResult, 1)
+		ch <- lineResult{line: "typed line\n"}
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		line, err := waitLine(ctx, ch)
+		if err != nil || line != "typed line\n" {
+			t.Fatalf("waitLine = %q, %v; want the buffered line", line, err)
+		}
+	}
+}

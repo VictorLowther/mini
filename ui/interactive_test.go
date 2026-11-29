@@ -675,3 +675,76 @@ func TestReadGateAsksOnlyWhatThePolicyAsksFor(t *testing.T) {
 		t.Errorf("an unconfigured policy prompted: %q", why)
 	}
 }
+
+// /m closes the editor with no body: that is not an empty comment, and an
+// empty answer at a confirmation means yes. It must ask again instead of
+// approving the batch.
+func TestEmptyMultilineAtConfirmRePrompts(t *testing.T) {
+	h := newHarness(t, newConfig("confirm"), "/m\n\ncomment after the empty body\n", true)
+	ans, err := h.ui.Ask(context.Background(), Question{
+		Kind: AskConfirm, Title: confirmationTitle(1, "", ""), Cfg: newConfig("confirm"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ans.Reject || ans.Text != "comment after the empty body" {
+		t.Errorf("answer = %+v, want the second line's comment", ans)
+	}
+	if got := strings.Count(h.output(), "Execute 1 action(s)?"); got != 2 {
+		t.Errorf("asked %d times, want a re-prompt:\n%s", got, h.output())
+	}
+}
+
+// The opening task keeps its original error: re-prompting there would spin on
+// an exhausted stdin, so only confirmations get the second chance.
+func TestEmptyMultilineStillRequiresATask(t *testing.T) {
+	h := newHarness(t, newConfig("confirm"), "/m\n\n", true)
+	_, err := h.ui.Ask(context.Background(), Question{
+		Kind: AskTask, Title: newTaskTitle, Cfg: newConfig("confirm"),
+	})
+	if err == nil || !strings.Contains(err.Error(), "a task is required") {
+		t.Fatalf("err = %v, want a task-required error", err)
+	}
+}
+
+// Print mode has no compact control: do not advertise a slash word that only
+// reappears as ordinary text. The window reaches compaction through Run.
+func TestPrintHelpHasNoCompactCommand(t *testing.T) {
+	var out bytes.Buffer
+	slash(context.Background(), newConfig("confirm"), nil, "/h", &out, nil)
+	if strings.Contains(out.String(), "/compact") {
+		t.Errorf("print help advertises a command it does not implement:\n%s", out.String())
+	}
+}
+
+// An interrupted generation leaves no assistant row behind. The rows that do
+// arrive must retire its stream flags, or the next turn loses both its header
+// and its stored thinking.
+func TestInterruptedStreamDoesNotSuppressTheNextTurn(t *testing.T) {
+	h := newHarness(t, newConfig("yolo"), "", true)
+	p := h.ui.Print
+	p.SetThinkingShown(true)
+
+	p.Reasoning("thinking one")
+	p.Content("answer one")
+	p.Message(model.Message{"role": "user", "content": "stop"})
+
+	p.Message(model.Message{"role": "assistant", "content": "answer two",
+		"reasoning_content": "thinking two"})
+
+	p.Content("answer three")
+	p.Message(model.Message{"role": "assistant", "content": "answer three"})
+
+	out := h.output()
+	if got := strings.Count(out, "mini-swe-agent (step "); got != 3 {
+		t.Errorf("headers = %d, want one per turn:\n%s", got, out)
+	}
+	for _, want := range []string{"thinking one", "answer one", "thinking two", "answer two", "answer three"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output missing %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "answer oneanswer three") {
+		t.Errorf("the interrupted stream was carried into the next turn:\n%s", out)
+	}
+}

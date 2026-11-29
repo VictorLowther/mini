@@ -14,6 +14,7 @@ import (
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/container"
+	"fyne.io/fyne/v2/driver/desktop"
 	"fyne.io/fyne/v2/test"
 	"fyne.io/fyne/v2/widget"
 
@@ -1027,9 +1028,9 @@ func TestGUIExportWritesEachSessionsOwnTrajectory(t *testing.T) {
 	if sel.id != a.sessionID || sel.path != "" {
 		t.Errorf("export asked for %+v, want this session with no path of its own", sel)
 	}
-	if got := transcriptText(a.v.root()); !strings.Contains(got, "mini-11111111.traj.json") {
-		t.Errorf("the tab never said where the trajectory went:\n%s", got)
-	}
+	waitFor(t, "the first export's note", func() bool {
+		return strings.Contains(transcriptText(a.v.root()), "mini-11111111.traj.json")
+	})
 
 	// A second tab exports itself, not the session whose tab the port was made on.
 	b := openWithOptions(t, a, GUIOptions{TabLabel: "worker"})
@@ -1040,6 +1041,16 @@ func TestGUIExportWritesEachSessionsOwnTrajectory(t *testing.T) {
 	if sel.id != b.sessionID || sel.path != chosen {
 		t.Errorf("worker's export asked for %+v, want its own id and the given path", sel)
 	}
+	// The second tab is not the visible one, so its note cannot be checked by
+	// reading painted rows; wait for it in the view's own block list instead.
+	waitFor(t, "the worker's export note", func() bool {
+		for _, blk := range b.v.committed {
+			if blk.kind == "note" && strings.Contains(blk.text, "mini-22222222") {
+				return true
+			}
+		}
+		return false
+	})
 
 	// A window that cannot export says so, and writes nothing.
 	quiet := newTestWindow(t, "yolo", "beta")
@@ -1739,4 +1750,52 @@ func TestSetGoalIsOnTheSessionMenu(t *testing.T) {
 	if sheet := shortcutsSheet(p.sh.menus()); !strings.Contains(sheet, "Set goal") {
 		t.Error("Set goal… is in the menu but not in the shortcut sheet the window shows")
 	}
+}
+
+// Compact now is a session action, so its chord sits in the option family next
+// to the mode chords, and the generated sheet shows the chord that is bound.
+func TestCompactNowChordMatchesItsMenuAndSheet(t *testing.T) {
+	g := newTestWindow(t, "confirm", "test-model")
+	it := findItem(menuTree(g.sh), "Compact now")
+	if it == nil || it.Action == nil {
+		t.Fatal("no Compact now action to bind a chord to")
+	}
+	if got, want := chordText(it.Shortcut), chordText(&desktop.CustomShortcut{KeyName: fyne.Key4, Modifier: fyne.KeyModifierAlt}); got != want {
+		t.Errorf("Compact now chord = %q, want %q", got, want)
+	}
+	sheet := chordHelp(menuTree(g.sh))
+	if !strings.Contains(sheet, fmt.Sprintf("  %-7s  Compact now", chordText(it.Shortcut))) {
+		t.Errorf("the shortcut sheet omits the compact chord:\n%s", sheet)
+	}
+}
+
+// Export reads the store, so it must not hold the caller (the menu's action on
+// the canvas thread) while it does. The note arrives later, once the write is
+// known to have happened.
+func TestGUIExportRunsOffTheCanvasThread(t *testing.T) {
+	a := newTestWindow(t, "yolo", "alpha")
+	a.sessionID = "44444444-4444-7000-8000-000000000000"
+	dir := t.TempDir()
+	started, release := make(chan struct{}), make(chan struct{})
+	a.sh.exporter = func(id, path string) (string, error) {
+		close(started)
+		<-release
+		return filepath.Join(dir, "later.json"), nil
+	}
+	returned := make(chan struct{})
+	go func() { a.export(""); close(returned) }()
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the exporter was never called")
+	}
+	select {
+	case <-returned:
+	default:
+		t.Fatal("export blocked its caller on the exporter")
+	}
+	close(release)
+	waitFor(t, "the finished export's note", func() bool {
+		return strings.Contains(transcriptText(a.v.root()), "later.json")
+	})
 }

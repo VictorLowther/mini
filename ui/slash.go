@@ -26,7 +26,6 @@ const helpText = `/y to switch to yolo mode (execute LM commands without confirm
 /u to switch to human mode (execute commands issued by the user)
 /m to enter multiline comment
 /t to show or hide the model's thinking text
-/compact to summarize the earlier context into a card before the model's next turn
 /remember <text> to add one lesson to this project's learned.md
 /memory to show the memory files and how to edit one
 /memory consolidate to rewrite summary.md from them, using a subagent
