@@ -103,8 +103,13 @@ type Process struct {
 
 	mu       sync.Mutex
 	sessions map[uuid.UUID]*Session
-	order    []uuid.UUID
-	closed   bool
+	// spawnMu covers the whole name reservation: the check in nameAvailable
+	// and the job registration that makes the name visible must be one step.
+	// A turn fans its agent calls out to workers, so two of them can arrive
+	// together with the same name.
+	spawnMu sync.Mutex
+	order   []uuid.UUID
+	closed  bool
 
 	// agentJobs maps "parent session id / job id" to the child it runs. The
 	// store cannot answer it - a job row knows its own session, and the child's
@@ -324,7 +329,7 @@ func (p *Process) Open(spec Spec) (*Session, error) {
 	agentCfg := agentConfigOf(spec.Config)
 	// One funnel assembles every session - GUI, headless, subagent - so the mode
 	// is validated here rather than in each front end that forgot to (A-2).
-	if err := agent.ValidateMode(agentCfg.Mode); err != nil {
+	if err := agent.ValidateMode(agentCfg.Mode.Get()); err != nil {
 		return nil, fmt.Errorf("host: %w", err)
 	}
 	modelCfg := config.Sub(spec.Config, "model")
@@ -600,12 +605,14 @@ func (p *Process) Open(spec Spec) (*Session, error) {
 	// still burning. The store's stance has always been that one session has one
 	// driver; this is what makes the stance real without inventing the lease
 	// subsystem the store deliberately does not have.
-	if holder, err := p.Store.Owner(sess.ID.String()); err != nil {
+	holder, err := p.Store.Owner(sess.ID.String())
+	if err != nil {
 		return nil, fmt.Errorf("host: %w", err)
-	} else if resumeBlocked(holder, os.Getpid(), ProcessAlive) {
+	}
+	if resumeBlocked(holder, os.Getpid(), ProcessAlive) {
 		return nil, fmt.Errorf("host: session %s is open in another mini process (pid %d); close it before resuming it here", sess.ID, holder)
 	}
-	if err := sess.Claim(); err != nil {
+	if err := sess.Claim(holder); err != nil {
 		return nil, err
 	}
 	// Nothing after the claim is safe to fail: a refusal used to leave the row
@@ -880,6 +887,27 @@ func (p *Process) processCtx() context.Context {
 // merged config. They are separate functions because cmd/mini validates model
 // presence in its own order and reports it its own way; the rules live here so a
 // session assembled by any caller is assembled the same way.
+
+// ClaimResumeTarget reserves a session before startup GC runs. host.New sweeps
+// idle trees, and an idle tree is exactly what `mini -r` is about to open; the
+// claim makes the target busy before that sweep. Claim is idempotent for our
+// own pid, so host.Open can claim the same row again without conflict.
+func ClaimResumeTarget(store *session.Store, id string) error {
+	holder, err := store.Owner(id)
+	if err != nil {
+		return fmt.Errorf("host: %w", err)
+	}
+	if resumeBlocked(holder, os.Getpid(), ProcessAlive) {
+		return fmt.Errorf("host: session %s is open in another mini process (pid %d); close it before resuming it here", id, holder)
+	}
+	if err := store.ClaimSession(id, holder); err != nil {
+		if errors.Is(err, session.ErrAlreadyClaimed) {
+			return fmt.Errorf("host: session %s was claimed by another process while starting; close it before resuming it here", id)
+		}
+		return fmt.Errorf("host: %w", err)
+	}
+	return nil
+}
 
 // resumeBlocked is the whole cross-process rule, as a function so it can be
 // tested without staging a second process. An owner of 0 nobody holds the row;

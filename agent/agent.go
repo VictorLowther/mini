@@ -19,6 +19,7 @@ import (
 	"runtime/debug"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/VictorLowther/mini/config"
@@ -34,6 +35,30 @@ import (
 
 // Version is reported as mini_version in every trajectory.
 const Version = "0.1.0"
+
+// ModeValue is the confirmation mode, safe to change while a turn is in
+// flight. The window's menu writes it on the canvas thread while the agent
+// reads it on its own goroutine; a plain string there is a data race in the
+// authorization gate itself.
+type ModeValue struct {
+	v atomic.Value
+}
+
+// NewModeValue returns a mode holding s. Store on the zero value also works.
+func NewModeValue(s string) ModeValue {
+	var m ModeValue
+	m.Set(s)
+	return m
+}
+
+func (m *ModeValue) Get() string {
+	if s, ok := m.v.Load().(string); ok {
+		return s
+	}
+	return ""
+}
+
+func (m *ModeValue) Set(s string) { m.v.Store(s) }
 
 // Config is AgentConfig plus InteractiveAgentConfig.
 //
@@ -53,7 +78,7 @@ type Config struct {
 	MaxConsecutiveFormatErrors int
 	OutputPath                 string
 
-	Mode             string
+	Mode             ModeValue
 	WhitelistActions []string
 	// ReadAllow / ReadDeny / ReadOutside configure the `read` tool's path policy.
 	// They sit beside the command whitelist because they answer the same question
@@ -119,7 +144,7 @@ func ConfigFromMap(m map[string]any) *Config {
 		SystemTemplate:             config.String(m, "system_template", ""),
 		MaxConsecutiveFormatErrors: config.Int(m, "max_consecutive_format_errors", 3),
 		OutputPath:                 config.String(m, "output_path", ""),
-		Mode:                       config.String(m, "mode", "confirm"),
+		Mode:                       NewModeValue(config.String(m, "mode", "confirm")),
 		WhitelistActions:           config.StringSlice(m, "whitelist_actions"),
 		ReadAllow:                  config.StringSlice(m, "read_allow"),
 		ReadDeny:                   config.StringSlice(m, "read_deny"),
@@ -144,7 +169,7 @@ func (c *Config) Dump() map[string]any {
 		"system_template":               c.SystemTemplate,
 		"max_consecutive_format_errors": c.MaxConsecutiveFormatErrors,
 		"output_path":                   outPath,
-		"mode":                          c.Mode,
+		"mode":                          c.Mode.Get(),
 		"whitelist_actions":             c.WhitelistActions,
 		"read_allow":                    c.ReadAllow,
 		"read_deny":                     c.ReadDeny,
@@ -384,7 +409,7 @@ type Loop struct {
 	// resumed session it is rebuilt from the *stored* prompt rather than from
 	// disk, because the prompt the model is reading is the old one and seeding
 	// from disk would hide every skill added while mini was closed (§7.3.6).
-	skillAdvertised map[string]string
+	skillAdvertised map[string]skills.AdvertisedSkill
 	// skillsLive is the catalog as most recently rescanned. It is separate from
 	// the caller-supplied Skills because a rescan happens on the agent goroutine
 	// at each step boundary while TemplateVars is read from others (the GUI's
@@ -891,19 +916,19 @@ const wakeLimit = 8
 // bring it back with the outcome. That is why the queue is durable and claimed
 // only on delivery - a job that ends after a submission is still here at the next
 // boundary, in this run or the next one.
-func (l *Loop) jobWake() []model.Message {
+func (l *Loop) jobWake() ([]model.Message, []int64) {
 	if l.Jobs == nil {
-		return nil
+		return nil, nil
 	}
-	fire, err := l.Jobs.ClaimFirings(wakeLimit)
+	fire, err := l.Jobs.PendingFirings(wakeLimit)
 	if err != nil {
 		// A queue that cannot be read must not end the run: the events are still
 		// there and the next boundary tries again.
 		l.logger().Error("jobs: could not drain the wake queue", "err", err)
-		return nil
+		return nil, nil
 	}
 	if len(fire) == 0 {
-		return nil
+		return nil, nil
 	}
 	var b strings.Builder
 	if len(fire) == 1 {
@@ -922,7 +947,9 @@ func (l *Loop) jobWake() []model.Message {
 	// request (model/sushi.go), so this is the same fact the content already states,
 	// in the shape a front end renders.
 	ids := make([]string, 0, len(fire))
+	eventIDs := make([]int64, 0, len(fire))
 	for _, f := range fire {
+		eventIDs = append(eventIDs, f.Event.ID)
 		row := f.Job
 		ids = append(ids, row.ID)
 		b.WriteString(wakeSection(row.ID))
@@ -964,7 +991,7 @@ func (l *Loop) jobWake() []model.Message {
 			"job_updates":         len(fire),
 			model.JobUpdateIDsKey: ids,
 		},
-	}}
+	}}, eventIDs
 }
 
 // addCost records what a model call cost, under the same lock that guards the rest of
@@ -1044,7 +1071,7 @@ func (l *Loop) skillsNotice() []model.Message {
 		// Run seeds this before the first boundary; a Loop driven any other way
 		// would otherwise write into a nil map and panic inside the notice that
 		// is meant to be the gentlest thing in the loop.
-		l.skillAdvertised = map[string]string{}
+		l.skillAdvertised = map[string]skills.AdvertisedSkill{}
 	}
 	d := skills.Diff(l.skillAdvertised, fresh)
 	if d.Empty() {
@@ -1053,15 +1080,17 @@ func (l *Loop) skillsNotice() []model.Message {
 	// The names travel beside the notice so a card can say which skills moved without
 	// quoting the delta at the human, exactly as a job update carries its ids (jobWake).
 	names := make([]string, 0, len(d.Added)+len(d.Updated)+len(d.Removed))
-	snapshot := map[string]string{}
+	snapshot := map[string]skills.AdvertisedSkill{}
 	for _, sk := range d.Added {
-		l.skillAdvertised[sk.Name] = sk.Description
-		snapshot[sk.Name] = sk.Description
+		adv := skills.AdvertisedSkill{Description: sk.Description, Path: sk.Path, Label: sk.Label()}
+		l.skillAdvertised[sk.Name] = adv
+		snapshot[sk.Name] = adv
 		names = append(names, sk.Name)
 	}
 	for _, sk := range d.Updated {
-		l.skillAdvertised[sk.Name] = sk.Description
-		snapshot[sk.Name] = sk.Description
+		adv := skills.AdvertisedSkill{Description: sk.Description, Path: sk.Path, Label: sk.Label()}
+		l.skillAdvertised[sk.Name] = adv
+		snapshot[sk.Name] = adv
 		names = append(names, sk.Name)
 	}
 	for _, n := range d.Removed {
@@ -1096,8 +1125,8 @@ func (l *Loop) skillsNotice() []model.Message {
 // forever with skills on disk and no catalog in its context. That case is not
 // hypothetical; it is every long conversation on the day this ships, and it is
 // invisible from the outside.
-func (l *Loop) advertisedBaseline() map[string]string {
-	base := map[string]string{}
+func (l *Loop) advertisedBaseline() map[string]skills.AdvertisedSkill {
+	base := map[string]skills.AdvertisedSkill{}
 	seenSystem := false
 	for _, m := range l.messages {
 		role, _ := m["role"].(string)
@@ -1136,15 +1165,21 @@ func (l *Loop) advertisedBaseline() map[string]string {
 // map[string]string inside the process and as map[string]any once it has been through the
 // store's JSON. A missing or malformed snapshot reads as nothing announced, so the worst
 // case is the redundant notice this replaces.
-func announcedSkills(v any) map[string]string {
+func announcedSkills(v any) map[string]skills.AdvertisedSkill {
 	switch m := v.(type) {
-	case map[string]string:
+	case map[string]skills.AdvertisedSkill:
 		return m
 	case map[string]any:
-		out := make(map[string]string, len(m))
+		out := make(map[string]skills.AdvertisedSkill, len(m))
 		for k, val := range m {
-			if s, ok := val.(string); ok {
-				out[k] = s
+			switch rec := val.(type) {
+			case skills.AdvertisedSkill:
+				out[k] = rec
+			case map[string]any:
+				desc, _ := rec["Description"].(string)
+				path, _ := rec["Path"].(string)
+				label, _ := rec["Label"].(string)
+				out[k] = skills.AdvertisedSkill{Description: desc, Path: path, Label: label}
 			}
 		}
 		return out
@@ -1225,7 +1260,7 @@ func (l *Loop) stampPromptVersion() {
 // <available_skills> block. It is deliberately small and forgiving: an unparseable block
 // reports "not found" and the caller treats the baseline as the current scan, so the
 // worst case is one redundant notice rather than a wrong catalog.
-func parseAdvertisedSkills(prompt string) (map[string]string, bool) {
+func parseAdvertisedSkills(prompt string) (map[string]skills.AdvertisedSkill, bool) {
 	start := strings.Index(prompt, "<available_skills>")
 	if start < 0 {
 		return nil, false
@@ -1235,14 +1270,16 @@ func parseAdvertisedSkills(prompt string) (map[string]string, bool) {
 	if end < 0 {
 		return nil, false
 	}
-	out := map[string]string{}
+	out := map[string]skills.AdvertisedSkill{}
 	for _, chunk := range strings.Split(rest[:end], "<skill>") {
 		name, hasName := taggedField(chunk, "name")
 		if !hasName {
 			continue
 		}
 		desc, _ := taggedField(chunk, "description")
-		out[name] = desc
+		path, _ := taggedField(chunk, "location")
+		label, _ := taggedField(chunk, "origin")
+		out[name] = skills.AdvertisedSkill{Description: desc, Path: path, Label: label}
 	}
 	return out, true
 }
@@ -2114,6 +2151,48 @@ func (l *Loop) addMessages(msgs ...model.Message) []model.Message {
 	return msgs
 }
 
+// addMessagesChecked is addMessages with the persistence result returned, for
+// the one caller that must acknowledge a queue entry only after it is written.
+func (l *Loop) addMessagesChecked(msgs ...model.Message) error {
+	l.mu.Lock()
+	l.messages = append(l.messages, msgs...)
+	l.mu.Unlock()
+	var firstErr error
+	if l.Recorder != nil {
+		for _, m := range msgs {
+			if _, err := l.Recorder.RecordMessage(m); err != nil && firstErr == nil {
+				firstErr = err
+			}
+		}
+	}
+	if l.Hooks != nil {
+		for _, m := range msgs {
+			l.Hooks.OnMessage(m)
+		}
+	}
+	return firstErr
+}
+
+// deliverJobWake appends the wake and acknowledges its queue entries only if
+// every message was persisted. A failed write leaves the events owed, so the
+// next boundary tries again instead of losing the result.
+func (l *Loop) deliverJobWake() {
+	w, eventIDs := l.jobWake()
+	if len(w) == 0 {
+		return
+	}
+	err := l.addMessagesChecked(w...)
+	if err != nil {
+		l.logger().Error("session store: could not record turn", "err", err)
+		return
+	}
+	if l.Jobs != nil && len(eventIDs) > 0 {
+		if err := l.Jobs.AckFirings(eventIDs); err != nil {
+			l.logger().Error("jobs: could not acknowledge delivered firings", "err", err)
+		}
+	}
+}
+
 // taskMessage is the row a session opens with: the task as its author wrote it,
 // and who that author was.
 //
@@ -2260,7 +2339,7 @@ func (l *Loop) Run(ctx context.Context, task string, kwargs ...map[string]any) (
 		// deliberately not in the middle of a turn: a wake is an appended
 		// message like every other observation, never an edit (the cache-prefix
 		// rule docs/compaction-research.md §4 puts first).
-		l.addMessages(l.jobWake()...)
+		l.deliverJobWake()
 		// A skill folder that appeared, changed or vanished since the catalog was
 		// rendered is reported the same way — appended, never edited into the
 		// cached prefix — and only when something actually moved.
@@ -2376,11 +2455,18 @@ func (l *Loop) deliverOwed() bool {
 	if l.Jobs == nil {
 		return false
 	}
-	w := l.jobWake()
+	w, eventIDs := l.jobWake()
 	if len(w) == 0 {
 		return false
 	}
-	l.addMessages(w...)
+	err := l.addMessagesChecked(w...)
+	if err != nil {
+		l.logger().Error("session store: could not record turn", "err", err)
+	} else if l.Jobs != nil && len(eventIDs) > 0 {
+		if err := l.Jobs.AckFirings(eventIDs); err != nil {
+			l.logger().Error("jobs: could not acknowledge delivered firings", "err", err)
+		}
+	}
 	l.save()
 	return true
 }
@@ -2403,7 +2489,7 @@ func (l *Loop) acceptInterrupt(in *model.Interrupt) {
 	if in == nil {
 		return
 	}
-	l.addMessages(l.jobWake()...)
+	l.deliverJobWake()
 	l.addMessages(in.Messages...)
 }
 

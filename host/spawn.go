@@ -35,6 +35,11 @@ func (s *Session) Spawn(ctx context.Context, req agent.SpawnRequest) (agent.Spaw
 		// caller reaches the seam directly (§5.6: layers that agree cannot drift).
 		return agent.SpawnReply{}, errors.New("a subagent cannot spawn another subagent")
 	}
+	// Hold the reservation from the name check through the job registration.
+	// Without it, two agent calls in one batch both see the name free and both
+	// spawn, leaving duplicate rows with one label.
+	s.proc.spawnMu.Lock()
+	defer s.proc.spawnMu.Unlock()
 	if err := s.nameAvailable(req.Name); err != nil {
 		return agent.SpawnReply{}, err
 	}
@@ -628,7 +633,16 @@ func (b *bubblingHooks) BeforeExecute(ctx context.Context, actions []model.Actio
 	if tvars == nil {
 		tvars = b.child.Loop.TemplateVars()
 	}
-	return b.parent.BeforeExecute(ctx, actions, tvars)
+	// Mark the question as bubbled so a front end bound to the parent's loop
+	// knows not to let `/a` or `/f` mutate the PARENT's path policy. Copy the
+	// map: the child's template variables are its own, and the marker belongs
+	// to this crossing only.
+	marked := make(map[string]any, len(tvars)+1)
+	for k, v := range tvars {
+		marked[k] = v
+	}
+	marked["bubbled"] = true
+	return b.parent.BeforeExecute(ctx, actions, marked)
 }
 
 // OnSubmit ends the child's run: there is no "keep going?" for a conversation

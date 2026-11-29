@@ -23,7 +23,7 @@ agent:
   # earlier than the window the server reports - the model-quality lever, since
   # attention degrades past the native extent - use compact_threshold_ratio;
   # to stop automatic compaction altogether use compact_enabled: false (manual
-  # /compact still works). 0 here means only "no local opinion".
+  # manual compaction still works). 0 here means only "no local opinion".
   context_window: 262144
   # The fraction of the window at which a run is allowed to summarize itself.
   # Valid values are above 0 and at most 1; anything else is treated as 0.9 when
@@ -40,7 +40,7 @@ agent:
   # the live context either way, and the database still holds every word.
   compact_summary_max_tokens: 16384
   # Whether compaction may run by itself at all. False stops the loop from ever
-  # summarizing on its own while /compact still works, which is what a
+  # summarizing on its own while manual compaction still works, which is what a
   # long-lived conversation chooses when its verbatim history is worth more than
   # the latency of the turn that loses it.
   compact_enabled: true

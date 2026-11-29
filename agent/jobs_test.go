@@ -583,7 +583,7 @@ func TestJobWakeClaimsEachEventOnce(t *testing.T) {
 	m := &model.Deterministic{CostPerCall: 1, Outputs: []model.Message{done("idle")}}
 	l, jm, _ := newJobLoop(t, m, &env.Local{Timeout: 5 * time.Second})
 
-	if got := l.jobWake(); got != nil {
+	if got, _ := l.jobWake(); got != nil {
 		t.Errorf("an empty queue produced %d message(s)", len(got))
 	}
 	r, err := jm.Start(jobSpecFor("echo wake-me"))
@@ -595,9 +595,12 @@ func TestJobWakeClaimsEachEventOnce(t *testing.T) {
 	case <-time.After(20 * time.Second):
 		t.Fatal("the job never ended")
 	}
-	got := l.jobWake()
+	got, eventIDs := l.jobWake()
 	if len(got) != 1 {
 		t.Fatalf("wake messages = %d, want 1", len(got))
+	}
+	if err := l.Jobs.AckFirings(eventIDs); err != nil {
+		t.Fatal(err)
 	}
 	text := fmt.Sprint(got[0]["content"])
 	if !strings.Contains(text, "job "+r.ID()+" ended: completed") {
@@ -612,7 +615,7 @@ func TestJobWakeClaimsEachEventOnce(t *testing.T) {
 	if len(ids) != 1 || ids[0] != r.ID() {
 		t.Errorf("%s = %v, want the one job that ended", model.JobUpdateIDsKey, ids)
 	}
-	if again := l.jobWake(); again != nil {
+	if again, _ := l.jobWake(); again != nil {
 		t.Errorf("the same firing was offered twice")
 	}
 }
@@ -773,13 +776,17 @@ func TestOwedDeliveriesSurviveIntoTheNextRun(t *testing.T) {
 	}
 	// The run that started it never took a step to say so; the wake is still
 	// there, unclaimed, for whatever comes next.
-	if got := l.jobWake(); len(got) != 1 {
+	got, eventIDs := l.jobWake()
+	if len(got) != 1 {
 		t.Fatalf("jobWake = %d messages", len(got))
+	}
+	if err := jm.AckFirings(eventIDs); err != nil {
+		t.Fatal(err)
 	}
 	if n := jm.OwedDeliveries(); n != 0 {
 		t.Errorf("delivering did not clear the debt: %d", n)
 	}
-	if again := l.jobWake(); again != nil {
+	if again, _ := l.jobWake(); again != nil {
 		t.Error("the same result was delivered twice")
 	}
 }

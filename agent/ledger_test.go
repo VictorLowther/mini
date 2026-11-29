@@ -159,7 +159,12 @@ func TestLedgerObjectiveIsWritableOnceAndThenImmutable(t *testing.T) {
 	}
 
 	// Same for the harness's own look-back fact, which still has no field at all.
-	if _, err := sess.SetLedgerLooked(true); err != nil {
+	doc, err := sess.GetLedger()
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc.Looked = true
+	if _, err := sess.PutLedger(doc); err != nil {
 		t.Fatal(err)
 	}
 	l.loadLedger()
@@ -177,7 +182,12 @@ func TestLedgerObjectiveIsWritableOnceAndThenImmutable(t *testing.T) {
 // reading of the task is a guess and loses - and the note says what won.
 func TestHumanGoalIsAlreadyTakenAtTheFirstWrite(t *testing.T) {
 	l, sess := ledgerLoop(t, "")
-	if _, err := sess.SetLedgerObjective("make it resumable", model.SetByHuman); err != nil {
+	doc, err := sess.GetLedger()
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc.Objective, doc.SetBy = "make it resumable", model.SetByHuman
+	if _, err := sess.PutLedger(doc); err != nil {
 		t.Fatal(err)
 	}
 	l.loadLedger()
@@ -202,7 +212,12 @@ func TestLedgerPicksUpAGoalTheHumanSetMidConversation(t *testing.T) {
 	l.ledgerObservation(ledgerAction(map[string]any{
 		"items": []any{map[string]any{"content": "start", "status": "active"}},
 	}))
-	if _, err := sess.SetLedgerObjective("actually, make it resumable", "human"); err != nil {
+	doc, err := sess.GetLedger()
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc.Objective, doc.SetBy = "actually, make it resumable", "human"
+	if _, err := sess.PutLedger(doc); err != nil {
 		t.Fatal(err)
 	}
 	res := l.ledgerObservation(ledgerAction(map[string]any{
@@ -1081,7 +1096,7 @@ func TestDeliveryCarriesTheFloorNote(t *testing.T) {
 			case <-time.After(20 * time.Second):
 				t.Fatal("the job never ended")
 			}
-			w := l.jobWake()
+			w, eventIDs := l.jobWake()
 			if len(w) != 1 {
 				t.Fatalf("wake messages = %d, want 1", len(w))
 			}
@@ -1092,9 +1107,12 @@ func TestDeliveryCarriesTheFloorNote(t *testing.T) {
 			if got := strings.Contains(text, "not an answer to your question"); got != tc.wantNote {
 				t.Errorf("floor note present = %v, want %v:\n%s", got, tc.wantNote, text)
 			}
+			if err := l.Jobs.AckFirings(eventIDs); err != nil {
+				t.Fatal(err)
+			}
 			// Claimed once: a delivery that could be drained twice is a second
 			// interruption for the same ending.
-			if again := l.jobWake(); again != nil {
+			if again, _ := l.jobWake(); again != nil {
 				t.Errorf("the same firing was offered twice")
 			}
 		})

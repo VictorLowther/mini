@@ -1084,7 +1084,7 @@ func (g *GUI) AssistantHeader() string {
 // piece of this feature that stays true even when the transcript is scrolled up
 // through history and the cards themselves are not being repainted.
 func (g *GUI) RunStats() string {
-	text := runStatsText(g.snapshot(), g.cfg.Mode, g.showReasoning(), g.cfg.ContextWindow)
+	text := runStatsText(g.snapshot(), g.cfg.Mode.Get(), g.showReasoning(), g.cfg.ContextWindow)
 	if g.paused() {
 		// The pause belongs next to the mode: both describe what this session will
 		// do on its own, and neither is visible in the token counts around them.

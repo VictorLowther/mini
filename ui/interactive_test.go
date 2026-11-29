@@ -53,7 +53,7 @@ func (u *printUI) Ask(ctx context.Context, q Question) (Answer, error) {
 
 func newConfig(mode string, whitelist ...string) *agent.Config {
 	return &agent.Config{
-		Mode:             mode,
+		Mode:             agent.NewModeValue(mode),
 		WhitelistActions: whitelist,
 		ConfirmExit:      true,
 		SystemTemplate:   "sys",
@@ -279,8 +279,8 @@ func TestSlashYConfirmsAndStopsLaterPrompts(t *testing.T) {
 	if _, err := l.Run(context.Background(), "T"); err != nil {
 		t.Fatal(err)
 	}
-	if c.Mode != "yolo" {
-		t.Errorf("mode = %s, want yolo", c.Mode)
+	if c.Mode.Get() != "yolo" {
+		t.Errorf("mode = %s, want yolo", c.Mode.Get())
 	}
 	if kinds(h) != "confirm,new-task" {
 		t.Errorf("questions = %s, want one confirm prompt then the exit prompt", kinds(h))

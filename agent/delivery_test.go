@@ -56,9 +56,12 @@ func seedEndedJob(t *testing.T, jm *job.Manager, id, kind, body string, code int
 
 func wakeText(t *testing.T, l *Loop) string {
 	t.Helper()
-	got := l.jobWake()
+	got, eventIDs := l.jobWake()
 	if len(got) != 1 {
 		t.Fatalf("jobWake = %d messages, want 1", len(got))
+	}
+	if err := l.Jobs.AckFirings(eventIDs); err != nil {
+		t.Fatal(err)
 	}
 	return fmt.Sprint(got[0]["content"])
 }
@@ -322,5 +325,28 @@ func TestReadGuidanceQualifiesWhatItCannotProve(t *testing.T) {
 	}
 	if strings.Contains(short, "is empty") {
 		t.Errorf("an unreadable file is not an empty one: %q", short)
+	}
+}
+
+// A wake whose message write fails must leave its queue entry owed. The
+// acknowledgement is the commit point for delivery, not the read of the queue.
+type failingWakeRecorder struct {
+	*fakeRecorder
+}
+
+func (f failingWakeRecorder) RecordMessage(model.Message) (int64, error) {
+	return 0, errors.New("session store: synthetic write failure")
+}
+
+func TestFailedWakeWriteLeavesTheFiringOwed(t *testing.T) {
+	l, jm, rec := newJobLoop(t, &model.Deterministic{CostPerCall: 1}, &env.Local{Timeout: 5 * time.Second})
+	seedEndedJob(t, jm, "j1", session.KindSubagent, "a report", 0)
+	if n := jm.OwedDeliveries(); n != 1 {
+		t.Fatalf("precondition: owed = %d, want 1", n)
+	}
+	l.Recorder = failingWakeRecorder{rec}
+	l.deliverJobWake()
+	if n := jm.OwedDeliveries(); n != 1 {
+		t.Fatalf("a failed message write acknowledged the firing: owed = %d", n)
 	}
 }

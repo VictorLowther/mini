@@ -398,7 +398,7 @@ fire a call early. Fix the comparison at the same moment you decide whether to e
    so the field reports an empty map even if a user fills it in), `run.task`
    (written by `-t` at `main.go:1155`, never read), `agent.resume` (only ever deleted,
    `host/spawn.go:551`), `optionalFloat`/`floatOrUnset` (helpers for a flag that no
-   longer exists), and `host.Process.LoadGlobalEnv` (`host/host.go:237-250`) — a second
+   longer exists), and the retired `host.Process.LoadGlobalEnv` — a second
    implementation of the `.env` loader behind its own `sync.Once`, with no production
    caller.
 9. **`compact_enabled` is documented in `mini.yaml` comments (`:13-14`) but absent from
@@ -806,7 +806,7 @@ and any other name a user happens to write in `.env`** — and that last categor
 finding that matters most, so it is §9.5 rather than a footnote.
 
 Two variables that appear in the tree (`MINI_TEST_VAR`, `MINI_ONLY`) are test fixtures and
-not settings; they are excluded below. `host.Process.LoadGlobalEnv` (`host/host.go:237-250`)
+not settings; they are excluded below. the retired `host.Process.LoadGlobalEnv`
 is a second, dead copy of the loader and is excluded as dead code (§6.8).
 
 ### 9.1 The variables, and what each should become

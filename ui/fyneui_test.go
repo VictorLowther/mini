@@ -826,7 +826,7 @@ func TestGUIPanelTakesNoCommands(t *testing.T) {
 	if ans := <-got; !ans.Reject || ans.Text != "/y" {
 		t.Errorf(`"/y" should now be ordinary text, got %+v`, ans)
 	}
-	if c.Mode == "yolo" {
+	if c.Mode.Get() == "yolo" {
 		t.Error("typing /y at the panel switched the mode")
 	}
 

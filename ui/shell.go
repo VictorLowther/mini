@@ -1873,10 +1873,10 @@ func modeGloss(mode string) string {
 // there to make deliberate.
 func (sh *shell) setMode(mode string) {
 	g := sh.selected()
-	if g == nil || g.cfg == nil || g.cfg.Mode == mode {
+	if g == nil || g.cfg == nil || g.cfg.Mode.Get() == mode {
 		return
 	}
-	g.cfg.Mode = mode
+	g.cfg.Mode.Set(mode)
 	g.v.noteLocal("Mode: " + mode + " — " + modeGloss(mode))
 	// The title already carries the mode; the menu carries the checkmark. Both
 	// are per-selection, and menus() reads the selected session as it builds - so
@@ -1972,7 +1972,7 @@ func (sh *shell) menus() *fyne.MainMenu {
 		item := md
 		mi := fyne.NewMenuItem(item.label, func() { sh.setMode(item.mode) })
 		if g := sh.selected(); g != nil {
-			mi.Checked = g.cfg.Mode == item.mode
+			mi.Checked = g.cfg.Mode.Get() == item.mode
 		} else {
 			// No session, nothing to set. Disabled rather than silently
 			// no-op: the start form has no mode to speak of.
@@ -2224,7 +2224,7 @@ func (sh *shell) noteSkill(sk *skills.Skill, loaded bool) {
 
 // menuMap lists what is on each menu, chords or not. It belongs beside the shortcut
 // sheet because this window's commands moved out of the text field: someone looking
-// for the old /compact needs to find it under Run, and a sheet of keystrokes alone
+// for manual compaction needs to find it under Run, and a sheet of keystrokes alone
 // would tell them where three of them went and say nothing about the rest.
 func menuMap(m *fyne.MainMenu) string {
 	var b strings.Builder

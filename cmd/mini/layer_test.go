@@ -138,7 +138,7 @@ func TestStoredValuesAreReadInTheTypeTheFileUses(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := agent.ConfigFromMap(sub(merged, "agent"))
-	if cfg.Mode != "yolo" || cfg.CompactEnabled || cfg.ContextWindow != 12345 || cfg.CompactThresholdRatio != 0.5 {
+	if cfg.Mode.Get() != "yolo" || cfg.CompactEnabled || cfg.ContextWindow != 12345 || cfg.CompactThresholdRatio != 0.5 {
 		t.Errorf("coercion lost: %+v", cfg)
 	}
 }

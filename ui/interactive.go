@@ -63,7 +63,7 @@ func (h *Interactive) commandHint() string {
 // "yolo" because the human opted out, "human" because the command came *from* the
 // human - and everything else asks.
 func (h *Interactive) shouldAskConfirmation(command string) (bool, string) {
-	switch h.Cfg.Mode {
+	switch h.Cfg.Mode.Get() {
 	case "yolo", "human":
 		return false, ""
 	}
@@ -90,7 +90,7 @@ func (h *Interactive) shouldAsk(a model.Action) (bool, string) {
 	// it would have prompted a human who had opted out of prompts - the exact
 	// inversion this function is supposed to make impossible. yolo never asks;
 	// human means the command came FROM the human, so there is no one to ask.
-	switch h.Cfg.Mode {
+	switch h.Cfg.Mode.Get() {
 	case "yolo", "human":
 		return false, ""
 	}
@@ -137,7 +137,11 @@ func (h *Interactive) BeforeExecute(ctx context.Context, actions []model.Action,
 				continue
 			}
 			ask, why = true, reason
-			if a.ToolName() == model.ToolRead && h.slash && h.Loop != nil && h.Loop.Paths != nil {
+			// A bubbled child question reaches a front end bound to the parent's
+			// loop. A standing grant there would widen the PARENT's path policy,
+			// which never asked to read this path.
+			bubbled, _ := tvars["bubbled"].(bool)
+			if !bubbled && a.ToolName() == model.ToolRead && h.slash && h.Loop != nil && h.Loop.Paths != nil {
 				grantIndex = i
 			}
 			break
@@ -380,7 +384,7 @@ func (h *Interactive) OnSubmit(ctx context.Context, exitMsg model.Message) error
 
 // NextHumanCommand implements human mode.
 func (h *Interactive) NextHumanCommand(ctx context.Context) (string, bool) {
-	if h.Cfg.Mode != "human" {
+	if h.Cfg.Mode.Get() != "human" {
 		return "", false
 	}
 	for {
@@ -403,7 +407,7 @@ func (h *Interactive) NextHumanCommand(ctx context.Context) (string, bool) {
 		if ans.RePrompt {
 			continue
 		}
-		if h.Cfg.Mode != "human" {
+		if h.Cfg.Mode.Get() != "human" {
 			// /y or /c switched mode: query the model instead.
 			return "", false
 		}

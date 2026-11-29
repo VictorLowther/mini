@@ -844,7 +844,7 @@ func TestSubagentPromptsBubbleToTheParentsHuman(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if parent.Cfg.Mode == "yolo" {
+	if parent.Cfg.Mode.Get() == "yolo" {
 		t.Skip("the shipped config no longer defaults to confirm; nothing to bubble")
 	}
 	p.ChildModel = func(string) model.Model {
@@ -1715,5 +1715,46 @@ func TestCloseReportsTheReleaseFailure(t *testing.T) {
 	}
 	if err := s.Close(); err == nil {
 		t.Error("Close reported success when the store refused the release")
+	}
+}
+
+// Two agent calls in one turn are executed on worker goroutines. Both used to
+// pass nameAvailable before either registered a job, so two children shared a
+// label and steering by name became ambiguous.
+func TestConcurrentSpawnsCannotShareAName(t *testing.T) {
+	p, base := newProcess(t)
+	merged := testConfig(t)
+	p.ChildModel = func(string) model.Model {
+		return &model.Deterministic{CostPerCall: 1, Outputs: []model.Message{
+			done("the child finished"),
+		}}
+	}
+	parent, err := p.Open(Spec{Config: yolo(t, merged), Workdir: base, Project: base,
+		Model: &model.Deterministic{CostPerCall: 1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = parent.Close() }()
+
+	var wg sync.WaitGroup
+	errs := make([]error, 2)
+	for i := range errs {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			_, errs[i] = parent.Spawn(context.Background(), agent.SpawnRequest{
+				Name: "worker", Prompt: "do some work",
+			})
+		}(i)
+	}
+	wg.Wait()
+	wins := 0
+	for _, err := range errs {
+		if err == nil {
+			wins++
+		}
+	}
+	if wins != 1 {
+		t.Fatalf("successful spawns = %d, want exactly one: %v", wins, errs)
 	}
 }

@@ -1279,8 +1279,14 @@ var ErrAlreadyClaimed = errors.New("session store: session already claimed")
 // driving one session. Callers must handle ErrAlreadyClaimed by refusing the
 // resume rather than retrying blindly.
 func (s *Session) Claim(expectedOwner int) error {
-	res, err := s.store.db.Exec(`UPDATE sessions SET opened_by = ?, updated_at = ? WHERE id = ? AND opened_by = ?`,
-		s.store.pid, time.Now().UnixMilli(), s.ID.String(), expectedOwner)
+	return s.store.ClaimSession(s.ID.String(), expectedOwner)
+}
+
+// ClaimSession is the same compare-and-write without a Session object, so a
+// resume target can be reserved before the process and its startup GC exist.
+func (s *Store) ClaimSession(id string, expectedOwner int) error {
+	res, err := s.db.Exec(`UPDATE sessions SET opened_by = ?, updated_at = ? WHERE id = ? AND opened_by = ?`,
+		s.pid, time.Now().UnixMilli(), id, expectedOwner)
 	if err != nil {
 		return fmt.Errorf("session store: claim session: %w", err)
 	}
@@ -1289,7 +1295,7 @@ func (s *Session) Claim(expectedOwner int) error {
 		return fmt.Errorf("session store: claim session rows: %w", err)
 	}
 	if n == 0 {
-		return fmt.Errorf("%w: %s", ErrAlreadyClaimed, s.ID)
+		return fmt.Errorf("%w: %s", ErrAlreadyClaimed, id)
 	}
 	return nil
 }

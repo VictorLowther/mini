@@ -96,7 +96,7 @@ func TestEmptyWhitelistNeverApproves(t *testing.T) {
 func TestUnknownModeFailsClosed(t *testing.T) {
 	for _, mode := range []string{"Confirm", "CONFIRM", "confirm ", "banana", "", "confirmation"} {
 		h := mustWhitelist(t, "echo .*")
-		h.Cfg.Mode = mode
+		h.Cfg.Mode.Set(mode)
 		ask, why := h.shouldAskConfirmation("echo hi; touch /tmp/wlpwned")
 		if !ask {
 			t.Errorf("mode %q skipped confirmation", mode)
@@ -108,7 +108,7 @@ func TestUnknownModeFailsClosed(t *testing.T) {
 	// and the two modes that genuinely have no asker still do not nag
 	for _, mode := range []string{"yolo", "human"} {
 		h := mustWhitelist(t)
-		h.Cfg.Mode = mode
+		h.Cfg.Mode.Set(mode)
 		if ask, _ := h.shouldAskConfirmation("rm -rf /"); ask {
 			t.Errorf("mode %q must not prompt", mode)
 		}

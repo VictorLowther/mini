@@ -23,16 +23,14 @@ type Firing struct {
 	Job   session.JobRow
 }
 
-// ClaimFirings takes up to limit undelivered firings, oldest first, and marks
-// them delivered in the same step. At-most-once is a property of the queue
-// rather than a protocol between consumers, which is why the hold and the
-// step-boundary drain can both run, in any order, without a wake ever being
-// reported twice.
+// PendingFirings takes up to limit undelivered firings, oldest first, WITHOUT
+// acknowledging them. The caller acknowledges only after the wake has been
+// written into the transcript; a read is not a delivery.
 //
 // The queue is durable, so an event nobody consumed - a job that ended while the
 // run was shutting down, or after the model had already submitted - is still
 // here at the next run's first boundary instead of being lost with the process.
-func (m *Manager) ClaimFirings(limit int) ([]Firing, error) {
+func (m *Manager) PendingFirings(limit int) ([]Firing, error) {
 	events, err := m.Session.PendingJobEvents(limit)
 	if err != nil {
 		return nil, err
@@ -40,24 +38,40 @@ func (m *Manager) ClaimFirings(limit int) ([]Firing, error) {
 	if len(events) == 0 {
 		return nil, nil
 	}
-	ids := make([]int64, 0, len(events))
 	var out []Firing
 	for _, e := range events {
 		row, err := m.Session.GetJob(e.JobID)
 		if err != nil {
-			// Claim it anyway: an event whose job cannot be read must not
-			// wedge the queue behind it forever.
+			// Keep the event: an unreadable job must not wedge the queue.
 			m.logger().Warn("job: firing for an unreadable job", "job", e.JobID, "err", err)
-			ids = append(ids, e.ID)
 			continue
 		}
-		ids = append(ids, e.ID)
 		out = append(out, Firing{Event: e, Job: *row})
 	}
-	if err := m.Session.MarkJobEventsDelivered(ids); err != nil {
+	return out, nil
+}
+
+// AckFirings is the single commit point for delivery. Call it only after the
+// wake message has been persisted.
+func (m *Manager) AckFirings(ids []int64) error {
+	return m.Session.MarkJobEventsDelivered(ids)
+}
+
+// ClaimFirings reads and acknowledges together. It is kept for queue consumers
+// that have no transcript to write; the agent's wake path uses the two halves.
+func (m *Manager) ClaimFirings(limit int) ([]Firing, error) {
+	fire, err := m.PendingFirings(limit)
+	if err != nil || len(fire) == 0 {
+		return fire, err
+	}
+	ids := make([]int64, 0, len(fire))
+	for _, f := range fire {
+		ids = append(ids, f.Event.ID)
+	}
+	if err := m.AckFirings(ids); err != nil {
 		return nil, err
 	}
-	return out, nil
+	return fire, nil
 }
 
 // HasUndeliveredFiring reports whether a result from this job is still

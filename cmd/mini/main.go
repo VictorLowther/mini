@@ -1154,8 +1154,6 @@ func buildRun(o *options, stdin *os.File, stdout io.Writer, logTarget *ui.LogTar
 	// other process-level startup step.
 	applyConcurrency(o, store, modelCfg)
 
-	proc := host.New(store, context.Background())
-
 	// Project identity: the git toplevel, else the canonical working
 	// directory, so `mini sessions` and `mini -r` find the runs started in
 	// this checkout from anywhere inside it. This stays with the CLI on
@@ -1168,13 +1166,11 @@ func buildRun(o *options, stdin *os.File, stdout io.Writer, logTarget *ui.LogTar
 	}
 	workdir, project := projectOf(startDir)
 
-	// The session's own configuration, derived from the project it belongs to: for a
-	// fresh conversation, the project its workdir resolves to, recorded on the row as
-	// it is created; for a resumed one, whatever the row already says.
-	spec := host.Spec{
-		Config: layers.ForSession(store, project), Workdir: workdir, Project: project,
-		Goal: o.goal,
-	}
+	// The resume target is claimed BEFORE host.New, because host.New runs the
+	// startup GC: an idle tree outside Keep is exactly the one `mini -r` names.
+	// A claim by our own pid makes that row busy for the sweep and is idempotent
+	// in host.Open, which claims it a second time through the same compare.
+	var resumed *session.Session
 	if o.resume.present {
 		found, err := findResumable(store, project, o.resume.value)
 		if err != nil {
@@ -1184,14 +1180,31 @@ func buildRun(o *options, stdin *os.File, stdout io.Writer, logTarget *ui.LogTar
 			}
 			return nil, fmt.Errorf("session store: %w", err)
 		}
-		spec.Resume = found
+		if err := host.ClaimResumeTarget(store, found.ID.String()); err != nil {
+			_ = store.Close()
+			return nil, err
+		}
+		resumed = found
+	}
+
+	proc := host.New(store, context.Background())
+
+	// The session's own configuration, derived from the project it belongs to: for a
+	// fresh conversation, the project its workdir resolves to, recorded on the row as
+	// it is created; for a resumed one, whatever the row already says.
+	spec := host.Spec{
+		Config: layers.ForSession(store, project), Workdir: workdir, Project: project,
+		Goal: o.goal,
+	}
+	if resumed != nil {
+		spec.Resume = resumed
 		// Reload takes its project from the row, not from the directory: a session
 		// created under project A and resumed from inside a checkout that now
 		// resolves to B keeps A's configuration, because that is the configuration
 		// its transcript was produced under.
-		if found != nil && found.Project != "" {
-			spec.Project = found.Project
-			spec.Config = layers.ForSession(store, found.Project)
+		if resumed.Project != "" {
+			spec.Project = resumed.Project
+			spec.Config = layers.ForSession(store, resumed.Project)
 		}
 	}
 

@@ -113,7 +113,7 @@ func TestBuildConfigWithoutSpecsUsesEmbeddedMini(t *testing.T) {
 		t.Errorf("config name = %q", name)
 	}
 	cfg := agent.ConfigFromMap(sub(merged, "agent"))
-	if cfg.Mode != "confirm" || cfg.ContextWindow != 262144 || cfg.SystemTemplate == "" {
+	if cfg.Mode.Get() != "confirm" || cfg.ContextWindow != 262144 || cfg.SystemTemplate == "" {
 		t.Errorf("agent config = %+v", cfg)
 	}
 	if config := sub(merged, "model"); config == nil {
@@ -144,7 +144,7 @@ func TestBuildConfigSpecsOverlayTheDefault(t *testing.T) {
 		t.Error("mini.yaml must have been merged in as the base layer")
 	}
 	// Untouched values still read as shipped, which is the point of layering.
-	if cfg.Mode != "confirm" || !cfg.CompactEnabled {
+	if cfg.Mode.Get() != "confirm" || !cfg.CompactEnabled {
 		t.Errorf("untouched agent defaults drifted: %+v", cfg)
 	}
 	// A key=value is not the name of a configuration, so the display name
@@ -170,8 +170,8 @@ func TestBuildConfigSingleOverrideKeepsThePrompts(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := agent.ConfigFromMap(sub(merged, "agent"))
-	if cfg.Mode != "yolo" {
-		t.Errorf("mode = %q, want yolo", cfg.Mode)
+	if cfg.Mode.Get() != "yolo" {
+		t.Errorf("mode = %q, want yolo", cfg.Mode.Get())
 	}
 	if cfg.SystemTemplate == "" {
 		t.Error("a lone -c must not discard the system prompt")
@@ -193,7 +193,7 @@ func TestBuildConfigNamedSpecLayersOverTheDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := agent.ConfigFromMap(sub(merged, "agent"))
-	if cfg.Mode != "yolo" || cfg.SystemTemplate == "" {
+	if cfg.Mode.Get() != "yolo" || cfg.SystemTemplate == "" {
 		t.Errorf("agent config = %+v", cfg)
 	}
 	if name != "mini" {
@@ -237,7 +237,7 @@ func TestBuildConfigOverridesStillStack(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := agent.ConfigFromMap(sub(merged, "agent"))
-	if cfg.Mode != "yolo" || cfg.ContextWindow != 32768 || cfg.SystemTemplate == "" {
+	if cfg.Mode.Get() != "yolo" || cfg.ContextWindow != 32768 || cfg.SystemTemplate == "" {
 		t.Errorf("agent config = %+v", cfg)
 	}
 }
@@ -252,7 +252,7 @@ func TestBuildConfigCLIFlagsWin(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := agent.ConfigFromMap(sub(merged, "agent"))
-	if cfg.Mode != "yolo" {
+	if cfg.Mode.Get() != "yolo" {
 		t.Errorf("agent = %+v", cfg)
 	}
 	if str(sub(merged, "model"), "model_name") != "chosen" || str(sub(merged, "model"), "base_url") != "http://sushi:1234" {
@@ -1099,7 +1099,7 @@ func TestSettingsPaneSaveReachesNewSessions(t *testing.T) {
 	r := windowRun(t)
 	var gui ui.GUIOptions
 	r.windowInto(&gui, nil, ui.NewLogTarget(io.Discard))
-	if mode := agent.ConfigFromMap(sub(r.configs(), "agent")).Mode; mode != "confirm" {
+	if mode := agent.ConfigFromMap(sub(r.configs(), "agent")).Mode.Get(); mode != "confirm" {
 		t.Fatalf("mode before save = %q, want the shipped confirm", mode)
 	}
 	err := gui.SettingsEdits.SaveSettings("", map[string]string{
@@ -1109,7 +1109,7 @@ func TestSettingsPaneSaveReachesNewSessions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SaveSettings: %v", err)
 	}
-	if mode := agent.ConfigFromMap(sub(r.configs(), "agent")).Mode; mode != "yolo" {
+	if mode := agent.ConfigFromMap(sub(r.configs(), "agent")).Mode.Get(); mode != "yolo" {
 		t.Errorf("mode after save = %q, want yolo", mode)
 	}
 	if got := model.DefaultGate.Limit(); got != 1 {
@@ -1120,7 +1120,7 @@ func TestSettingsPaneSaveReachesNewSessions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("opening the second session: %v", err)
 	}
-	if second.Cfg == nil || second.Cfg.Mode != "yolo" {
+	if second.Cfg == nil || second.Cfg.Mode.Get() != "yolo" {
 		t.Errorf("the second session's mode = %v, want yolo", second.Cfg)
 	}
 	if second.Closer != nil {

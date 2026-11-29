@@ -208,8 +208,9 @@ func TestResumeBaselineIsTheStoredPrompt(t *testing.T) {
 	if len(base) != 1 {
 		t.Fatalf("baseline = %v", base)
 	}
-	if base["kept"] != "the description from last session & before" {
-		t.Errorf("baseline not unescaped/parsed: %q", base["kept"])
+	kept, ok := base["kept"]
+	if !ok || kept.Description != "the description from last session & before" || kept.Path != "/old/kept/SKILL.md" || kept.Label != "user" {
+		t.Errorf("baseline not unescaped/parsed with location and origin: %+v", kept)
 	}
 	// Diffing that against disk must surface the reworded description...
 	d := skills.Diff(base, l.Skills)

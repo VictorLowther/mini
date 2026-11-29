@@ -163,3 +163,39 @@ func TestReadGrantDoesNotApproveTheRestOfTheBatch(t *testing.T) {
 		t.Errorf("the batch was announced %d times, want the prompt again after the grant:\n%s", got, h.out.String())
 	}
 }
+
+// A child's question is bubbled through the parent's hooks, which belong to the
+// parent's loop. Offering /a there would grant the parent a path it never asked
+// to read, while leaving the child's policy untouched.
+func TestBubbledQuestionCannotGrantTheParent(t *testing.T) {
+	work, elsewhere := t.TempDir(), t.TempDir()
+	target := filepath.Join(elsewhere, "notes.txt")
+	if err := os.WriteFile(target, []byte("x\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	policy, err := model.NewPathPolicy(work, nil, nil, nil, "ask")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v, _ := policy.Check(target); v != model.PathAsk {
+		t.Fatalf("precondition: verdict = %v, want ask", v)
+	}
+	loop := &agent.Loop{Env: &env.Local{CWD: work}, Paths: policy}
+	h := newHarness(t, newConfig("confirm"), "/a\n", true)
+	ih, err := New(h.ui, newConfig("confirm"), loop)
+	if err != nil {
+		t.Fatal(err)
+	}
+	action := model.Action{Tool: model.ToolRead, Command: target, Args: map[string]any{"path": target}}
+	err = ih.BeforeExecute(context.Background(), []model.Action{action}, map[string]any{"bubbled": true})
+	if err == nil {
+		t.Fatal("a bubbled /a answer was accepted as a grant")
+	}
+	if got, _ := policy.Check(target); got == model.PathAllow {
+		t.Error("the parent's path policy was widened by a child's question")
+	}
+	if strings.Contains(h.out.String(), "/a allows this directory") {
+		// The prompt must not offer a key that cannot take effect.
+		t.Errorf("bubbled prompt offered a standing grant:\n%s", h.out.String())
+	}
+}

@@ -134,11 +134,9 @@ Each of these is argued in `docs/`; breaking one is a design change, not a bug f
 - **`api_key`, `MINI_*` and `*_TOKEN` never reach a child process** (`env`, which owns
   the scrub), and credentials are redacted in `mini config list`.
 - **Process-wide state is set up once, before any session exists, or not at all.**
-  `host.LoadGlobalEnv` is wrapped in a `sync.Once` for exactly this: it used to be called
-  from `buildRun`, which ran once per process, so mutating `os.Environ()` there was
-  harmless — now that assembly is callable N times, doing it per session races with
-  another session's shells snapshotting the environment. Apply that rule to anything
-  process-wide you add, not just the environment.
+  Process-wide state must be set up once, before any session exists, or not at all.
+  `host.LoadGlobalEnv` used to be the example: it was removed because no production
+  caller remained. Apply that rule to anything process-wide you add.
 
 ## Tests: how to add one without poisoning the suite
 

@@ -10,6 +10,7 @@ import (
 
 	"uuid"
 
+	"github.com/VictorLowther/mini/host"
 	"github.com/VictorLowther/mini/session"
 )
 
@@ -128,5 +129,40 @@ func TestSessionsGCSavesAndCollects(t *testing.T) {
 	cfg, _ := st.GCConfigFor()
 	if cfg.Keep != 2 || cfg.IdleDays != 5 {
 		t.Errorf("stored config = %+v, want keep 2 idle 5", cfg)
+	}
+}
+
+// A resume target is claimed before host.New runs the startup GC. Without the
+// reorder, an idle session outside Keep is deleted on the way in, and `mini -r`
+// then reports that no session exists.
+func TestClaimedResumeTargetSurvivesStartupGC(t *testing.T) {
+	dir := gcStore(t, []float64{60, 59, 58, 57})
+	t.Setenv("MINI_STATE_DIR", dir)
+	st, err := session.Open(filepath.Join(dir, "sessions.db"), filepath.Join(dir, "tcr"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	rows, err := st.List("", true, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The oldest row is the one the human asks to resume and the one the policy
+	// would otherwise collect.
+	target := rows[len(rows)-1].ID.String()
+	if err := host.ClaimResumeTarget(st, target); err != nil {
+		t.Fatal(err)
+	}
+	plan, err := st.RunGC(session.GCConfig{Keep: 1, IdleDays: 1}, host.ProcessAlive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tree := range plan.Sweep {
+		if tree.Root.String() == target {
+			t.Fatal("the startup GC collected the session being resumed")
+		}
+	}
+	if _, err := st.Get(rows[len(rows)-1].ID); err != nil {
+		t.Fatalf("the resume target is gone after GC: %v", err)
 	}
 }

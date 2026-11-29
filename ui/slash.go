@@ -36,7 +36,7 @@ func promptLine() string { return "> " }
 
 // slash applies the /y /c /u /h /m /remember /memory commands to one input line, the way
 // _prompt_and_handle_slash_commands does, and reports whether the caller must
-// re-prompt ("Already in <mode> mode."). cfg.Mode is updated in place.
+// re-prompt ("Already in <mode> mode."). cfg.Mode.Get() is updated in place.
 //
 // readMore supplies the /m multiline body. l is the session whose memory the memory
 // commands write; it is a parameter rather than a field because this function is the
@@ -46,7 +46,7 @@ func slash(ctx context.Context, cfg *agent.Config, l *agent.Loop, input string, 
 	case "/m":
 		return readMore(), false
 	case "/h":
-		fmt.Fprintf(out, "Current mode: %s\n%s\n", cfg.Mode, helpText)
+		fmt.Fprintf(out, "Current mode: %s\n%s\n", cfg.Mode.Get(), helpText)
 		return "", true
 	}
 	// The memory commands take an argument, so they are matched on their first word and
@@ -69,11 +69,11 @@ func slash(ctx context.Context, cfg *agent.Config, l *agent.Loop, input string, 
 	}
 
 	if target, ok := modeCommands[input]; ok {
-		if cfg.Mode == target {
-			fmt.Fprintf(out, "Already in %s mode.\n", cfg.Mode)
+		if cfg.Mode.Get() == target {
+			fmt.Fprintf(out, "Already in %s mode.\n", cfg.Mode.Get())
 			return "", true
 		}
-		cfg.Mode = target
+		cfg.Mode.Set(target)
 		fmt.Fprintf(out, "Switched to %s mode.\n", target)
 		return input, false
 	}

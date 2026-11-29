@@ -300,8 +300,8 @@ const (
 	// and the alternative is a card parsing the notice back apart - which would put the
 	// notice's format in a second package, exactly as with ReadCardKey.
 	SkillsUpdateNamesKey = "skills_update_names"
-	// SkillsUpdateSnapshotKey carries the descriptions the notice announced, name to
-	// description, so a later resume can seed its diff base from what the model has
+	// SkillsUpdateSnapshotKey carries the records the notice announced, name to
+	// description, path and origin, so a later resume can seed its diff base from what the model has
 	// actually been shown. The names list says which skills moved; this says what they
 	// said about themselves at the time, which is the only way to know not to say it
 	// again.

@@ -126,7 +126,7 @@ var settingsForm = []settingsFieldSpec{
 	{section: sectionBehaviour, key: "agent.max_consecutive_format_errors", label: "Format errors before handing over"},
 	{section: sectionBehaviour, key: "agent.confirm_exit", label: "Ask before quitting"},
 	{section: sectionCompaction, key: "agent.compact_enabled", label: "Compact automatically",
-		hint: "off still allows /compact"},
+		hint: "off still allows manual compaction"},
 	{section: sectionCompaction, key: "agent.context_window", label: "Context window", hint: "the server's own answer wins when it reports one"},
 	{section: sectionCompaction, key: "agent.compact_threshold_ratio", label: "Compact at fraction of window"},
 	{section: sectionCompaction, key: "agent.compact_keep_tokens", label: "Keep verbatim"},

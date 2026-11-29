@@ -2321,7 +2321,7 @@ func (v *guiView) refreshStatus() {
 	// therefore remembered on the shell, not on this view - a tab that set the
 	// string while hidden would count it as applied and never show it when the
 	// human finally selects it.
-	if title := "mini · " + g.cfg.Mode; g.sh.isCurrent(g) && title != g.sh.lastTitle {
+	if title := "mini · " + g.cfg.Mode.Get(); g.sh.isCurrent(g) && title != g.sh.lastTitle {
 		g.sh.lastTitle = title
 		v.win.SetTitle(title)
 	}

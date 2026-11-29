@@ -50,8 +50,8 @@ func TestModeMenuDrivesTheConfig(t *testing.T) {
 	if sh.selected() != g {
 		sh.selectTab(g)
 	}
-	if g.cfg.Mode != "confirm" {
-		t.Fatalf("fixture mode = %s", g.cfg.Mode)
+	if g.cfg.Mode.Get() != "confirm" {
+		t.Fatalf("fixture mode = %s", g.cfg.Mode.Get())
 	}
 	m := menuTree(sh)
 	ask := findItem(m, "Ask before running")
@@ -64,8 +64,8 @@ func TestModeMenuDrivesTheConfig(t *testing.T) {
 		t.Error("the checkmark does not start on the current mode")
 	}
 	run.Action()
-	if g.cfg.Mode != "yolo" {
-		t.Errorf("mode after the menu = %s, want yolo", g.cfg.Mode)
+	if g.cfg.Mode.Get() != "yolo" {
+		t.Errorf("mode after the menu = %s, want yolo", g.cfg.Mode.Get())
 	}
 	if got := transcriptText(g.v.root()); !strings.Contains(got, "Mode: yolo") {
 		t.Errorf("the switch was not reported to the human:\n%s", got)
@@ -79,9 +79,9 @@ func TestModeMenuDrivesTheConfig(t *testing.T) {
 	}
 	// Selecting the current mode is a no-op that says nothing, rather than a
 	// re-announcement of a fact the checkmark already shows.
-	before := g.cfg.Mode
+	before := g.cfg.Mode.Get()
 	findItem(m2, "Run without asking").Action()
-	if g.cfg.Mode != before || strings.Contains(transcriptText(g.v.root()), "Mode: yolo\nMode") {
+	if g.cfg.Mode.Get() != before || strings.Contains(transcriptText(g.v.root()), "Mode: yolo\nMode") {
 		t.Error("re-selecting the current mode made noise")
 	}
 }
@@ -133,7 +133,7 @@ func TestGUIInputNeverRunsACommand(t *testing.T) {
 		if !ans.Reject || ans.Text != word {
 			t.Errorf("%s produced %+v, want it delivered as the human's own text", word, ans)
 		}
-		if c.Mode != "confirm" {
+		if c.Mode.Get() != "confirm" {
 			t.Errorf("%s changed the mode", word)
 		}
 	}
