@@ -68,7 +68,7 @@ type mockup struct {
 // the layout changing under it; TestGUIMockupLeavesScrollbarGutter holds it.
 func newMockup() *mockup {
 	m := &mockup{cards: mockSamples()}
-	list := container.NewVBox()
+	list := container.New(cardStackLayout{})
 	for _, c := range m.cards {
 		list.Add(c.area)
 	}

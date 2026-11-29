@@ -2221,6 +2221,37 @@ func TestGUIAreaHeadersAndAlignment(t *testing.T) {
 	}
 }
 
+// TestGUICardGapsAreUniform pins the new rule: spacing the live turn once got
+// from a bare VBox now applies deliberately between every pair of cards.
+func TestGUICardGapsAreUniform(t *testing.T) {
+	test.NewApp()
+	if cardGap() != theme.Padding() {
+		t.Fatalf("gap = %v, want theme padding %v", cardGap(), theme.Padding())
+	}
+
+	live := newLiveArea()
+	live.setText("why", "out", true)
+	if len(live.box.Objects) != 2 {
+		t.Fatalf("live turn has %d cards, want thinking + output", len(live.box.Objects))
+	}
+	live.box.Resize(fyne.NewSize(300, live.box.MinSize().Height))
+	liveGap := live.box.Objects[1].Position().Y -
+		(live.box.Objects[0].Position().Y + live.box.Objects[0].Size().Height)
+
+	cards := blockCards(block{kind: "assistant", reasoning: "why", text: "out"}, true)
+	row := container.New(cardStackLayout{trailing: true}, cards...)
+	row.Resize(fyne.NewSize(300, row.MinSize().Height))
+	rowGap := cards[1].Position().Y - (cards[0].Position().Y + cards[0].Size().Height)
+
+	if liveGap != cardGap() || rowGap != cardGap() {
+		t.Errorf("gaps: live=%v committed=%v want %v", liveGap, rowGap, cardGap())
+	}
+	last := cards[len(cards)-1]
+	if tail := row.MinSize().Height - (last.Position().Y + last.Size().Height); tail != cardGap() {
+		t.Errorf("row's trailing gap = %v, want %v", tail, cardGap())
+	}
+}
+
 // TestGUIAreaTitleSitsInTheBorder pins the space-saving shape: the title is
 // painted over the bubble's top stroke on an opaque patch, and the body starts
 // where the title ends instead of below a header row of its own.

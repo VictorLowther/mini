@@ -476,17 +476,16 @@ func estimateBlockHeight(b block) float32 {
 		cards = 2
 	}
 	pad := theme.Padding()
-	return lines*theme.TextSize()*1.5 + cards*4*pad + 2*pad
+	return lines*theme.TextSize()*1.5 + cards*4*pad + cards*cardGap()
 }
 
-// newRow materializes one block exactly as appendBlock used to do eagerly:
-// its cards and the inter-block spacer, wrapped so the window has one object
-// per block.
+// newRow materializes one block as a row of cards, with the row owning the gap
+// after its last card so every adjacent pair in the transcript is equally spaced.
 func (v *guiView) newRow(i int) *fyne.Container {
 	b := v.shown(i)
 	cards := blockCards(b, v.gui.showReasoning())
 	v.attachCardActions(i, cards)
-	return container.NewVBox(append(cards, blockSpacer())...)
+	return container.New(cardStackLayout{trailing: true}, cards...)
 }
 
 // shown is the block as this view is painting it: collapsed, unless the human
@@ -1439,10 +1438,10 @@ func (v *guiView) rebuildPendingRow() {
 		cards = append(cards, blockCards(b, v.gui.showReasoning())...)
 	}
 	if v.pendingRow == nil {
-		v.pendingRow = container.NewVBox(append(cards, blockSpacer())...)
+		v.pendingRow = container.New(cardStackLayout{trailing: true}, cards...)
 		return
 	}
-	v.pendingRow.Objects = append(cards, blockSpacer())
+	v.pendingRow.Objects = cards
 	if v.pendingSeen {
 		v.pendingRow.Refresh()
 	}
@@ -1553,7 +1552,7 @@ func (v *guiView) streamChunk() {
 		// The streaming turn is the transcript's newest row - same scroll,
 		// same gutter, same tail the pinned view follows. It grows the
 		// scroll's content, never the viewport that holds it.
-		v.liveRow = container.NewVBox(v.live.box, blockSpacer())
+		v.liveRow = container.New(cardStackLayout{trailing: true}, v.live.box)
 		v.setLiveShown(v.winLast == len(v.committed))
 	}
 	v.live.setText(reasoning, content, g.showReasoning())
@@ -2263,12 +2262,55 @@ func mdBody(src string) fyne.CanvasObject {
 	return container.NewVBox(blocks...)
 }
 
-// blockSpacer is the blank row between transcript blocks, the GUI's form of
-// the separating row blockRows appends.
-func blockSpacer() fyne.CanvasObject {
-	s := widget.NewLabel(" ")
-	s.Importance = widget.LowImportance
-	return s
+// cardGap is the one vertical distance between any two transcript cards. Its
+// value is the theme padding the live turn's plain VBox happened to give
+// thinking and LLM output - that was never a rule, just the absence of a
+// spacer. Everywhere else paid for a label-height spacer as well, which is
+// what made the transcript uneven. The narrow gap is now deliberate and
+// universal.
+func cardGap() float32 { return theme.Padding() }
+
+// cardStackLayout stacks cards with exactly cardGap between them. A VBox adds
+// its own padding, and the old label-height spacer added a line on top of that
+// - which is why two cards inside one live turn sat close together while every
+// other pair of cards sat a whole line apart. There is no spacer widget now:
+// the gap is the layout's, so every row pays it the same way. trailing says
+// whether the row owns the gap after its last card. Committed and pending rows
+// do, because the next row starts after it; the live turn's inner box does not,
+// because its outer row owns that one.
+type cardStackLayout struct{ trailing bool }
+
+func (l cardStackLayout) MinSize(objs []fyne.CanvasObject) fyne.Size {
+	var h float32
+	cards := 0
+	for _, o := range objs {
+		if !o.Visible() {
+			continue
+		}
+		h += o.MinSize().Height
+		cards++
+	}
+	if cards == 0 {
+		return fyne.Size{}
+	}
+	gaps := cards - 1
+	if l.trailing {
+		gaps++
+	}
+	return fyne.NewSize(0, h+float32(gaps)*cardGap())
+}
+
+func (l cardStackLayout) Layout(objs []fyne.CanvasObject, s fyne.Size) {
+	y := float32(0)
+	for _, o := range objs {
+		if !o.Visible() {
+			continue
+		}
+		h := o.MinSize().Height
+		o.Resize(fyne.NewSize(s.Width, h))
+		o.Move(fyne.NewPos(0, y))
+		y += h + cardGap()
+	}
 }
 
 // liveArea is the streaming turn: a bordered area per kind ("thinking" and
@@ -2298,7 +2340,9 @@ type liveStream struct {
 }
 
 func newLiveArea() *liveArea {
-	return &liveArea{box: container.NewVBox()}
+	// No trailing gap here: the outer live row owns the one after the last
+	// streaming card, just as a committed row does.
+	return &liveArea{box: container.New(cardStackLayout{})}
 }
 
 // setText keeps both sections current; the string copies here are cheap, the
