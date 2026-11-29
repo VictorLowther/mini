@@ -134,7 +134,6 @@ Each of these is argued in `docs/`; breaking one is a design change, not a bug f
 - **`api_key`, `MINI_*` and `*_TOKEN` never reach a child process** (`env`, which owns
   the scrub), and credentials are redacted in `mini config list`.
 - **Process-wide state is set up once, before any session exists, or not at all.**
-  Process-wide state must be set up once, before any session exists, or not at all.
   `host.LoadGlobalEnv` used to be the example: it was removed because no production
   caller remained. Apply that rule to anything process-wide you add.
 
