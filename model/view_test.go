@@ -34,8 +34,11 @@ func TestViewStart(t *testing.T) {
 		// Two huge multibyte lines, then a small final line: the rune walk
 		// back lands mid-line-2 and the view starts at the next boundary.
 		data := []byte(strings.Repeat("日本語", 20000) + "\n" + strings.Repeat("日本語", 20000) + "\n" + "tail\n")
-		off, _ := ViewStart(data)
+		off, elided := ViewStart(data)
 		view := string(data[off:])
+		if elided != 2 {
+			t.Errorf("elided = %d, want 2 lines before the rune-bound view", elided)
+		}
 		if utf8.RuneCountInString(view) > MaxViewChars {
 			t.Errorf("view is %d runes, want <= %d", utf8.RuneCountInString(view), MaxViewChars)
 		}
@@ -48,13 +51,27 @@ func TestViewStart(t *testing.T) {
 	})
 	t.Run("char bound with no newline after keeps the rune window", func(t *testing.T) {
 		data := []byte(strings.Repeat("é", 30000)) // no trailing newline
-		off, _ := ViewStart(data)
+		off, elided := ViewStart(data)
 		view := string(data[off:])
+		// The view starts inside the one unterminated line, so that line's
+		// front was elided even though no newline precedes the offset.
+		if elided != 1 {
+			t.Errorf("elided = %d, want 1 partially shown line", elided)
+		}
 		if utf8.RuneCountInString(view) > MaxViewChars || !utf8.ValidString(view) {
 			t.Errorf("view = %d runes valid=%v", utf8.RuneCountInString(view), utf8.ValidString(view))
 		}
 		if off == 0 {
 			t.Error("30 000-rune single line must not pass unelided")
+		}
+	})
+	t.Run("unterminated final line counts toward the line bound", func(t *testing.T) {
+		data := []byte(strings.Repeat("0123456789\n", MaxViewLines) + "tail")
+		off, elided := ViewStart(data)
+		want := strings.Repeat("0123456789\n", MaxViewLines-1) + "tail"
+		if elided != 1 || string(data[off:]) != want {
+			t.Errorf("ViewStart = (%d, %d), want 1 elided and the last %d lines",
+				off, elided, MaxViewLines)
 		}
 	})
 }

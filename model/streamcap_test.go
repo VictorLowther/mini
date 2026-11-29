@@ -69,6 +69,26 @@ func TestStreamIsCappedPerCallAndNotRetried(t *testing.T) {
 	}
 }
 
+// A small context window makes the applied line cap far smaller than
+// maxLineBytes. The refusal has to name the cap that was actually in force,
+// or the reader goes looking for a limit that did not apply.
+func TestSSELineCapErrorNamesTheSmallCap(t *testing.T) {
+	s := &Sushi{ContextWindow: 2}
+	limit := s.maxResponseBytes()
+	// The scanner can hand back a whole oversized token when it arrives in
+	// one read, so exceed its initial buffer to make the line cap bite.
+	line := "data: " + strings.Repeat("x", 70<<10)
+	_, err := readStream(strings.NewReader(line+"\n"), nil, limit)
+	var api *APIError
+	if !errors.As(err, &api) {
+		t.Fatalf("err = %v, want *APIError", err)
+	}
+	want := "SSE line exceeded " + humanBytes(limit)
+	if api.Message != want {
+		t.Errorf("message = %q, want %q", api.Message, want)
+	}
+}
+
 // The ceiling has to sit far enough above real traffic that it never fires on a
 // legitimate completion.
 func TestLegitimateStreamsPassTheCeiling(t *testing.T) {

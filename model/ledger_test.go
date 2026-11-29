@@ -3,6 +3,7 @@ package model
 import (
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 // TestCoerceRepairsRatherThanRejects is the regression gate for the rule that a
@@ -46,6 +47,25 @@ func TestCoerceReportsTheWordTheModelUsed(t *testing.T) {
 	}
 	if len(notes) == 0 || !strings.Contains(notes[0], `"wip-ish"`) {
 		t.Fatalf("notes = %v, want one naming the rejected status", notes)
+	}
+}
+
+// A condition cut at the byte bound must not leave half a rune in the map the
+// model reads back. The Japanese rune here straddles the bound; the cut backs
+// off to its start instead.
+func TestCoerceTruncatesConditionAtRuneBoundary(t *testing.T) {
+	l := Ledger{Condition: strings.Repeat("a", LedgerMaxCondition-1) + "日本語" + "tail"}
+	notes := l.Coerce()
+	want := strings.Repeat("a", LedgerMaxCondition-1)
+	if l.Condition != want {
+		t.Errorf("condition is %d bytes, want %d bytes ending at a rune start",
+			len(l.Condition), len(want))
+	}
+	if !utf8.ValidString(l.Condition) {
+		t.Error("Coerce left an invalid UTF-8 condition")
+	}
+	if len(notes) != 1 || !strings.Contains(notes[0], "condition truncated") {
+		t.Errorf("notes = %v, want the truncation reported", notes)
 	}
 }
 

@@ -98,18 +98,6 @@ func SubagentTools() ToolSet {
 	return set
 }
 
-// toolsForKind picks the set by session kind. The kind strings are defined in
-// `session`, which imports this package, so the comparison is against the literal
-// here rather than an imported constant - the dependency only ever points one way,
-// and a caller that already knows its ToolSet should pass it instead of routing
-// through a string.
-func toolsForKind(kind string) ToolSet {
-	if kind == "subagent" {
-		return SubagentTools()
-	}
-	return TopLevelTools()
-}
-
 // schemas is rendering one: the `tools` array of the request body.
 func (t ToolSet) schemas() []any {
 	if len(t) == 0 {

@@ -30,12 +30,17 @@ const (
 // most MaxViewChars runes aligned to the next line boundary — and how many
 // lines come before it. A whole file that fits both bounds gives offset 0.
 func ViewStart(data []byte) (offset int, elidedLines int) {
-	if nl := bytes.Count(data, []byte{'\n'}); nl > MaxViewLines {
-		// Keep the last MaxViewLines newline-terminated lines: advance past
-		// the newline that closes the last elided line.
-		elidedLines = nl - MaxViewLines
+	// A final line with no trailing newline is still a line: a file of 100
+	// terminated lines plus an unfinished 101st has to elide one, not zero.
+	lines := bytes.Count(data, []byte{'\n'})
+	if len(data) > 0 && data[len(data)-1] != '\n' {
+		lines++
+	}
+	if lines > MaxViewLines {
+		// Keep the last MaxViewLines lines: advance past the newline that
+		// closes the last elided line.
 		at := 0
-		for i := elidedLines; i > 0; i-- {
+		for i := lines - MaxViewLines; i > 0; i-- {
 			at += bytes.IndexByte(data[at:], '\n') + 1
 		}
 		offset = at
@@ -54,6 +59,13 @@ func ViewStart(data []byte) (offset int, elidedLines int) {
 		if i := bytes.IndexByte(data[offset:], '\n'); i >= 0 {
 			offset += i + 1
 		}
+	}
+	// Either bound may have moved offset, so the elided count comes from the
+	// final offset, not from the line bound alone. A view that starts partway
+	// into a line has elided the front of that line as well.
+	elidedLines = bytes.Count(data[:offset], []byte{'\n'})
+	if offset > 0 && data[offset-1] != '\n' {
+		elidedLines++
 	}
 	return offset, elidedLines
 }

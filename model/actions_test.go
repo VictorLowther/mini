@@ -27,6 +27,32 @@ func parseOne(t *testing.T, arguments string) Action {
 	return actions[0]
 }
 
+// A server may omit tool-call ids; answer slots still need a key for every
+// call. The synthesized ids come from the loop index, so two id-less calls in
+// one turn cannot collapse onto the same slot.
+func TestIdlessToolCallsGetDistinctIds(t *testing.T) {
+	call := func(command string) map[string]any {
+		return map[string]any{"function": map[string]any{
+			"name": "bash", "arguments": `{"command":"` + command + `"}`,
+		}}
+	}
+	actions, err := parseToolCallActions(
+		[]map[string]any{call("one"), call("two")},
+		"{{ .error }}", TopLevelTools(), map[string]any{"finish_reason": "tool_calls"})
+	if err != nil {
+		t.Fatalf("id-less tool calls were rejected: %v", err)
+	}
+	if len(actions) != 2 {
+		t.Fatalf("actions = %d, want 2", len(actions))
+	}
+	if actions[0].ToolCallID == "" || actions[1].ToolCallID == "" {
+		t.Fatalf("synthesized ids are empty: %+v", actions)
+	}
+	if actions[0].ToolCallID == actions[1].ToolCallID {
+		t.Errorf("both id-less calls got %q", actions[0].ToolCallID)
+	}
+}
+
 // The optional parameters are permissive by design: a value the parser cannot
 // make sense of means "the model did not ask", never a rejected call. A job that
 // failed to start because a number was quoted is strictly worse than one that

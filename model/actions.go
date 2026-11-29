@@ -87,11 +87,18 @@ func parseToolCallActions(toolCalls []map[string]any, errTemplate string, allowe
 		return nil, formatError(errTemplate, "No tool calls found in the response. Every response must either include at least one tool call or be a final answer without one.", false, ctx)
 	}
 	actions := make([]Action, 0, len(toolCalls))
-	for _, tc := range toolCalls {
+	// A server's tool-call id is transient, but it is the only key answer slots
+	// have. When a server omits one, the loop index gives every call in this
+	// turn a stable, distinct id, so the observations still pair with their
+	// calls on the way back through ActionsToMessages.
+	for i, tc := range toolCalls {
 		fn, _ := tc["function"].(map[string]any)
 		name, _ := fn["name"].(string)
 		rawArgs, _ := fn["arguments"].(string)
 		id, _ := tc["id"].(string)
+		if id == "" {
+			id = fmt.Sprintf("mini_generated_%d", i)
+		}
 
 		var errMsgs []string
 		var args map[string]any

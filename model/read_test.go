@@ -161,6 +161,26 @@ func TestReadFileLines(t *testing.T) {
 // re-encoding. What the model is shown here is what grep -n and sed will match, and
 // that equivalence is the reason the harness has no line-number prefix at all
 // (docs/read-tool-survey.md §8, item 2).
+// A head read never consults the tail ring, so a large `from` paired with a
+// large `count` must still return its window without sizing an allocation
+// only tail reads use. The body bound keeps the answer small.
+func TestLargeFromReadWorksWithoutTheTailRing(t *testing.T) {
+	content := lines(2000)
+	res, err := ReadFile(write(t, "large-from.txt", content),
+		ReadRequest{From: 1500, Count: 5_000_000})
+	if err != nil {
+		t.Fatalf("large from read: %v", err)
+	}
+	if res.From != 1500 || res.To != 2000 || res.TotalLines != 2000 {
+		t.Errorf("window = %d-%d of %d lines, want 1500-2000 of 2000",
+			res.From, res.To, res.TotalLines)
+	}
+	want := content[strings.Index(content, "line 1500\n"):]
+	if res.Text != want {
+		t.Errorf("large from read returned %d bytes, want %d", len(res.Text), len(want))
+	}
+}
+
 func TestReadFileBodyIsByteExact(t *testing.T) {
 	tests := []struct {
 		name    string
