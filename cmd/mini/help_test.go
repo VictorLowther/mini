@@ -176,7 +176,6 @@ func TestSettingsTopicCoversEveryShippedKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	keys := 0
-	noteless := 0
 	for section, body := range merged {
 		m, ok := body.(map[string]any)
 		if !ok {
@@ -188,16 +187,34 @@ func TestSettingsTopicCoversEveryShippedKey(t *testing.T) {
 			if !strings.Contains(got, name+" =") {
 				t.Errorf("%s ships a default but is not in the settings reference", name)
 			}
-			// Count keys with no note so the day the comment walk breaks, the
-			// reference becoming a bare list is a failure and not a quiet
-			// degradation.
-			if !strings.Contains(got, "\n        ") {
-				noteless++
-			}
 		}
 	}
 	if keys < 15 {
 		t.Fatalf("found only %d shipped settings across the sections — the walk or the file changed shape", keys)
+	}
+	// Every key needs its own note, not just one note somewhere in the output.
+	lines := strings.Split(got, "\n")
+	for i, line := range lines {
+		if !strings.HasPrefix(line, "  ") || strings.HasPrefix(line, "        ") ||
+			!strings.Contains(line, " = ") {
+			continue
+		}
+		name := strings.TrimSpace(strings.SplitN(line, " = ", 2)[0])
+		// A heading is not an explanation: require enough prose to say what the
+		// key controls and what its special values mean. The shortest shipped
+		// note is well over this, so this catches degradation, not style.
+		noted := 0
+		for _, next := range lines[i+1:] {
+			if strings.HasPrefix(next, "  ") && !strings.HasPrefix(next, "        ") {
+				break // the next key; this one's note is over
+			}
+			if strings.HasPrefix(next, "        ") {
+				noted += len(strings.TrimSpace(next))
+			}
+		}
+		if noted < 100 {
+			t.Errorf("%s ships a default but has only %d characters of explanation", name, noted)
+		}
 	}
 	if !strings.Contains(got, "agent.mode") || !strings.Contains(got, "model.base_url") {
 		t.Error("the settings reference is missing the keys people ask about first")
@@ -206,6 +223,27 @@ func TestSettingsTopicCoversEveryShippedKey(t *testing.T) {
 	for _, want := range []string{"Precedence, highest first", "mini config set", "append-only"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("the settings reference lost %q", want)
+		}
+	}
+}
+
+// TestHelpNeedsNoDesignDocs is the drift guard for the promise that `mini help` is
+// the user's documentation. A reader should not be sent to a survey, a design doc or
+// an implementation file to learn what a setting or a topic means.
+func TestHelpNeedsNoDesignDocs(t *testing.T) {
+	for _, topic := range topics() {
+		for _, line := range strings.Split(topic.Body, "\n") {
+			// A setting's rendered value is data, not prose: the shipped system
+			// prompt legitimately shows a path like src/main.go in an example.
+			if strings.HasPrefix(line, "  ") && strings.Contains(line, " = ") {
+				continue
+			}
+			for _, pointer := range []string{"docs/", "§", ".go", "survey", "the rest is in"} {
+				if strings.Contains(line, pointer) {
+					t.Errorf("help topic %q sends the reader to %q instead of explaining itself: %s",
+						topic.Name, pointer, strings.TrimSpace(line))
+				}
+			}
 		}
 	}
 }

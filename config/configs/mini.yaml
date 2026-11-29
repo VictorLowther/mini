@@ -7,27 +7,29 @@ agent:
   # operating system's (each call is a process, a result file and the fds
   # between them). Lower it to 1 to get the old serial loop back - the same
   # transcript either way - and a negative value starts the whole batch at once.
-  # 0 still means "fall back to agent.DefaultMaxParallelCalls", kept as an
-  # accepted value for anyone who writes it; this file is the source of defaults,
-  # so the number says 256 (see docs/config-inventory.md §11.3 and §8.7).
+  # 0 still means "fall back to the built-in limit", kept as an accepted value for
+  # anyone who writes it. This file is the source of defaults, so the number says
+  # 256 rather than hiding the limit in a Go constant.
   max_parallel_calls: 256
-  # Compaction (docs/compaction-research.md §4): the live context is
+  # Compaction: the live context is
   # append-only; near the trigger the loop asks the model to checkpoint its
   # own conversation in one cache-reading side-query, and the projected
   # context restarts at [prompt plumbing + summary + compact_keep_tokens of
   # verbatim tail]. context_window is the LOCAL answer for what the server
   # runs: a run first asks the server itself (GET /v1/models, the OpenAI model
   # list) for this model's context, then falls back to this number, then to
-  # model.DefaultContextWindow. Set it to the YaRN-extended extent when you
+  # built-in 262144 fallback. Set it to the YaRN-extended extent when you
   # serve beyond native on a server that does not report one. To compact
   # earlier than the window the server reports - the model-quality lever, since
   # attention degrades past the native extent - use compact_threshold_ratio;
   # to stop automatic compaction altogether use compact_enabled: false (manual
   # /compact still works). 0 here means only "no local opinion".
   context_window: 262144
-  # The fraction of the window at which a run is allowed to summarize itself. It
-  # is not 1.0 on purpose: the summary is itself a model call, and a session that
-  # reaches the edge before asking has no room left for the answer.
+  # The fraction of the window at which a run is allowed to summarize itself.
+  # Valid values are above 0 and at most 1; anything else is treated as 0.9 when
+  # the trigger is computed, while `mini config list` still shows what you wrote.
+  # It is not 1.0 on purpose: the summary is itself a model call, and a session
+  # that reaches the edge before asking has no room left for the answer.
   compact_threshold_ratio: 0.9
   # How much of the recent conversation survives a compaction verbatim. Older
   # turns become the summary; this much stays as it was written, which is the
@@ -43,17 +45,15 @@ agent:
   # the latency of the turn that loses it.
   compact_enabled: true
   # Extra directories to scan for skills, beyond the `.agents/skills` convention at
-  # project and user scope and mini's own state directories (see
-  # docs/skills-memory-survey.md §7.3.1). `~` is expanded, a relative entry resolves
-  # against the working directory, and a directory that does not exist is not a
-  # problem: it contributes no skills, and a missing skills root never stops a
-  # session from starting.
+  # project and user scope and mini's own state directories. `~` is expanded, and
+  # a relative entry resolves against the working directory. A missing directory
+  # contributes no skills and never stops a session from starting.
   skill_dirs: []
 
   # How long a learned skill may go unread and unedited before the disuse sweep
-  # renames it into the skills-archived/ sibling of the root it came from
-  # (docs/skills-memory-survey.md §7.10 Rule 3). Days; qwen's number. 0 or negative
-  # turns the sweep off, which is also what a host with no store open gets. Nothing
+  # renames it into the skills-archived/ sibling of the root it came from. The
+  # number is in days. 0 or negative turns the sweep off, which is also what a host
+  # with no store open gets. Nothing
   # is ever deleted, and a skill with the mini-learned marker is the only thing the
   # sweep may touch: a file you dropped in one of those directories yourself is left
   # where you put it.
@@ -61,6 +61,8 @@ agent:
   # The instructions every session opens with. Rendered once, at Run, and a
   # resumed session replays the copy the store kept, so an upgrade that changes
   # this does not silently rewrite the middle of a conversation someone is having.
+  # The value below is the whole prompt; `{{ .tool_list }}`, `{{.skill_list}}` and
+  # `{{.instruction_files}}` are filled in from the session at render time.
   system_template: |
     You are a helpful assistant that works problems out on a computer, with a
     human who set the destination and is available to be asked.
@@ -362,9 +364,8 @@ agent:
   # Two limits no matcher can remove: an entry authorizes the program, not the
   # files a glob or brace expansion later fans out to, and a whitelisted program
   # that execs its own arguments (find -exec, xargs, awk system(), python -c) is
-  # authorized to do exactly that. Valid values for mode are human, confirm, yolo;
-  # any other value is rejected at startup rather than silently disabling prompts.
-  # See docs/whitelist-gate-hardening.md before changing this semantics.
+  # authorized to do exactly that. Those limits are part of what a whitelist means:
+  # a matching pattern never widens the authority of the command it matched.
   # Shipped as an explicit empty list. An absent key and an empty list are the
   # same answer to the code -- nothing skips confirmation -- but only one of
   # them is legible to a reader, and this is the setting whose default is "ask a
@@ -385,6 +386,10 @@ agent:
   # `allow: [~/.aws/config]` reads that one file and nothing else in the directory.
   # read_allow can also add a root outside the workspace; read_deny always wins.
   read_allow: []
+  # The mirror of read_allow: paths the `read` tool must refuse even when another
+  # rule allows them. The same path forms and symlink resolution apply, and an
+  # empty list refuses nothing on its own. Only a read_allow entry nested inside
+  # one of these paths reopens a file under it.
   read_deny: []
   # What `read` does with a file in none of the above. ask prompts in confirm mode
   # and is silent in yolo and human mode; deny refuses it outright. A mode value
@@ -408,13 +413,16 @@ agent:
   # question either way, since there is no terminal to answer in.
   confirm_exit: true
 environment:
-  # Seconds one command may run before it is killed. 0 here would mean
-  # env.DefaultTimeout and a negative value means no deadline, which is what a
-  # detached background job gets; the number is spelled out so the limit is
-  # visible in the file that sets it rather than in a constant elsewhere.
+  # Seconds one command may run before it is killed. 0 means the built-in default
+  # of 30 seconds, the number shown here; a negative value means no deadline,
+  # which is what a detached background job gets. The number is spelled out so
+  # the limit is visible in the file that sets it rather than in a constant.
   timeout: 30
-  # cwd is absent on purpose: empty means "the directory the session was opened
-  # in", which is a fact about the run and not a default mini could ship.
+  # Extra variables handed to every command the model runs, on top of the process
+  # environment. A value here replaces one inherited under the same name. Names
+  # starting with MINI_ are stripped from both sources so a setting cannot leak
+  # into a shell. cwd is absent on purpose: empty means "the directory the session
+  # was opened in", which is a fact about the run and not a default mini could ship.
   env:
     PAGER: cat
     MANPAGER: cat
@@ -429,14 +437,14 @@ environment:
     LANG: C
 model:
   # Which server to talk to when nothing else says. This is a default and not a
-  # lock: the embedded file sits at the bottom of the precedence chain
-  # (docs/config-inventory.md §10), so a flag, an environment variable or a
-  # stored setting all outrank it, and `-m`/`--url` remain the per-run override.
+  # lock: the embedded file sits at the bottom of the precedence chain, so a flag,
+  # an environment variable or a stored setting all outrank it, and `-m`/`--url`
+  # remain the per-run override.
   #
   # model_name is deliberately absent. An unset model is not a missing default,
-  # it is the signal that opens the first-run setup pane -- needsFirstTimeSetup
-  # asks exactly that question -- so shipping a name would mean no fresh install
-  # ever gets asked what it wants to talk to. api_key is absent for a louder
+  # it is the signal that opens the first-run setup pane, which asks exactly what
+  # model to talk to -- so shipping a name would mean no fresh install ever gets
+  # asked. api_key is absent for a louder
   # reason: it is a credential, and this file is embedded in a distributed
   # binary. Neither belongs in a default.
   base_url: http://127.0.0.1:1234
@@ -444,10 +452,12 @@ model:
   # also what an absent key means; it is written down so the answer is legible in
   # the file rather than implied by its silence.
   max_tokens: 0
-  # How deep the model may think before answering. Empty means "do not ask for a
-  # depth at all", which is what a server that has no notion of one expects; it is
-  # written as an empty value rather than omitted because an omitted key and an
-  # empty one behave identically here, and only one of them shows up in this file.
+  # How deep the model may think before answering. The levels offered by --thinking
+  # are off, low, medium, high, xhigh and max; mini passes any other string to the
+  # server unchanged. Empty means "do not ask for a depth at all", which is what a
+  # server that has no notion of one expects; it is written as an empty value
+  # rather than omitted because an omitted key and an empty one behave identically
+  # here, and only one of them shows up in this file.
   reasoning_effort: ''
   # How many times one request is retried before the run admits the server is
   # not answering. Counted per call, so a long turn with several requests gets
@@ -458,17 +468,16 @@ model:
   # building its own client is not a bound. This entry exists even though a stored
   # setting can override it -- the ladder puts the shipped file last -- and it did
   # not used to, on the theory that a value here would freeze the preference out
-  # forever. That reason died with the precedence order (docs/config-inventory.md
-  # §1 and §11.4), and the omission then cost more than it saved: a default with
-  # no home anywhere but a Go constant nobody reads.
+  # forever. That reason no longer applies: the shipped file is the last tier, so
+  # a stored setting can always replace it. Leaving it out only hid the default
+  # in a Go constant nobody reads. Values below 1 are replaced by 4 at startup:
+  # a zero bound would close the gate instead of bounding requests.
   max_concurrent_requests: 4
-  # temperature and parallel_tool_calls are NOT here, and adding them would not
-  # be a no-op: both are sent only when the key is present at all
-  # (model/sushi.go), so a shipped value makes mini send a sampling temperature
-  # with every request and changes behaviour on servers that were choosing it
-  # for themselves. That is the boundary of "have a default for everything" --
-  # some settings' default is the absence. Same reasoning for pricing: a shipped
-  # price would be an invented one, and pricing is a property of an endpoint.
+  # The template for the tool result the model sees after a command finishes. It
+  # renders JSON for a finished, truncated or still-running call, including the
+  # output path so the model can read the whole result with `read` when it needs to.
+  # The value below is the whole template; its placeholders come from the tool
+  # call's own result record, not from the settings ladder.
   observation_template: |
     {{- if .output.pending -}}
     {
@@ -500,6 +509,11 @@ model:
       {{- if .output.exception_info }}, "exception_info": {{ .output.exception_info | tojson }}{{ end }}
     }
     {{- end -}}
+  # The text mini sends after a reply that is not a usable tool call. The shipped
+  # template asks for a shorter reply when the output limit cut the response off
+  # or the reply announced tool calls without any, and shows the tool-call shape
+  # for other malformed replies. The value below is the whole template; its
+  # placeholders come from the failed response.
   format_error_template: |
     {{- if or (eq .finish_reason "length") (and (eq .finish_reason "tool_calls") (not .has_tool_calls)) -}}
     Your previous response reached the output token limit (finish_reason={{.finish_reason}}) before you produced a tool call, so it was cut off. Respond more concisely and finish with the tool call your next step needs - or with the independent ones it needs, issued together, since they run at the same time (or with no tool call at all, if the task is already complete). If you need to think more, do so briefly.
@@ -523,5 +537,8 @@ model:
     the turn and gives the floor to the human, which is right when the work is
     finished and right when you have a question only they can settle.
     {{- end }}
+  # Extra fields intended for each chat-completion request. Mini does not read
+  # this block yet, so the shipped drop_params value has no effect; it names the
+  # extension point until there is a reader for it. Nothing here is sent today.
   model_kwargs:
     drop_params: true

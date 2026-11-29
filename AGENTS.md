@@ -218,6 +218,12 @@ settings key *is* a config path (`model.base_url` means the same string in the f
 database, `mini config set`, and the settings pane) — inventing a second vocabulary for
 a setting is the thing that was refused, so do not invent one.
 
+The comments in `config/configs/mini.yaml` are also the user-facing `mini help settings`
+reference: `config.SettingsGuide` lifts them verbatim. Each one has to say what a key
+controls, which values it accepts and what its special values mean without sending the
+reader to `docs/` or to an implementation file. `TestHelpNeedsNoDesignDocs` and the
+per-key note check in `TestSettingsTopicCoversEveryShippedKey` hold that line.
+
 ## Commit and comment style
 
 - Comments carry the *reason*, not the what. A package doc comment states the design and

@@ -255,8 +255,9 @@ things bash cannot do. A plan kept in a workspace file is project state, not ses
 state — it is not re-read after a restart, it is not what a compaction re-injects,
 and it is not something the window can render, because a shell command is a string
 to the harness. The map is stored on the session, survives every compaction whole
-and verbatim rather than paraphrased, and is visible to the human watching. See
-docs/polya-rewrite.md for why it is a map and not a todo list.
+and verbatim rather than paraphrased, and is visible to the human watching. It is
+a map rather than a to-do list because the route changes and whose move it is
+matters as much as what has been done.
 
 The list is one value with three renderings: the tools array in the request, the set
 of names the parser will accept, and the "Your tools" section of the system prompt.
@@ -295,7 +296,7 @@ mini looks for AGENTS.md and CLAUDE.md beside the code - from the git root down 
 directory the session started in, general first - and for the operator's own
 ~/.mini/AGENTS.md. If the repository has no agent-specific instruction file anywhere, the
 search also names its top-level documentation (README, CONTRIBUTING, BUILDING and a few
-peers, at the root only, never a docs/ crawl).
+peers, at the root only, never a recursive crawl of the documentation directory).
 
 The prompt lists those paths. It does not paste their contents.
 
@@ -459,7 +460,7 @@ human's skill always wins a shared name, so a learned skill that collides is hid
 reported rather than run.
 
 Session ▸ Promote moves one of the session's own project skills up to the general
-learned root, which is the step every other harness in the survey omits. It refuses
+learned root, which takes a skill out of a project's deletable subtree. It refuses
 rather than overwrite, and it refuses a move that would silently change which file wins
 a name inside the destination; a promotion that a human skill will still shadow by name
 goes ahead and says so, because precedence there is stable and blocking it would only
