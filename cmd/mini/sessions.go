@@ -82,8 +82,16 @@ func runSessionsCommand(args []string, stdout io.Writer) error {
 			return err
 		}
 		// The cascade removes the turns and tool_calls rows; Delete removes
-		// the result directory. A run still writing this session logs its
-		// next failed RecordMessage and carries on in memory; no lock.
+		// the result directory. Refuse exactly as host.Process.Deletable does
+		// when another live mini process holds the row: a stale stamp from a
+		// crashed holder is not a block, and this command stays non-interactive.
+		holder, err := store.Owner(sess.ID.String())
+		if err != nil {
+			return err
+		}
+		if holder != 0 && holder != os.Getpid() && host.ProcessAlive(holder) {
+			return fmt.Errorf("host: session %s is open in another mini process (pid %d); close it before deleting it", sess.ID, holder)
+		}
 		if err := store.Delete(sess.ID); err != nil {
 			return err
 		}

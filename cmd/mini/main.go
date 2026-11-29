@@ -80,27 +80,6 @@ func (s *stringList) Set(v string) error {
 	return nil
 }
 
-// optionalFloat distinguishes "flag not given" from "given as 0".
-type optionalFloat struct {
-	set bool
-	v   float64
-}
-
-func (o *optionalFloat) String() string {
-	if !o.set {
-		return ""
-	}
-	return fmt.Sprint(o.v)
-}
-func (o *optionalFloat) Set(v string) error {
-	_, err := fmt.Sscanf(v, "%g", &o.v)
-	if err != nil {
-		return err
-	}
-	o.set = true
-	return nil
-}
-
 type options struct {
 	task string
 	// goal is the destination the human states, and the only thing besides the
@@ -651,6 +630,23 @@ func (r *miniRun) saveSetup(p ui.SetupProvider) error {
 	return nil
 }
 
+// refreshConfig re-resolves the ladder after the settings pane saves, under
+// the same mutex saveSetup uses for its re-merge. Without it a global edit is
+// written to the table but every new tab in this window is built from the map
+// the process resolved at startup. The concurrency gate is process-wide too,
+// so it has to be re-applied from the same merged map.
+func (r *miniRun) refreshConfig() error {
+	r.cfgMu.Lock()
+	defer r.cfgMu.Unlock()
+	layers, err := resolveLayers(r.O, r.Store)
+	if err != nil {
+		return err
+	}
+	r.Layers, r.Configs = layers, layers.Merged()
+	applyConcurrency(r.O, r.Store, config.Sub(r.Configs, "model"))
+	return nil
+}
+
 // windowInto lays the window's own wiring over whatever options a caller is
 // assembling, and it is the only place that wiring is written. The window holds these
 // seams rather than the session that happened to carry them first, because any tab can
@@ -690,7 +686,7 @@ func (r *miniRun) windowInto(o *ui.GUIOptions, a fyne.App, logTarget *ui.LogTarg
 	// shipped defaults so the pane and mini.yaml cannot disagree about which settings
 	// exist, and the path box borrows the rule sessions already use to name a
 	// project, so a typed directory keys the same way a created session would.
-	o.SettingsEdits = settingsScope{store: r.Store}
+	o.SettingsEdits = settingsScope{store: r.Store, afterSave: r.refreshConfig}
 	o.SettingsSections = settingsSections()
 	o.ResolveProject = resolveProjectFor
 	// And what /export does: rebuild one session's trajectory from the store. The
@@ -1403,13 +1399,6 @@ func orUnset(s string) any {
 	return s
 }
 
-func floatOrUnset(o optionalFloat) any {
-	if !o.set {
-		return config.Unset
-	}
-	return o.v
-}
-
 func intOrUnset(i int) any {
 	if i == 0 {
 		return config.Unset
@@ -1492,10 +1481,10 @@ func applyConcurrency(o *options, store *session.Store, modelCfg map[string]any)
 // default: that would send whoever is debugging a bound to look in the wrong place,
 // which is the entire reason this function survived the merge.
 func concurrencySource(o *options, store *session.Store, limit int) string {
-	if specSetsKey(o, settingMaxConcurrentRequests) {
+	if specSetsValue(o, settingMaxConcurrentRequests, limit) {
 		return "command-line spec"
 	}
-	if specFileSetsKey(o, settingMaxConcurrentRequests) {
+	if specFileSetsValue(o, settingMaxConcurrentRequests, limit) {
 		return "named config file"
 	}
 	if store != nil {
@@ -1508,11 +1497,12 @@ func concurrencySource(o *options, store *session.Store, limit int) string {
 	return "shipped default"
 }
 
-// specFileSetsKey asks the same question of the file forms: `-c ./mine.yaml` is a
-// declared act, and the value it carries is not a default however quietly it arrived.
-// A spec that cannot be read is skipped rather than fatal -- buildConfig already had
-// its chance to refuse it, and this function is only ever explaining a number.
-func specFileSetsKey(o *options, path string) bool {
+// specFileSetsValue asks the same question of the file forms: `-c ./mine.yaml`
+// is a declared act, and the value it carries is not a default however quietly
+// it arrived. A spec that cannot be read is skipped rather than fatal --
+// buildConfig already had its chance to refuse it, and this function is only
+// ever explaining a number.
+func specFileSetsValue(o *options, path string, limit int) bool {
 	if o == nil {
 		return false
 	}
@@ -1524,24 +1514,32 @@ func specFileSetsKey(o *options, path string) bool {
 		if err != nil {
 			continue
 		}
-		if _, ok := lookupConfigPath(m, path); ok {
+		if config.Int(m, path, limit-1) == limit {
 			return true
 		}
 	}
 	return false
 }
 
-// specSetsKey reports whether a -c override named this config path, which is the
-// difference between "the machine's remembered bound" and "this script said one at
-// a time", and the log has to tell them apart for the same reason applyConcurrency
-// still exists at all.
-func specSetsKey(o *options, path string) bool {
+// specSetsValue reports whether a -c override both names this path and carries
+// the value that was applied. Crediting a spec by key name alone lied when the
+// value failed to parse: `max_concurrent_requests=nope` falls back to the
+// default, and the log then sent whoever was debugging the bound to a spec
+// that had no effect. Using limit-1 as the "not here" answer keeps a parse
+// failure from coincidentally matching the applied limit.
+func specSetsValue(o *options, path string, limit int) bool {
 	if o == nil {
 		return false
 	}
 	for _, spec := range o.configSpecs {
 		if key, _, cut := strings.Cut(spec, "="); cut && key == path {
-			return true
+			m, err := config.FromSpec(spec)
+			if err != nil {
+				continue
+			}
+			if config.Int(m, path, limit-1) == limit {
+				return true
+			}
 		}
 	}
 	return false
@@ -1699,7 +1697,7 @@ func runFirstTimeSetup(stdin *os.File, stdout io.Writer, store *session.Store) e
 		fmt.Fprintln(os.Stderr, "mini: no model configured. Run `mini config setup`, or pass -m/--model.")
 		return nil
 	}
-	return setupWizard(stdin, stdout, false, store)
+	return setupWizard(stdin, stdout, store)
 }
 
 // canPrompt is the whole question - is there a person on this file who could answer
@@ -1729,7 +1727,7 @@ func canPrompt(f *os.File) bool {
 	return !os.SameFile(fi, nfi)
 }
 
-func setupWizard(stdin *os.File, stdout io.Writer, force bool, store *session.Store) error {
+func setupWizard(stdin *os.File, stdout io.Writer, store *session.Store) error {
 	path := config.SessionDB()
 	in := bufio.NewReader(stdin)
 	// remembered answers come from the store now, and a failed read is simply "no

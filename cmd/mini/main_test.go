@@ -1038,3 +1038,121 @@ func TestReopenWithIsTheOpenSubagentsInStripOrder(t *testing.T) {
 		t.Errorf("reopenWith on a childless id = %v, want empty", none)
 	}
 }
+
+// TestConfigOnlyNamesRealSettings keeps the CLI's key vocabulary closed. A
+// mis-capitalised key used to be accepted verbatim: the write did nothing and
+// `get` printed the value unredacted, because redaction matches the canonical
+// `model.api_key` and not `MODEL.API_KEY` (finding 15).
+func TestConfigOnlyNamesRealSettings(t *testing.T) {
+	miniEnv(t)
+	devnull, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer devnull.Close()
+
+	run := func(args ...string) (string, error) {
+		t.Helper()
+		var out bytes.Buffer
+		err := runConfigCommand(args, devnull, &out)
+		return out.String(), err
+	}
+	if key, err := settingKey("  MODEL.API_KEY  "); err != nil || key != "model.api_key" {
+		t.Fatalf("settingKey(MODEL.API_KEY) = %q, %v; want the canonical secret key", key, err)
+	}
+	if _, err := run("set", "MODEL.API_KEY", "sekret"); err != nil {
+		t.Fatalf("set MODEL.API_KEY: %v", err)
+	}
+	got, err := run("get", "MODEL.API_KEY")
+	if err != nil {
+		t.Fatalf("get MODEL.API_KEY: %v", err)
+	}
+	if strings.Contains(got, "sekret") || !strings.Contains(got, "(set, 6 characters)") {
+		t.Errorf("get through the alias printed %q; the credential must stay redacted", got)
+	}
+	for _, args := range [][]string{{"set", "foo.bar", "1"}, {"get", "foo.bar"}, {"unset", "foo.bar"}} {
+		if _, err := run(args...); err == nil {
+			t.Errorf("mini config %v accepted an invented key", args)
+		}
+	}
+	listing, err := run("list")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(listing, "foo.bar") {
+		t.Errorf("an invented key reached the settings table:\n%s", listing)
+	}
+}
+
+// TestSettingsPaneSaveReachesNewSessions is finding 35: a global setting saved
+// in the window used to land in the table while the run kept serving new tabs
+// from the map it resolved at startup. The save seam is the one windowInto
+// hands to the settings pane, and the second session is opened in-process.
+func TestSettingsPaneSaveReachesNewSessions(t *testing.T) {
+	miniEnv(t)
+	srv := fixtureServer(t)
+	defer srv.Close()
+	t.Setenv("MINI_MODEL_NAME", "test-model")
+	t.Setenv("MINI_BASE_URL", srv.URL)
+	t.Cleanup(func() { model.DefaultGate.SetLimit(model.DefaultMaxConcurrentRequests) })
+
+	r := windowRun(t)
+	var gui ui.GUIOptions
+	r.windowInto(&gui, nil, ui.NewLogTarget(io.Discard))
+	if mode := agent.ConfigFromMap(sub(r.configs(), "agent")).Mode; mode != "confirm" {
+		t.Fatalf("mode before save = %q, want the shipped confirm", mode)
+	}
+	err := gui.SettingsEdits.SaveSettings("", map[string]string{
+		"agent.mode":                    "yolo",
+		"model.max_concurrent_requests": "1",
+	}, nil)
+	if err != nil {
+		t.Fatalf("SaveSettings: %v", err)
+	}
+	if mode := agent.ConfigFromMap(sub(r.configs(), "agent")).Mode; mode != "yolo" {
+		t.Errorf("mode after save = %q, want yolo", mode)
+	}
+	if got := model.DefaultGate.Limit(); got != 1 {
+		t.Errorf("concurrency gate = %d after saving 1", got)
+	}
+
+	second, err := r.openSibling(t.TempDir())
+	if err != nil {
+		t.Fatalf("opening the second session: %v", err)
+	}
+	if second.Cfg == nil || second.Cfg.Mode != "yolo" {
+		t.Errorf("the second session's mode = %v, want yolo", second.Cfg)
+	}
+	if second.Closer != nil {
+		defer func() { _ = second.Closer() }()
+	}
+}
+
+// TestConcurrencySourceNeedsTheParsedSpecValue stops a -c spec from taking
+// credit for a limit it never supplied. "nope" cannot be parsed as an int, so
+// config.Int falls back to the shipped default; the log must not claim the
+// command-line spec set that default (finding 47).
+func TestConcurrencySourceNeedsTheParsedSpecValue(t *testing.T) {
+	o, err := parseFlags([]string{"-c", "model.max_concurrent_requests=nope"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	merged, _, err := buildConfig(o, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	limit := config.Int(sub(merged, "model"), settingMaxConcurrentRequests, model.DefaultMaxConcurrentRequests)
+	if limit != model.DefaultMaxConcurrentRequests {
+		t.Fatalf("unparseable spec set the limit to %d, want the shipped default", limit)
+	}
+	if got := concurrencySource(o, nil, limit); got != "shipped default" {
+		t.Errorf("source = %q, want the shipped default to claim its own value", got)
+	}
+	valid, err := parseFlags([]string{"-c", "model.max_concurrent_requests=2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := concurrencySource(valid, nil, 2); got != "command-line spec" {
+		t.Errorf("source = %q, want a parsed spec to claim its value", got)
+	}
+}

@@ -5,10 +5,13 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/VictorLowther/mini/config"
 	"github.com/VictorLowther/mini/model"
+	"github.com/VictorLowther/mini/session"
 	"github.com/VictorLowther/mini/ui"
 )
 
@@ -276,12 +279,105 @@ func TestMigrationDoesNotOverwriteAChosenSetting(t *testing.T) {
 	if err := r.Store.SetSettingValues(map[string]string{"model.model_name": "chosen/pane"}); err != nil {
 		t.Fatal(err)
 	}
-	// A second migration -- a restart, a re-entry -- must leave the choice alone.
+	// The first migration renamed the file away, so re-running it without a new
+	// .env would never reach the "already remembered" branch. A newly written
+	// file with the opposite answer is the case that would roll the pane back.
+	if err := os.WriteFile(filepath.Join(cfgDir, ".env"), []byte("MINI_MODEL_NAME=from-new-file\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if err := migrateDotEnv(r.Store); err != nil {
 		t.Fatal(err)
 	}
 	got, _ := r.Store.AllSettings()
 	if got["model.model_name"] != "chosen/pane" {
 		t.Errorf("model.model_name = %q, want the remembered choice to survive the migration", got["model.model_name"])
+	}
+}
+
+// TestConcurrentFirstStartsShareStateDirAndKeepChosenSetting is finding 16's
+// two-process race, driven by two goroutines with a barrier. The second start
+// resolves its state directory only after the first has renamed .env, and both
+// migrate against a store whose newer value must survive the older file.
+func TestConcurrentFirstStartsShareStateDirAndKeepChosenSetting(t *testing.T) {
+	cfgDir, _ := miniEnv(t)
+	stateDir := filepath.Join(t.TempDir(), "from-dotenv")
+	for _, dir := range []string{cfgDir, stateDir} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	envPath := filepath.Join(cfgDir, ".env")
+	if err := os.WriteFile(envPath, []byte("MINI_STATE_DIR="+stateDir+"\nMINI_MODEL_NAME=from-file\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := session.Open(filepath.Join(stateDir, "sessions.db"), filepath.Join(stateDir, "tcr"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if err := store.SetSettingValues(map[string]string{"model.model_name": "chosen/pane"}); err != nil {
+		t.Fatal(err)
+	}
+
+	start, renamed := make(chan struct{}), make(chan struct{})
+	var wg sync.WaitGroup
+	var dirs [2]string
+	var errs [2]error
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			<-start
+			if i == 0 {
+				dirs[i] = dotEnvStateDir()
+				errs[i] = migrateDotEnv(store)
+				close(renamed)
+				return
+			}
+			<-renamed // this start finds the file already renamed
+			dirs[i] = dotEnvStateDir()
+			errs[i] = migrateDotEnv(store)
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+	for i := range dirs {
+		if errs[i] != nil {
+			t.Errorf("start %d: migrateDotEnv: %v", i, errs[i])
+		}
+		if dirs[i] != stateDir {
+			t.Errorf("start %d resolved state dir %q, want %q", i, dirs[i], stateDir)
+		}
+	}
+	got, _, err := store.Setting("model.model_name")
+	if err != nil || got != "chosen/pane" {
+		t.Errorf("model.model_name = %q, %v; the newer pane value must survive both migrations", got, err)
+	}
+	claim := filepath.Join(cfgDir, dotEnvClaimName)
+	if _, err := os.Stat(claim); !os.IsNotExist(err) {
+		t.Errorf("the claim was not released: %v", err)
+	}
+
+	// A claim left by a start that died mid-move is recovered: backdate it,
+	// write a fresh .env, and the next start still migrates without a rollback.
+	if err := os.WriteFile(envPath, []byte("MINI_MODEL_NAME=from-new-file\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(claim, []byte("dead starter\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-2 * migrationClaimAge)
+	if err := os.Chtimes(claim, old, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := migrateDotEnv(store); err != nil {
+		t.Fatalf("migration after a stale claim: %v", err)
+	}
+	got, _, _ = store.Setting("model.model_name")
+	if got != "chosen/pane" {
+		t.Errorf("model.model_name = %q after recovering a stale claim; want the pane's value", got)
+	}
+	if _, err := os.Stat(claim); !os.IsNotExist(err) {
+		t.Errorf("the stale claim survived recovery: %v", err)
 	}
 }

@@ -463,6 +463,53 @@ func TestSessionsCommandListAndRemove(t *testing.T) {
 	}
 }
 
+// TestSessionsRMRefusesLiveOwner closes the hole the GUI already guards:
+// `mini sessions rm` used to cascade a row another live mini process was still
+// driving. A stale pid must remain collectable, so the refusal is the same one
+// host.Process.Deletable gives the collection pane.
+func TestSessionsRMRefusesLiveOwner(t *testing.T) {
+	stateDir, traj := cliEnv(t, "")
+	srv := fixtureServer(t, "toolcall.sse", "submit.sse")
+	defer srv.Close()
+	repoDir(t)
+	runCLI(t, srv.URL, "owned session", traj)
+	sid := mustSessionID(t, stateDir)
+
+	db, err := sql.Open("sqlite3", "file:"+filepath.Join(stateDir, "sessions.db")+"?_pragma=foreign_keys(1)&_pragma=busy_timeout(30000)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	stamp := func(pid int) {
+		t.Helper()
+		if _, err := db.Exec(`UPDATE sessions SET opened_by = ? WHERE id = ?`, pid, sid); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Our parent is alive and is not this process, so it is an unambiguous
+	// foreign holder without starting a child process in the test.
+	stamp(os.Getppid())
+	var out strings.Builder
+	err = runSessionsCommand([]string{"rm", sid}, &out)
+	if err == nil || !strings.Contains(err.Error(), "open in another mini process") {
+		t.Fatalf("rm of a live-owned session: %v, %q; want the live-owner refusal", err, out.String())
+	}
+	if _, err := os.Stat(filepath.Join(stateDir, "tcr", sid)); err != nil {
+		t.Errorf("the refused rm still removed the result directory: %v", err)
+	}
+
+	// A pid no process holds is a crashed holder's leftovers: rm collects them.
+	stamp(999999)
+	out.Reset()
+	if err := runSessionsCommand([]string{"rm", sid}, &out); err != nil {
+		t.Fatalf("rm of a stale-owned session: %v", err)
+	}
+	if !strings.Contains(out.String(), "Deleted session "+sid) {
+		t.Errorf("rm output = %q", out.String())
+	}
+}
+
 // mustRealpath applies the same canonicalisation projectOf does (macOS
 // /var -> /private/var).
 func mustRealpath(t *testing.T, p string) string {

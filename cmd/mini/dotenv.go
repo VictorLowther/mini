@@ -1,11 +1,13 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/VictorLowther/mini/config"
 	"github.com/VictorLowther/mini/session"
@@ -29,6 +31,17 @@ import (
 // name that says what happened to it, because the alternative -- deleting it -- makes
 // the migration unreviewable by anyone but the person who ran it.
 const migratedDotEnvName = ".env.migrated"
+
+// dotEnvClaimName is the short-lived marker that says one start owns the move.
+// It is created with O_EXCL before the file is read, which is the only atomic
+// claim the filesystem gives us without a second store.
+const dotEnvClaimName = ".env.migrating"
+
+// migrationClaimAge is how long a claim may live before it is called stale. A
+// start that died between claiming and renaming would otherwise lock its
+// install out of the migration forever; an hour is longer than any healthy
+// move, which is a few file reads and one database write.
+const migrationClaimAge = time.Hour
 
 // openStore finds and opens the session store from any entry point, and being one
 // function is the whole fix for survey 6.2 and 6.18: `buildRun` called the loader and
@@ -64,13 +77,77 @@ func bootstrapFromDotEnv() {
 	if os.Getenv("MINI_STATE_DIR") != "" {
 		return // the real environment already answered
 	}
-	values, err := config.LoadEnv(config.GlobalConfigFile())
-	if err != nil {
-		return // no file, or an unreadable one: the default location stands
-	}
-	if d := strings.TrimSpace(values["MINI_STATE_DIR"]); d != "" {
+	if d := dotEnvStateDir(); d != "" {
 		_ = os.Setenv("MINI_STATE_DIR", d)
 	}
+}
+
+// dotEnvStateDir reads MINI_STATE_DIR from whichever retired file is present.
+// Two starts racing on the first rename used to disagree about the database:
+// one saw .env, the other saw nothing and fell back to the default location.
+// The migrated copy is the same file under its new name, so consulting it when
+// .env has no answer makes both starts land on the same state directory.
+func dotEnvStateDir() string {
+	path := config.GlobalConfigFile()
+	values, err := config.LoadEnv(path)
+	if err == nil {
+		if d := strings.TrimSpace(values["MINI_STATE_DIR"]); d != "" {
+			return d
+		}
+	}
+	values, err = config.LoadEnv(filepath.Join(filepath.Dir(path), migratedDotEnvName))
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(values["MINI_STATE_DIR"])
+}
+
+// claimDotEnvMigration takes the exclusive right to read and retire the global
+// file. The claim is created before the read, so a concurrent start cannot see
+// one side of the rename that this start is about to perform; it records the
+// source it claimed for the same reason. A second starter proceeds without
+// migrating -- the winner owns the move -- and a claim older than
+// migrationClaimAge is removed so a crashed move does not block every later
+// start.
+func claimDotEnvMigration() (source string, release func(), ok bool) {
+	dir := config.ConfigDir()
+	claim := filepath.Join(dir, dotEnvClaimName)
+	open := func() (*os.File, error) {
+		return os.OpenFile(claim, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	}
+	f, err := open()
+	if err != nil {
+		if !errors.Is(err, os.ErrExist) {
+			return "", nil, false // an unreadable directory is not a reason to move anything
+		}
+		if !staleDotEnvClaim(claim) {
+			return "", nil, false
+		}
+		if err := os.Remove(claim); err != nil {
+			return "", nil, false
+		}
+		if f, err = open(); err != nil {
+			return "", nil, false // another start recovered at the same time
+		}
+	}
+	source = filepath.Join(dir, ".env")
+	if _, err := os.Stat(source); err != nil {
+		source = filepath.Join(dir, migratedDotEnvName)
+	}
+	_, _ = fmt.Fprintln(f, source)
+	if err := f.Close(); err != nil {
+		_ = os.Remove(claim)
+		return "", nil, false
+	}
+	return source, func() { _ = os.Remove(claim) }, true
+}
+
+func staleDotEnvClaim(path string) bool {
+	info, err := os.Stat(path)
+	if err != nil {
+		return true // a claim we cannot inspect cannot hold a lock
+	}
+	return time.Since(info.ModTime()) > migrationClaimAge
 }
 
 // migrateDotEnv moves the provider keys out of the global .env and into the settings
@@ -88,21 +165,17 @@ func migrateDotEnv(store *session.Store) error {
 	if store == nil {
 		return nil
 	}
-	path := config.GlobalConfigFile()
-	if _, err := os.Stat(path); err != nil {
-		return nil // nothing to migrate, which is every run after the first
+	source, release, ok := claimDotEnvMigration()
+	if !ok {
+		return nil // another start owns the move, or the directory is unreadable
 	}
-	values, err := config.LoadEnv(path)
+	defer release()
+	values, err := config.LoadEnv(source)
 	if err != nil {
 		// Unreadable is not a reason to refuse to start, and it is not a reason to
 		// throw the file away either: leave it exactly where it is and say so, so the
 		// user can fix it and the next start migrates.
-		slog.Warn("could not read the retired global config; leaving it in place", "path", path, "err", err)
-		return nil
-	}
-	existing, err := store.AllSettings()
-	if err != nil {
-		slog.Warn("could not read stored settings; leaving the retired global config in place", "err", err)
+		slog.Warn("could not read the retired global config; leaving it in place", "path", source, "err", err)
 		return nil
 	}
 	moved, skipped := 0, 0
@@ -117,32 +190,43 @@ func migrateDotEnv(store *session.Store) error {
 		if !ok || strings.TrimSpace(raw) == "" {
 			continue
 		}
-		key := e.path
+		write[e.path] = raw
+	}
+	// Read the table again immediately before writing. A pane can save between
+	// the claim and here, and the file is always the older answer: inserting
+	// only keys that are still absent keeps a stale migration from rolling that
+	// choice back.
+	existing, err := store.AllSettings()
+	if err != nil {
+		slog.Warn("could not read stored settings; leaving the retired global config in place", "err", err)
+		return nil
+	}
+	insert := map[string]string{}
+	for key, raw := range write {
 		if _, taken := existing[key]; taken {
-			// A remembered setting wins over what the file said. The file is the
-			// older answer, and overwriting a choice with a leftover is how a
-			// migration turns into a rollback.
 			skipped++
 			continue
 		}
-		write[key] = raw
+		insert[key] = raw
 		moved++
 	}
-	if len(write) > 0 {
-		if err := store.SetSettingValues(write); err != nil {
+	if len(insert) > 0 {
+		if err := store.SetSettingValues(insert); err != nil {
 			// Fail before renaming, not after: a file moved out of the way with its
 			// values unwritten is the data loss this function exists to avoid.
 			return fmt.Errorf("session store: migrate global config: %w", err)
 		}
 	}
-	if err := os.Rename(path, filepath.Join(filepath.Dir(path), migratedDotEnvName)); err != nil {
-		slog.Warn("could not retire the global config file", "path", path, "err", err)
-		return nil
+	archived := filepath.Join(filepath.Dir(source), migratedDotEnvName)
+	if source != archived {
+		if err := os.Rename(source, archived); err != nil {
+			slog.Warn("could not retire the global config file", "path", source, "err", err)
+			return nil
+		}
 	}
 	if moved > 0 || skipped > 0 {
 		slog.Info("global config retired into the session database",
-			"moved", moved, "kept_existing", skipped, "was", path,
-			"now", filepath.Join(filepath.Dir(path), migratedDotEnvName))
+			"moved", moved, "kept_existing", skipped, "was", source, "now", archived)
 	}
 	return nil
 }
