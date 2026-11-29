@@ -181,6 +181,9 @@ func (s *Session) Quit() error {
 // gone is precisely the stale claim the open-time sweep exists to repair, and
 // repairing it at the next launch is a worse answer than not creating it.
 func (s *Session) Close() error {
+	// The release failure is the one error the caller needs: a row still claimed
+	// by this process will be reclaimed only after another owner check. Everything
+	// else in the reap stays best-effort.
 	var err error
 	s.done.Do(func() {
 		// Children first, in both directions of the rule (§9.2): a parent's reap
@@ -198,8 +201,9 @@ func (s *Session) Close() error {
 		// before this leaves a stale pid, and the resume path treats a dead
 		// owner as reclaimable, so a missed release costs a check rather than
 		// the session.
-		if err := s.Sess.Release(); err != nil {
-			s.log.Warn("session store: could not release the session owner", "err", err)
+		if releaseErr := s.Sess.Release(); releaseErr != nil {
+			err = releaseErr
+			s.log.Warn("session store: could not release the session owner", "err", releaseErr)
 		}
 		if s.jobCancel != nil {
 			s.jobCancel()
