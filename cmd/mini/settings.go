@@ -24,7 +24,13 @@ import (
 // settingsScope is the adapter. ui.SettingsStore is deliberately three methods and no
 // notion of a table: the pane asks for "the settings for this project, or for the
 // install", and which file that came out of is nobody else's business.
-type settingsScope struct{ store *session.Store }
+type settingsScope struct {
+	store *session.Store
+	// afterSave re-resolves the process configuration after a global edit. The
+	// window's open tabs share the merged map, so a pane that writes only the
+	// table would leave every session opened after it running on the old values.
+	afterSave func() error
+}
 
 func (s settingsScope) LoadSettings(project string) (map[string]string, error) {
 	values, err := s.store.AllSettings()
@@ -50,10 +56,19 @@ func (s settingsScope) SaveSettings(project string, set map[string]string, unset
 		set = map[string]string{}
 	}
 	change := session.SettingsChange{Set: set, Unset: unset}
+	var err error
 	if project == "" {
-		return s.store.SaveSettings(change)
+		err = s.store.SaveSettings(change)
+	} else {
+		err = s.store.SaveProjectSettings(project, change)
 	}
-	return s.store.SaveProjectSettings(project, change)
+	if err != nil {
+		return err
+	}
+	if s.afterSave != nil {
+		return s.afterSave()
+	}
+	return nil
 }
 
 func (s settingsScope) ListProjects() ([]string, error) { return s.store.Projects() }

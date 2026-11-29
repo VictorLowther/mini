@@ -20,7 +20,7 @@ import (
 //
 // What it shows is the shipped default, not the live value: a stored setting, an
 // exported variable or a -c override can all have moved it, and `mini config list`
-// prints what is actually in force.
+// prints the rows that are remembered, not the values a run actually uses.
 func SettingsGuide() string {
 	data, err := embedded.ReadFile("configs/mini.yaml")
 	if err != nil {
@@ -67,13 +67,14 @@ carries beside it. Keys are the same strings everywhere: in this file, in the se
 database, in ` + "`mini config get`" + ` and ` + "`set`" + `, and in ` + "`-c`" + `.
 
 To change one:
-  mini config set KEY VALUE     remember it (globally, or for this project)
+  mini config set KEY VALUE     remember it globally (per-project values are edited in the window's settings pane)
   mini -c KEY=VALUE             for this run only, over everything stored
   MINI_-style variables         a tier of their own; see ` + "`mini help environment`" + `
 
 Precedence, highest first: command line, environment, per-project settings, global
 settings, and this file. So ` + "`unset`" + ` is the route back to a shipped default, and
-` + "`mini config list`" + ` shows what is in force rather than what is shipped.
+` + "`mini config list`" + ` shows what is remembered, not what is in force after the
+higher tiers have spoken.
 
 `
 

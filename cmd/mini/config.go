@@ -53,7 +53,7 @@ func runConfigCommand(args []string, stdin *os.File, stdout io.Writer) error {
 
 	switch args[0] {
 	case "setup":
-		return setupWizard(stdin, stdout, true, store)
+		return setupWizard(stdin, stdout, store)
 
 	case "list":
 		rows, err := store.AllSettings()
@@ -174,17 +174,41 @@ func runConfigCommand(args []string, stdin *os.File, stdout io.Writer) error {
 // envSettingLayer -- the table the environment tier itself reads -- so the two
 // vocabularies cannot drift apart.
 func settingKey(name string) (string, error) {
-	trimmed := strings.TrimSpace(name)
-	upper := strings.ToUpper(trimmed)
+	key := strings.ToLower(strings.TrimSpace(name))
 	for _, e := range envSettingLayer {
-		if e.name == upper {
+		if key == strings.ToLower(e.name) || key == e.path {
 			return e.path, nil
 		}
 	}
-	if strings.Contains(trimmed, ".") {
-		return trimmed, nil
+	// The GC policy lives in the settings table but not in mini.yaml, which is
+	// where every other key's name and type come from.
+	if key == "gc.keep_per_project" || key == "gc.idle_days" {
+		return key, nil
 	}
-	return "", fmt.Errorf("%q is not a setting name; use a dotted path like model.base_url", name)
+	if !strings.Contains(key, ".") {
+		return "", fmt.Errorf("%q is not a setting name; use a dotted path like model.base_url", name)
+	}
+	if shippedSettingPath(key) {
+		return key, nil
+	}
+	return "", fmt.Errorf("%q is not a setting; use a key shipped in mini.yaml, a MINI_ alias, gc.keep_per_project or gc.idle_days", name)
+}
+
+// shippedSettingPath is the allowlist behind settingKey. Accepting any dotted
+// path made a typo a silent no-op -- worse, one that used an API key's spelling
+// was reported with the value printed in full, because redaction keys off the
+// canonical name. Only paths that exist in the embedded file can be settings.
+func shippedSettingPath(path string) bool {
+	base, err := config.Embedded(shippedConfigName)
+	if err != nil {
+		return false // cannot check, so cannot safely accept
+	}
+	value, ok := lookupConfigPath(base, path)
+	if !ok {
+		return false
+	}
+	_, container := value.(map[string]any)
+	return !container
 }
 
 // validateSettingValue type-checks a value against the shipped default for the same
