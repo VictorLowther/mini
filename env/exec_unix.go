@@ -80,10 +80,12 @@ func processGroupExecHandler(killTimeout time.Duration, guard *fdGuard) interp.E
 		// backgrounded `sleep` would park the whole tool call. See fdguard.go.
 		//
 		// A command that reaches here after its shell has ended is not refused
-		// and not given a dead descriptor: it gets a fresh append handle on the
-		// same path, so its bytes still land in the file the transcript names.
-		// `late` belongs to this goroutine alone, which is the entire point -
-		// nobody else can close it while the fork is reading it.
+		// and not given a dead descriptor: every stream still pointing at the
+		// inherited file gets a fresh append handle on the same path, so its
+		// bytes still land in the file the transcript names. A stream the
+		// command redirected itself keeps that file - it is ours to close, not
+		// ours to replace. `late` belongs to this goroutine alone, which is the
+		// entire point - nobody else can close it while the fork is reading it.
 		var late *os.File
 
 		killGroup := func(sig syscall.Signal) {
@@ -143,8 +145,12 @@ func processGroupExecHandler(killTimeout time.Duration, guard *fdGuard) interp.E
 				return interp.ExitStatus(127)
 			}
 			late = f
-			hc.Stdout, hc.Stderr = f, f
-			cmd.Stdout, cmd.Stderr = f, f
+			if hc.Stdout == guard.inherited {
+				hc.Stdout, cmd.Stdout = f, f
+			}
+			if hc.Stderr == guard.inherited {
+				hc.Stderr, cmd.Stderr = f, f
+			}
 		}
 		startErr := cmd.Start()
 		guard.mu.RUnlock()

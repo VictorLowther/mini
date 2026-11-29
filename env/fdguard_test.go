@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -41,9 +42,8 @@ func TestFDGuardOnlyRefusesWhatItOwns(t *testing.T) {
 		t.Error("a redirect this guard never owned was refused as well")
 	}
 	// A mixed pair - stdout redirected, stderr still the inherited file - is
-	// still the guard's business. One half of it is a dead descriptor waiting to
-	// be forked, and the substitute replaces both, so the command cannot end up
-	// writing one stream to the transcript and the other to nothing.
+	// still the guard's business: one half of it is a dead descriptor waiting
+	// to be forked. That does not make the redirected half ours to replace.
 	if !g.stale(other, inherited) {
 		t.Error("a stderr the guard inherited was not refused after shutdown")
 	}
@@ -183,5 +183,54 @@ func TestBackgroundStatementNeverForksAClosedFile(t *testing.T) {
 	}
 	if len(entries) != commands {
 		t.Errorf("%d result files, want %d", len(entries), commands)
+	}
+}
+
+// TestLateBackgroundRedirectKeepsItsOwnFile is finding 26's regression: a
+// background statement that forks after Execute shut the guard down still has
+// the redirect the command asked for. The gate is written only after Execute
+// returns, so the late fork is guaranteed rather than timing-dependent; the
+// brace group puts the gate loop in the background subshell with the echo.
+func TestLateBackgroundRedirectKeepsItsOwnFile(t *testing.T) {
+	dir := t.TempDir()
+	transcriptPath := filepath.Join(dir, "call.log")
+	transcript, err := os.Create(transcriptPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer transcript.Close()
+
+	gate := filepath.Join(dir, "go")
+	other := filepath.Join(dir, "other.txt")
+	command := fmt.Sprintf(`{ while [ ! -f "%s" ]; do sleep 0.01; done; /bin/echo marker > "%s"; } &`, gate, other)
+	// No deadline: a job's background child is allowed to outlive Execute, and
+	// a deadline would cancel it before the gate could be written.
+	l := &Local{Timeout: -1, CWD: dir}
+	if _, err := l.Execute(context.Background(), command, "", transcript); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(gate, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	deadline := time.Now().Add(5 * time.Second)
+	var gotOther, gotTranscript string
+	for time.Now().Before(deadline) {
+		if b, err := os.ReadFile(other); err == nil {
+			gotOther = string(b)
+		}
+		if b, err := os.ReadFile(transcriptPath); err == nil {
+			gotTranscript = string(b)
+		}
+		if strings.Contains(gotOther, "marker") || strings.Contains(gotTranscript, "marker") {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if gotOther != "marker\n" {
+		t.Errorf("stdout = %q in its own redirect, want %q; transcript = %q", gotOther, "marker\n", gotTranscript)
+	}
+	if strings.Contains(gotTranscript, "marker") {
+		t.Errorf("the command's own redirect wrote into the transcript: %q", gotTranscript)
 	}
 }

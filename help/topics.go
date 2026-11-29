@@ -387,10 +387,14 @@ decides a skill matches the task, and anything the body references — scripts/,
 references/ — only when it is named. Twenty installed skills cost twenty short lines
 until one is used.
 
-Roots are scanned in this order, and the first match on a name wins:
+Roots are scanned in this order, and the first match on a name wins. Project scope
+is scanned nearest first: the working directory, then each ancestor to the git root,
+and at each level .agents/skills before .claude/skills:
 
-  <project>/.agents/skills    at the working directory and each ancestor to the git root
-  ~/.agents/skills            the cross-agent user collection
+  <project>/.agents/skills, <project>/.claude/skills
+                              the working directory and each ancestor, nearest first
+  ~/.agents/skills, ~/.claude/skills
+                              the cross-agent and Claude user collections
   agent.skill_dirs            anything you add to the setting
   ~/.mini/projects/<slug>/skills, ~/.mini/skills-learned    written by the agent
   ~/.mini/skills              shipped with the binary
@@ -429,9 +433,10 @@ so an upgrade does not also re-announce the whole catalog.
 
 Parsing is deliberately forgiving. A name that disagrees with its directory, or a
 description that is longer than the spec allows, is warned about and loaded anyway —
-skills written for other agents trip those rules constantly — and the two cases that
-are skipped, with the reason printed, are a missing description and unparseable YAML.
-Warnings go to the log and to /skills.
+skills written for other agents trip those rules constantly. What is skipped, with
+the reason printed, is a skill with no usable frontmatter (no fence, or YAML that
+will not parse), no usable description, an unreadable file, one over the 1 MiB size
+limit, or a name containing a path separator. Warnings go to the log and to /skills.
 
 To see what a session was offered: Session ▸ Skills. Each skill is ticked once a
 command in that conversation has named its files, and the header counts how many went
