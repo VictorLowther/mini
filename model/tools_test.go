@@ -127,3 +127,23 @@ func TestSpawnDescriptionsCarryTheWaitingContract(t *testing.T) {
 		}
 	}
 }
+
+// The spawn description is the model's only instruction to set workdir when a
+// child works somewhere else. The argument itself must also be advertised, so
+// the generated argument hint names it as optional.
+func TestAgentToolAdvertisesWorkdir(t *testing.T) {
+	fn, _ := AGENT_TOOL["function"].(map[string]any)
+	desc, _ := fn["description"].(string)
+	for _, want := range []string{"optional `workdir`", "different directory", "project, configuration and skills stay"} {
+		if !strings.Contains(desc, want) {
+			t.Errorf("the agent description no longer says %q", want)
+		}
+	}
+	tool, ok := TopLevelTools().find(ToolAgent)
+	if !ok {
+		t.Fatal("the top-level set no longer offers the agent tool")
+	}
+	if shape := tool.shape(); !strings.Contains(shape, "workdir") {
+		t.Errorf("the agent argument shape %q lacks workdir", shape)
+	}
+}

@@ -216,7 +216,7 @@ func TestNoInstructionsMeansNoSteer(t *testing.T) {
 // The prompt is now write-once per session, so this is a record rather than a trigger: it
 // says which shipped text revision N means, which is the only thing that makes the stored
 // revision interpretable a month later.
-const shippedPromptDigest = "sha256:" + "980806074585266540511878ba92468572422b9d4163f03e3b725f4f0787a5df"
+const shippedPromptDigest = "sha256:" + "950e9d683228393971b40fbbb777fea9c8045fdf8c80dfb2977c16821e69b0ad"
 
 func TestShippedPromptRevisionMatchesItsTemplate(t *testing.T) {
 	m, err := config.Embedded("mini")

@@ -1758,3 +1758,71 @@ func TestConcurrentSpawnsCannotShareAName(t *testing.T) {
 		t.Fatalf("successful spawns = %d, want exactly one: %v", wins, errs)
 	}
 }
+
+// A subagent's workdir defaults to the parent's, may name another existing
+// directory, and never changes its project. The project is what selects config,
+// skills and instruction roots; the directory is only where commands run.
+func TestSpawnWorkdirDefaultsOrNamesAnotherDirectory(t *testing.T) {
+	p, base := newProcess(t)
+	merged := testConfig(t)
+	p.ChildModel = func(string) model.Model {
+		return &model.Deterministic{CostPerCall: 1, Outputs: []model.Message{done("the child finished")}}
+	}
+	parent, err := p.Open(Spec{Config: yolo(t, merged), Workdir: base, Project: base,
+		Model: &model.Deterministic{CostPerCall: 1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = parent.Close() }()
+
+	elsewhere := t.TempDir()
+	nested := filepath.Join(elsewhere, "survey")
+	if err := os.MkdirAll(nested, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(base, "not-a-dir")
+	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tt := range []struct {
+		name     string
+		request  string
+		wantDir  string
+		wantFail bool
+	}{
+		{"unset inherits the parent", "", base, false},
+		{"absolute existing directory", elsewhere, elsewhere, false},
+		{"relative to the parent", "../", filepath.Dir(base), false},
+		{"missing directory", filepath.Join(elsewhere, "absent"), "", true},
+		{"a file is not a directory", file, "", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			reply, err := parent.Spawn(context.Background(), agent.SpawnRequest{
+				Name: tt.name, Prompt: "a survey", Workdir: tt.request,
+			})
+			if tt.wantFail {
+				if err == nil {
+					t.Fatal("a bad workdir was accepted")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			child, ok := p.ChildOfJob(parent.ID.String(), reply.JobID)
+			if !ok {
+				t.Fatal("no child registered for the job")
+			}
+			if child.Workdir != tt.wantDir {
+				t.Errorf("child workdir = %q, want %q", child.Workdir, tt.wantDir)
+			}
+			if child.Project != parent.Project {
+				t.Errorf("child project = %q, want the parent's %q", child.Project, parent.Project)
+			}
+			if child.Env.CWD != tt.wantDir {
+				t.Errorf("child command cwd = %q, want %q", child.Env.CWD, tt.wantDir)
+			}
+		})
+	}
+}

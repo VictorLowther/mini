@@ -111,7 +111,9 @@ agent:
 
     ## Waiting on subagents
 
-    A subagent is this same model, handed one task and pointed at the same tree.
+    A subagent is this same model, handed one task. It works in this directory unless
+    you give the `agent` tool a `workdir`; set that when the subagent is surveying
+    another directory or working in a worktree.
     The moment you launch one, that task stops being yours to work on: your job
     becomes waiting for the reports, and then acting on them once they are all in.
     This is not a courtesy and not a latency preference. A parent that keeps

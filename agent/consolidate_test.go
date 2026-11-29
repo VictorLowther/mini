@@ -452,3 +452,22 @@ func TestAwaitConsolidatorAnswersFromTheRow(t *testing.T) {
 		t.Errorf("state = %q, want completed read from the row", state)
 	}
 }
+
+// The model's optional workdir must reach the spawner unchanged. The host is
+// where the path is validated; this seam only carries the request across.
+func TestSpawnObservationForwardsWorkdir(t *testing.T) {
+	l, f, _ := consolidateLoop(t, "", "", "a report")
+	action := model.Action{Tool: model.ToolAgent, Args: map[string]any{
+		"name": "survey", "prompt": "read the other checkout", "workdir": "/tmp/another/repo",
+	}}
+	res := l.spawnObservation(context.Background(), action, io.Discard)
+	if res.ReturnCode != 0 {
+		t.Fatalf("spawn was refused: %s", res.ExceptionInfo)
+	}
+	if f.last.Workdir != "/tmp/another/repo" {
+		t.Errorf("spawner workdir = %q, want /tmp/another/repo", f.last.Workdir)
+	}
+	if f.last.Name != "survey" || f.last.Prompt != "read the other checkout" {
+		t.Errorf("spawner request = %+v", f.last)
+	}
+}

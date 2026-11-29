@@ -172,8 +172,10 @@ be waiting on something with a name and an elapsed time.`,
 		Summary: "delegating a task to another session of the same model",
 		Body: `Subagents
 
-The agent tool hands one task to another session — the same model, the same directory,
-its own transcript — and reports back in text. It is a job by construction: the
+The agent tool hands one task to another session — the same model, its own transcript —
+and reports back in text. It works in this session's directory unless you pass a workdir;
+a child reading another checkout or working in a git worktree should name that
+directory, and it must already exist. It is a job by construction: the
 registry already owned the row, the output file, the terminal state and the delivery at
 a step boundary, so spawning cost one new kind rather than a new mechanism, and jobs
 and job_kill work on a subagent with no changes.
@@ -193,8 +195,8 @@ What that implies:
   - a child's confirmations are answered by the parent's human, and the prompt says
     whose command it is. A window with a queue of subagent asks is otherwise the place
     where a human approves rm -rf build/ believing it was their own conversation.
-  - a child inherits its parent's project, so it inherits the resolved configuration
-    for that checkout, and its transcript lives in the store like anyone else's —
+  - a child inherits its parent's project, configuration and skills even when
+    a workdir points it at another directory, and its transcript lives in the store like anyone else's —
     exportable by id, collected with its parent by gc, and never judged on its own.`,
 	},
 	{

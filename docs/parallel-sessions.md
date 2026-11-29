@@ -7,6 +7,14 @@ from a `confirm`-mode parent refuse rather than over-grant, §5.5). §8 is the
 record of what landed and where. §3.7 and decision 13 settle the last structural
 seam - how a session asks a person something when it is not in a position to use
 
+> **Superseded 2026-11-29:** §9's "in the same directory" is no longer the whole
+> rule. The `agent` tool now takes an optional `workdir`: the child's commands run
+> there instead, relative paths resolve against the parent's directory, and the
+> path must already exist. Project, configuration, skills and instruction roots
+> stay the parent's, and there is still no copy or sandbox of the files. The
+> ruling against isolation itself stands; the parameter exists for read-only
+> surveys of other checkouts and workers in git worktrees.
+
 > **Superseded 2026-11-18:** four passages here argue from `DefaultMaxJobs = 8`
 > - §3.5 item 5 (line ~318), §5's comparison to the job cap (~613), the agent-kind
 > exemption (~713), and §8.6's "exempt at **both** cap sites" (~1888). The cap and

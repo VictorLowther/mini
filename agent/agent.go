@@ -762,10 +762,11 @@ func (l *Loop) spawnObservation(ctx context.Context, action model.Action, sink i
 	}
 	name, _ := action.Args["name"].(string)
 	prompt, _ := action.Args["prompt"].(string)
+	workdir := action.Str("workdir")
 	if strings.TrimSpace(name) == "" || strings.TrimSpace(prompt) == "" {
 		return refusedObservation(errors.New("agent needs both a short 'name' and the full 'prompt' for the subagent"))
 	}
-	reply, err := l.Spawner.Spawn(ctx, SpawnRequest{Name: name, Prompt: prompt})
+	reply, err := l.Spawner.Spawn(ctx, SpawnRequest{Name: name, Prompt: prompt, Workdir: workdir})
 	if err != nil {
 		fmt.Fprintf(sink, "refused: %v\n", err)
 		return refusedObservation(err)
@@ -1208,7 +1209,7 @@ func announcedSkills(v any) map[string]skills.AdvertisedSkill {
 // the constant moving with it, which is the same lesson extraction already learned the
 // hard way: a fingerprint over content alone stays current for the wrong reason, and
 // every install made by the old build keeps its old result forever.
-const PromptVersion = 7
+const PromptVersion = 8
 
 // instructionSteer is the short note that re-issues, on a resumed session, the guidance
 // its system prompt already carries: go read the repository's instruction files yourself.
@@ -1992,6 +1993,9 @@ func (l *Loop) setCancelTurn(cancel context.CancelFunc) {
 type SpawnRequest struct {
 	Name   string
 	Prompt string
+	// Workdir is the child's working directory. Empty means the parent's;
+	// project, config and skills are the parent's either way.
+	Workdir string
 }
 
 // SpawnReply is what the tool call returns immediately: the job the spawner can

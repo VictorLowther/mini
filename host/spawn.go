@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -35,6 +37,29 @@ func (s *Session) Spawn(ctx context.Context, req agent.SpawnRequest) (agent.Spaw
 		// caller reaches the seam directly (§5.6: layers that agree cannot drift).
 		return agent.SpawnReply{}, errors.New("a subagent cannot spawn another subagent")
 	}
+
+	// A relative workdir is relative to the parent's directory, the same base
+	// the model's own commands use. The directory must already exist: creating
+	// one from a model-supplied path would turn a typo into a new workspace.
+	workdir := s.Workdir
+	if strings.TrimSpace(req.Workdir) != "" {
+		requested := strings.TrimSpace(req.Workdir)
+		if !filepath.IsAbs(requested) {
+			requested = filepath.Join(s.Workdir, requested)
+		}
+		abs, err := filepath.Abs(requested)
+		if err != nil {
+			return agent.SpawnReply{}, fmt.Errorf("subagent workdir %q: %w", req.Workdir, err)
+		}
+		info, err := os.Stat(abs)
+		if err != nil {
+			return agent.SpawnReply{}, fmt.Errorf("subagent workdir %q: %w", req.Workdir, err)
+		}
+		if !info.IsDir() {
+			return agent.SpawnReply{}, fmt.Errorf("subagent workdir %q is not a directory", req.Workdir)
+		}
+		workdir = abs
+	}
 	// Hold the reservation from the name check through the job registration.
 	// Without it, two agent calls in one batch both see the name free and both
 	// spawn, leaving duplicate rows with one label.
@@ -48,9 +73,10 @@ func (s *Session) Spawn(ctx context.Context, req agent.SpawnRequest) (agent.Spaw
 		// A copy, never the parent's map: a child's config is constructed here,
 		// so nothing is inherited by accident - not the trajectory path, not a
 		// resume id, not a widened mode (§9.8, §5.5).
-		Config:   cloneConfig(s.Configs),
-		Workdir:  s.Workdir, // no workspace isolation, by ruling (§5.9)
-		Project:  s.Project,
+		Config:  cloneConfig(s.Configs),
+		Workdir: workdir,   // defaults to the parent's §5.9 ruling; a survey can name another directory
+		Project: s.Project, // deliberately unchanged: config, skills and instruction roots stay the parent's
+
 		Kind:     session.KindSubagent,
 		ParentID: s.ID.String(),
 		Name:     req.Name,
