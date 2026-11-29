@@ -16,6 +16,7 @@ import (
 	"github.com/VictorLowther/mini/agent"
 	"github.com/VictorLowther/mini/config"
 	"github.com/VictorLowther/mini/job"
+	"github.com/VictorLowther/mini/memory"
 	"github.com/VictorLowther/mini/model"
 	"github.com/VictorLowther/mini/session"
 )
@@ -413,38 +414,6 @@ func TestOpenAfterCloseIsRefused(t *testing.T) {
 	// And the guards are honest about the config they need.
 	if _, err := New(p.Store, nil).Open(Spec{}); err == nil {
 		t.Error("Open accepted a nil config")
-	}
-}
-
-func TestGlobalEnvIsAppliedOnce(t *testing.T) {
-	p, _ := newProcess(t)
-	t.Setenv("HOST_TEST_SENTINEL", "real")
-	// A .env that tries to override a variable the process already has must not
-	// win, and must not be re-read per session (docs/parallel-sessions.md §4
-	// item 2): LoadGlobalEnv is guarded so a second Open cannot mutate the
-	// environment a first session's shells are snapshotting.
-	// This test TRUNCATES the global .env, so it has to point the config
-	// directory somewhere disposable first. It did not, and every
-	// `go test ./host/` overwrote the developer's real
-	// ~/Library/Application Support/mini/.env with the one sentinel line -
-	// deleting MINI_MODEL_NAME, MINI_BASE_URL and MINI_CONFIGURED, which is what
-	// made the CLI ask for a model and URL on every single start. The wizard's
-	// gate was innocent; the test erased the answer it had just saved.
-	//
-	// MINI_STATE_DIR is already redirected per test by newProcess; this is the
-	// other half of the same isolation, and main_test.go now defaults it for the
-	// whole package so a future test cannot repeat the mistake by forgetting.
-	t.Setenv("MINI_GLOBAL_CONFIG_DIR", t.TempDir())
-	if _, err := config.EnsureConfigDir(); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(config.GlobalConfigFile(), []byte("HOST_TEST_SENTINEL=from-dotenv\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	p.LoadGlobalEnv()
-	p.LoadGlobalEnv()
-	if got := os.Getenv("HOST_TEST_SENTINEL"); got != "real" {
-		t.Errorf("sentinel = %q, want the pre-existing value to win", got)
 	}
 }
 
@@ -1199,7 +1168,7 @@ func TestEndingOfNamesTheEnding(t *testing.T) {
 	}
 	kid.Loop.NCalls, kid.Loop.Cost = 4, 2.5
 	got := endingOf(kid, map[string]any{"exit_status": model.KindRepeatedFormatErr})
-	for _, want := range []string{"worker", "repeatedformaterr", "4 model calls", "$2.50"} {
+	for _, want := range []string{"worker", "repeatedformaterr", "4 model calls", "$2.50", kid.ID.String()} {
 		if !strings.Contains(got, want) {
 			t.Errorf("ending does not name %q: %q", want, got)
 		}
@@ -1641,5 +1610,110 @@ func TestAFailedAssemblyLeavesNoOrphanRow(t *testing.T) {
 	}
 	if len(after) != 0 {
 		t.Errorf("a refused assembly left %d rows behind: %s", len(after), after[0].ID)
+	}
+}
+
+// closeOnWarn closes the process on Open's first warning. Assembly logs the
+// warning before it claims the row but checks p.closed again after the claim,
+// so this reaches the post-claim refusal without racing another goroutine.
+type closeOnWarn struct {
+	p     *Process
+	fired bool
+}
+
+func (h *closeOnWarn) Enabled(context.Context, slog.Level) bool { return true }
+
+func (h *closeOnWarn) Handle(_ context.Context, r slog.Record) error {
+	if r.Level >= slog.LevelWarn && !h.fired {
+		h.fired = true
+		_ = h.p.Close()
+	}
+	return nil
+}
+
+func (h *closeOnWarn) WithAttrs([]slog.Attr) slog.Handler { return h }
+func (h *closeOnWarn) WithGroup(string) slog.Handler      { return h }
+
+// TestOpenFailureAfterClaimReleasesTheRow is the cleanup owed by a refusal
+// after the row has been claimed: the fresh row must not be left behind owned
+// by this process. The old ad-hoc cleanups cancelled the jobs and released the
+// row but never deleted it.
+func TestOpenFailureAfterClaimReleasesTheRow(t *testing.T) {
+	p, base := newProcess(t)
+	// A malformed memory line is a warning Open logs after it has created the
+	// row and before it claims it; the handler closes the process right there.
+	root := memory.Root(base, "project")
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, memory.LearnedFile), []byte("- a\n## group\n- b\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	hook := &closeOnWarn{p: p}
+	if _, err := p.Open(Spec{
+		Config: testConfig(t), Workdir: base, Project: "project",
+		Model: scripted(0), Logger: slog.New(hook),
+	}); err == nil {
+		t.Fatal("an Open against a process closed mid-assembly succeeded")
+	}
+	if !hook.fired {
+		t.Fatal("the warning hook never fired: the test did not reach the claim")
+	}
+	rows, err := p.Store.List("", true, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 0 {
+		t.Errorf("a refused fresh open left %d row(s) behind", len(rows))
+	}
+}
+
+// TestClosingASubagentDropsItsAgentJobEntry keeps the in-memory edge to live
+// children only. A closed tab is no longer attended through the parent's job
+// card; bringing that conversation back is Reopen's job, not a reason to hold
+// the old object forever.
+func TestClosingASubagentDropsItsAgentJobEntry(t *testing.T) {
+	p, base := newProcess(t)
+	merged := testConfig(t)
+	parent, err := p.Open(Spec{Config: yolo(t, merged), Workdir: base, Project: base, Model: scripted(0)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.ChildModel = func(string) model.Model { return scripted(1) }
+	reply, err := parent.Spawn(context.Background(), agent.SpawnRequest{Name: "worker", Prompt: "small task"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitJobDone(t, parent, reply.JobID)
+	kid, ok := p.childOfJob(parent.ID.String(), reply.JobID)
+	if !ok {
+		t.Fatal("the spawned child was not mapped to its job")
+	}
+	if err := kid.Close(); err != nil {
+		t.Fatalf("close the child: %v", err)
+	}
+	if _, ok := p.childOfJob(parent.ID.String(), reply.JobID); ok {
+		t.Error("a closed child is still retained in agentJobs")
+	}
+	again, err := parent.Reopen(kid.ID.String())
+	if err != nil {
+		t.Fatalf("the closed subagent cannot be restored: %v", err)
+	}
+	if again.ID != kid.ID {
+		t.Errorf("restore opened %s, want the closed child %s", again.ID, kid.ID)
+	}
+}
+
+// TestCloseReportsTheReleaseFailure pins the one error Close actually owes its
+// caller: a failed release leaves the row claimed, so returning nil would tell
+// Quit and any embedding host that the session is fully wound down.
+func TestCloseReportsTheReleaseFailure(t *testing.T) {
+	p, base := newProcess(t)
+	s := openSession(t, p, testConfig(t), base, 0, nil)
+	if err := p.Store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err == nil {
+		t.Error("Close reported success when the store refused the release")
 	}
 }

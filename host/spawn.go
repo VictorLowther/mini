@@ -492,8 +492,8 @@ func endingOf(child *Session, info map[string]any) string {
 	}
 	return fmt.Sprintf(
 		"subagent %q ended %s after %d model calls and $%.2f of its own spend, with no submission to report. "+
-			"Its transcript is at %s.",
-		child.Name, status, child.Loop.NCalls, child.Loop.Cost, child.Sess.Workdir)
+			"Its transcript is in the session store under %s.",
+		child.Name, status, child.Loop.NCalls, child.Loop.Cost, child.ID)
 }
 
 func submissionOf(info map[string]any) string {

@@ -106,8 +106,6 @@ type Process struct {
 	order    []uuid.UUID
 	closed   bool
 
-	envOnce sync.Once
-
 	// agentJobs maps "parent session id / job id" to the child it runs. The
 	// store cannot answer it - a job row knows its own session, and the child's
 	// rows live under the CHILD's session id - so the edge is held in memory,
@@ -238,32 +236,6 @@ func (p *Process) logger() *slog.Logger {
 		return p.Logger
 	}
 	return slog.Default()
-}
-
-// LoadGlobalEnv applies the global .env file to the process environment, without
-// overriding variables that are already set - dotenv's default, and the behavior
-// mini has always had.
-//
-// It is guarded by a sync.Once for one reason. It used to be called from
-// buildRun, which runs once per process, so mutating os.Environ() there was
-// harmless; with assembly callable N times it becomes a race between one
-// session's startup and another session's shells snapshotting the environment
-// with os.Environ() (env/local.go:148), which is precisely the cross-session
-// interference the rest of this package is organized to prevent. Process-wide
-// state is set up once, before sessions exist, or not at all.
-func (p *Process) LoadGlobalEnv() {
-	p.envOnce.Do(func() {
-		values, err := config.LoadEnv(config.GlobalConfigFile())
-		if err != nil {
-			p.logger().Warn("could not read the global config", "path", config.GlobalConfigFile(), "err", err)
-			return
-		}
-		for k, v := range values {
-			if _, ok := os.LookupEnv(k); !ok {
-				_ = os.Setenv(k, v)
-			}
-		}
-	})
 }
 
 // Spec is one session's fully-resolved instructions. Like zero's MemberSpec,
@@ -636,6 +608,25 @@ func (p *Process) Open(spec Spec) (*Session, error) {
 	if err := sess.Claim(); err != nil {
 		return nil, err
 	}
+	// Nothing after the claim is safe to fail: a refusal used to leave the row
+	// claimed, a fresh row unowned by any process, and a job context with a live
+	// cancel. One defer owns every exit from here; only the final return hands
+	// that ownership to the Session, whose Close releases it.
+	claimed, success := true, false
+	defer func() {
+		if success {
+			return
+		}
+		if jcancel != nil {
+			jcancel()
+		}
+		if claimed {
+			_ = sess.Release()
+		}
+		if spec.Resume == nil {
+			_ = p.Store.Delete(sess.ID)
+		}
+	}()
 
 	// The sweep runs before anything can start: a row still marked 'running' is a
 	// claim about a process this mini does not own, so it becomes orphaned and
@@ -646,7 +637,6 @@ func (p *Process) Open(spec Spec) (*Session, error) {
 	p.mu.Lock()
 	if p.closed {
 		p.mu.Unlock()
-		jcancel()
 		return nil, errors.New("host: process is closed")
 	}
 	// The same refusal one level in. Without it a second Open of one id leaves a
@@ -655,14 +645,13 @@ func (p *Process) Open(spec Spec) (*Session, error) {
 	// the in-process version of the cross-process bug above.
 	if _, dup := p.sessions[s.ID]; dup {
 		p.mu.Unlock()
-		jcancel()
-		_ = s.Sess.Release()
 		return nil, fmt.Errorf("host: session %s is already open in this process", s.ID)
 	}
 	p.sessions[s.ID] = s
 	p.order = append(p.order, s.ID)
 	p.mu.Unlock()
 
+	claimed, success = false, true
 	return s, nil
 }
 
@@ -834,6 +823,14 @@ func (p *Process) forget(id uuid.UUID) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	delete(p.sessions, id)
+	// A closed child is no longer attended through its parent's job card. A
+	// restored one arrives through Reopen as a new handle, so keeping the old
+	// object here would only retain a session nobody can drive.
+	for key, child := range p.agentJobs {
+		if child != nil && child.ID == id {
+			delete(p.agentJobs, key)
+		}
+	}
 	for i, o := range p.order {
 		if o == id {
 			p.order = append(p.order[:i], p.order[i+1:]...)
