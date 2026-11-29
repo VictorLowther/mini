@@ -193,7 +193,7 @@ func TestShadowedSkillReachesNothingTheModelSees(t *testing.T) {
 	if got := strings.Count(set.Catalog(), "<name>deploy</name>"); got != 1 {
 		t.Errorf("catalog lists %d skills named deploy:\n%s", got, set.Catalog())
 	}
-	if snap := set.Snapshot(); len(snap) != 1 || snap["deploy"] != "the human's own deploy procedure" {
+	if snap := set.Snapshot(); len(snap) != 1 || snap["deploy"].Description != "the human's own deploy procedure" {
 		t.Errorf("snapshot advertises the shadowed description: %v", snap)
 	}
 	// A later scan that keeps the same winner must not read as a change, which is
@@ -201,7 +201,7 @@ func TestShadowedSkillReachesNothingTheModelSees(t *testing.T) {
 	if d := Diff(set.Snapshot(), set.Rescan()); !d.Empty() {
 		t.Errorf("rescanning the same tree moved the catalog: %+v", d)
 	}
-	if n := Notice(Diff(map[string]string{}, set)); !strings.Contains(n, "the human's own") || strings.Contains(n, "auto-deploy") {
+	if n := Notice(Diff(map[string]AdvertisedSkill{}, set)); !strings.Contains(n, "the human's own") || strings.Contains(n, "auto-deploy") {
 		t.Errorf("notice should announce the winner only:\n%s", n)
 	}
 	if set.All()[0].Path == agentPath {
