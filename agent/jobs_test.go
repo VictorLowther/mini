@@ -867,8 +867,8 @@ func TestPromotedRunSurvivesADetachFailure(t *testing.T) {
 	if err != nil {
 		t.Fatalf("a failed handoff must still answer, not end the run: %v", err)
 	}
-	if detached {
-		t.Error("an unregistered run must not claim to have become a job")
+	if !detached {
+		t.Error("the ownership flag must still be true: phase 3 has to leave the result file open for an untracked run")
 	}
 	if !res.Pending {
 		t.Error("the run is going, so the result must not carry an exit status")
@@ -887,5 +887,60 @@ func TestPromotedRunSurvivesADetachFailure(t *testing.T) {
 	case <-run.Done():
 		t.Fatal("handoff killed a run that was already working")
 	default:
+	}
+}
+
+// The ownership flag is what phase 3 of ExecuteActions uses to decide whether
+// to close the call's file. A run that could not be registered still owns that
+// file and is still writing: closing it here would turn "untracked but alive"
+// into a silent write failure nobody would ever get a job wake about.
+func TestUntrackedHandoffKeepsTheResultFileOpen(t *testing.T) {
+	dir := t.TempDir()
+	st, err := session.Open(filepath.Join(dir, "sessions.db"), filepath.Join(dir, "tcr"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess, err := st.Create(session.Row{ID: uuid.NewV7(), Workdir: dir, Project: dir, ModelName: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	jm := &job.Manager{Session: sess, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	l, rec := newRecorderLoop(t, &model.Deterministic{}, &env.Local{Timeout: 5 * time.Second})
+	l.Jobs = jm
+	t.Cleanup(func() { jm.KillAll(); st.Close() })
+
+	// Break only the row insert; the loop's fake recorder keeps its file.
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	msg := turnActions("write for a while", model.Action{
+		Command:    `i=0; while [ $i -lt 15 ]; do echo tick-$i; sleep 0.2; i=$((i+1)); done`,
+		Background: true,
+	})
+	msg["extra"].(map[string]any)["turn"] = int64(1)
+	if err := l.ExecuteActions(context.Background(), msg); err != nil {
+		t.Fatal(err)
+	}
+	path := callPath(rec)
+	if path == "" {
+		t.Fatal("the call had no result file")
+	}
+	before, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		after, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if after.Size() > before.Size() {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("result file stopped growing at %d bytes after the untracked handoff", before.Size())
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }

@@ -176,6 +176,11 @@ type Run struct {
 	// monitor engine can both hang off it without racing for the state.
 	done chan struct{}
 
+	// cancel releases the child of the manager's context this run lives in.
+	// It is set before register publishes the handle and called on every exit
+	// path - including abandon, where no watcher ever starts to do it.
+	cancel context.CancelFunc
+
 	// stop is the kind-specific ability to end this run, and nil for a kind
 	// that has no process to signal.
 	//
@@ -309,6 +314,7 @@ func (r *Run) Kill() error {
 // start, and a refused start is exactly the path a model can hit repeatedly
 // against the cap.
 func (r *Run) abandon(err error) error {
+	r.cancel()
 	close(r.done)
 	return err
 }

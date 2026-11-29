@@ -182,13 +182,6 @@ func (r *repeatReads) note(sum uint64) int {
 // repeated three times is a different problem, and telling a model "re-reading will
 // not change it" about a path it has never read would be false.
 func (l *Loop) repeatsOf(path, body string) string {
-	if l.reads == nil {
-		l.mu.Lock()
-		if l.reads == nil {
-			l.reads = &repeatReads{}
-		}
-		l.mu.Unlock()
-	}
 	h := fnv.New64a()
 	// The path is in the key so two files with identical content (empty files,
 	// generated stubs) do not share a counter and accuse each other of repeats.

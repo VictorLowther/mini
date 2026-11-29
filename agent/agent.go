@@ -294,7 +294,9 @@ type Loop struct {
 	// reads counts identical `read` results so the third one says so out loud.
 	// Per-session and in-memory: a repeat across two sessions is not a loop, and
 	// persisting it would tell a fresh session its first read is a re-read.
-	reads *repeatReads
+	// A value, not a pointer: parallel calls reach it from the first read, so
+	// there must be no lazy init for them to race on.
+	reads repeatReads
 	// Origin names this session to a human when a question about it is asked
 	// somewhere else. It is empty for a top-level session and the subagent's
 	// chosen name for a child, and it reaches prompts through TemplateVars as
@@ -1576,7 +1578,10 @@ func (l *Loop) handoff(run *job.Run, action model.Action, why string) (env.Resul
 		// close still reaps it, so this leaks nothing that outlives the run.
 		l.logger().Error("jobs: could not register a promoted run; leaving it burning and untracked",
 			"id", run.ID(), "err", err)
-		return untrackedObservation(run, err), false, nil
+		// The flag says who owns the result file, not whether a row exists:
+		// phase 3 must leave the file open for a run that is still writing,
+		// even when that run has no row and no one but the human can stop it.
+		return untrackedObservation(run, err), true, nil
 	}
 	path := run.OutputPath()
 	var b strings.Builder

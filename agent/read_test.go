@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -402,4 +403,31 @@ func firstLineOf(view string) string {
 		return view[:i]
 	}
 	return view
+}
+
+// The repeat tracker is shared by a whole session, and a parallel tool batch
+// can call read before any single goroutine has finished recording the first
+// result. The double-checked lazy pointer used to race on that first use (and
+// could split the count across two trackers); a value field has no first use.
+func TestConcurrentFirstReadCountsEveryResult(t *testing.T) {
+	const readers = 16
+	for round := 0; round < 20; round++ {
+		var l Loop
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		for i := 0; i < readers; i++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				l.repeatsOf("f.txt", "same body")
+			}()
+		}
+		close(start)
+		wg.Wait()
+		want := fmt.Sprintf("%d times", readers+1)
+		if hint := l.repeatsOf("f.txt", "same body"); !strings.Contains(hint, want) {
+			t.Fatalf("round %d: concurrent reads were not counted together, want %q:\n%s", round, want, hint)
+		}
+	}
 }
