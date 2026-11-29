@@ -165,7 +165,7 @@ func readStream(body io.Reader, h *Handler, maxBytes int) (*stream, error) {
 	}
 	if err := sc.Err(); err != nil {
 		if errors.Is(err, bufio.ErrTooLong) {
-			return nil, &APIError{Message: "SSE line exceeded 10 MiB", Retryable: false}
+			return nil, &APIError{Message: "SSE line exceeded " + humanBytes(lineCap), Retryable: false}
 		}
 		return nil, &APIError{Message: "reading the model stream: " + err.Error(), Retryable: true}
 	}

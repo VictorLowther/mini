@@ -121,6 +121,11 @@ func (s *Sushi) ServerContextWindow(ctx context.Context) (int, error) {
 type windowEntry struct {
 	done   chan struct{}
 	window int
+	// ok separates "the lookup succeeded and the server said nothing about
+	// this model" from "the lookup failed". Both leave window at zero, but
+	// only the first is an answer a later session may reuse; the second must
+	// still read as a failure to anyone already waiting on the gate.
+	ok bool
 }
 
 // windows is the process-wide cache of what servers have said about their
@@ -148,9 +153,11 @@ var windows = struct {
 func (s *Sushi) windowKey() string { return s.BaseURL + "\x00" + s.Model }
 
 // cachedServerContextWindow is ServerContextWindow with the two properties
-// above. A failed lookup is NOT cached: a server that is still starting, or a
-// model that is not in its list yet, should be asked again by the next session
-// rather than have one early failure decide the whole process's window.
+// above. A failed lookup is NOT cached: a server that is still starting should
+// be asked again by the next session rather than have one early failure decide
+// the whole process's window. A successful lookup that yields no window IS
+// cached as silence, so the next session gets (0, nil) instead of a cancelled
+// error for an answer the server already gave.
 func (s *Sushi) cachedServerContextWindow(ctx context.Context) (int, error) {
 	key := s.windowKey()
 
@@ -159,10 +166,10 @@ func (s *Sushi) cachedServerContextWindow(ctx context.Context) (int, error) {
 		windows.mu.Unlock()
 		select {
 		case <-e.done:
-			if e.window > 0 {
-				return e.window, nil
+			if !e.ok {
+				return 0, context.Canceled // fetcher failed; treated as "no opinion"
 			}
-			return 0, context.Canceled // fetcher failed; treated as "no opinion"
+			return e.window, nil // a successful but silent lookup is still silence
 		case <-ctx.Done():
 			return 0, ctx.Err()
 		}
@@ -178,7 +185,7 @@ func (s *Sushi) cachedServerContextWindow(ctx context.Context) (int, error) {
 		// already waiting must not hang on a lookup that is finished.
 		delete(windows.m, key)
 	} else {
-		e.window = window
+		e.window, e.ok = window, true
 	}
 	windows.mu.Unlock()
 	close(e.done)

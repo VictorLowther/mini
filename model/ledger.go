@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"unicode/utf8"
 )
 
 // The ledger is the session's map: where the destination is, where the route
@@ -184,9 +185,16 @@ func (l *Ledger) Coerce() []string {
 			len(l.Objective), LedgerMaxObjective))
 	}
 	if len(l.Condition) > LedgerMaxCondition {
-		l.Condition = l.Condition[:LedgerMaxCondition]
+		// The bound is in bytes but a cut must not leave half a rune in the
+		// map the model reads back. Back off to the start of the rune that
+		// straddles the bound and report the length actually kept.
+		cut := LedgerMaxCondition
+		for cut > 0 && !utf8.RuneStart(l.Condition[cut]) {
+			cut--
+		}
+		l.Condition = l.Condition[:cut]
 		notes = append(notes, fmt.Sprintf(
-			"condition truncated to %d characters", LedgerMaxCondition))
+			"condition truncated to %d characters", len(l.Condition)))
 	}
 
 	// Drop blank lines rather than refusing the write: a model that emitted an

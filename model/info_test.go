@@ -400,3 +400,26 @@ func TestFailedContextWindowLookupIsNotCached(t *testing.T) {
 		t.Errorf("server calls = %d, want 2", calls)
 	}
 }
+
+// Two sessions opening against a server that answered successfully but said
+// nothing about the model's window must both get silence. Before the outcome
+// flag was cached, the second session read the first's window 0 as a failed
+// fetch and got context.Canceled instead.
+func TestSilentContextWindowLookupIsCachedAsSuccess(t *testing.T) {
+	resetWindowCache()
+	t.Cleanup(resetWindowCache)
+
+	first, srv, seen := infoServer(t, "m", list(map[string]any{"id": "m"}))
+	second := newSushi(t, srv.URL)
+	second.Model = "m"
+
+	for i, s := range []*Sushi{first, second} {
+		window, err := s.cachedServerContextWindow(context.Background())
+		if window != 0 || err != nil {
+			t.Errorf("session %d: window = %d, err = %v; want 0, nil", i, window, err)
+		}
+	}
+	if got := seen.count("GET /v1/models"); got != 1 {
+		t.Errorf("the model list was fetched %d times, want 1 cached answer", got)
+	}
+}

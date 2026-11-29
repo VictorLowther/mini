@@ -537,13 +537,20 @@ func scanLines(f *os.File, size int64, from, count int, tail bool) (lineScan, er
 		return sc, nil
 	}
 	count = max(count, 1)
+	// Only a tail read needs the ring: a head window's start is noted as its
+	// newline goes by, so allocating and filling count+1 offsets for every
+	// other read just charges a large `count` to a caller that never uses it.
 	// ring[k] holds the byte offset of the line that follows newline k+1, for
 	// the last `ringSize` newlines seen. It is count+1 and not count: a tail
 	// window of N lines starts AFTER the newline N lines back, so the offset it
 	// needs is one older than any line it contains - the entry that a
 	// exactly-count ring evicts first.
-	ringSize := count + 1
-	ring := make([]int64, ringSize)
+	ringSize := 0
+	var ring []int64
+	if tail {
+		ringSize = count + 1
+		ring = make([]int64, ringSize)
+	}
 	var headOffset int64
 	headFound := from <= 1
 
@@ -557,7 +564,9 @@ func scanLines(f *os.File, size int64, from, count int, tail bool) (lineScan, er
 			}
 			seen++
 			next := off + int64(i) + 1
-			ring[(seen-1)%ringSize] = next
+			if tail {
+				ring[(seen-1)%ringSize] = next
+			}
 			if !headFound && seen == from-1 {
 				headOffset, headFound = next, true
 			}
