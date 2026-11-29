@@ -551,7 +551,11 @@ func (v *guiView) attachCardActions(i int, cards []fyne.CanvasObject) {
 // and a confirmation on a control that only shows more text is the ceremony that
 // teaches people to distrust the ceremony.
 func (v *guiView) expandButton(i int, on bool) *widget.Button {
-	b := widget.NewButton(map[bool]string{true: "Collapse", false: "Expand"}[on], nil)
+	icon := theme.MenuDropDownIcon()
+	if on {
+		icon = theme.MenuDropUpIcon()
+	}
+	b := widget.NewButtonWithIcon("", icon, nil)
 	b.Importance = widget.LowImportance
 	b.OnTapped = func() { v.toggleExpand(i) }
 	return b
@@ -584,24 +588,25 @@ const endArmWindow = 10 * time.Second
 // through the unwind, so it runs off-thread and the card's state comes back from
 // the registry on the next refresh.
 func (v *guiView) endButton(jobID string) *widget.Button {
-	b := widget.NewButton("End", nil)
+	// No text: the icon is the affordance, so the confirmation has to be a
+	// different icon rather than a longer word on the border.
+	b := widget.NewButtonWithIcon("", theme.MediaStopIcon(), nil)
 	b.Importance = widget.DangerImportance
 	var armed time.Time
 	b.OnTapped = func() {
 		if time.Since(armed) > endArmWindow {
 			armed = time.Now()
-			b.SetText("End it?")
+			b.SetIcon(theme.WarningIcon())
 			return
 		}
 		armed = time.Time{}
 		b.Disable()
-		b.SetText("ending…")
 		go func() {
 			err := v.gui.jobEnd(jobID)
 			v.gui.post(func() {
 				if err != nil {
 					b.Enable()
-					b.SetText("End")
+					b.SetIcon(theme.MediaStopIcon())
 					v.noteLocal("could not end job " + jobID + ": " + err.Error())
 					return
 				}
@@ -1830,6 +1835,9 @@ type bubble struct {
 	label string
 	mine  bool
 	shape *canvas.ArbitraryPolygon
+	// topInset lowers the top edge from the widget's own top so the stroke
+	// passes through the middle of the title strip painted over it.
+	topInset float32
 }
 
 func newBubble(label string, mine bool) *bubble {
@@ -1845,7 +1853,8 @@ func newBubble(label string, mine bool) *bubble {
 
 func (b *bubble) points(s fyne.Size) ([]fyne.Position, []float32) {
 	w, h := s.Width, s.Height
-	drop := min(bubbleTailDrop(b), h)
+	top := min(b.topInset, h)
+	drop := min(bubbleTailDrop(b), h-top)
 	base := min(bubbleTailBase(b), w)
 	body := h - drop
 	radius := theme.SizeForWidget(theme.SizeNamePadding, b)
@@ -1853,16 +1862,16 @@ func (b *bubble) points(s fyne.Size) ([]fyne.Position, []float32) {
 	tip := min(radius/4, 1)
 	if b.mine {
 		return []fyne.Position{
-			{X: 0, Y: 0},
-			{X: w, Y: 0},
+			{X: 0, Y: top},
+			{X: w, Y: top},
 			{X: w, Y: h},           // the point, below the body, on our side
 			{X: w - base, Y: body}, // the tail flares from here
 			{X: 0, Y: body},
 		}, []float32{radius, radius, tip, 0, radius}
 	}
 	return []fyne.Position{
-		{X: 0, Y: 0},
-		{X: w, Y: 0},
+		{X: 0, Y: top},
+		{X: w, Y: top},
 		{X: w, Y: body},
 		{X: base, Y: body}, // the tail flares from here
 		{X: 0, Y: h},       // the point, below the body, on the sender's side
@@ -1874,18 +1883,20 @@ func (b *bubble) CreateRenderer() fyne.WidgetRenderer {
 }
 
 type bubbleRenderer struct {
-	b    *bubble
-	laid fyne.Size
+	b       *bubble
+	laid    fyne.Size
+	laidTop float32
 }
 
 func (r *bubbleRenderer) Layout(s fyne.Size) {
 	// Parents re-run Layout on every container refresh (each streaming flush
 	// relayouts the whole transcript); re-rasterising an unchanged polygon is
-	// pure CPU burn, so only repaint when the size actually moved.
-	if s == r.laid {
+	// pure CPU burn, so only repaint when the size or the border position moved.
+	if s == r.laid && r.laidTop == r.b.topInset {
 		return
 	}
 	r.laid = s
+	r.laidTop = r.b.topInset
 	r.b.shape.FillColor = bubbleSurface()
 	r.b.shape.StrokeColor = bubbleOutline(r.b.label)
 	r.b.shape.StrokeWidth = bubbleStrokeWidth(r.b)
@@ -1915,12 +1926,17 @@ type area struct {
 	widget.BaseWidget
 	label  string
 	header *widget.RichText
-	// actions rides the right edge of the header line: it is the card's control
-	// for the text underneath it, and a row of its own would read as content.
+	// actions rides the card's top border: it is the control for the text
+	// underneath it, and a row of its own would spend a line the transcript
+	// cannot afford.
 	actions *fyne.Container
 	body    fyne.CanvasObject
 	bubble  *bubble
 	stack   *fyne.Container
+	// content holds the body alone; the title is painted over the bubble's
+	// top edge. titleHeight is the inset the body leaves for that strip.
+	content     *fyne.Container
+	titleHeight float32
 }
 
 // setActions gives a card its controls. Call it while the card is being built:
@@ -1929,6 +1945,62 @@ type area struct {
 // reaches the canvas, and nothing has to be refreshed afterwards.
 func (a *area) setActions(objs ...fyne.CanvasObject) {
 	a.actions.Objects = objs
+	// A button is taller than a line of text. Cards with a control need a
+	// deeper inset so the button does not sit on the first line of output.
+	pad := theme.Padding()
+	top := max(a.titleHeight, a.actions.MinSize().Height)
+	a.content.Layout = layout.NewCustomPaddedLayout(top, bubbleTailDrop(a)+pad, pad, pad)
+	a.bubble.topInset = top / 2
+	a.bubble.Refresh()
+	a.content.Refresh()
+	a.Refresh()
+}
+
+// cardTitleLayout puts the title and controls on the bubble's top stroke. Both
+// sit on opaque patches of the card's own surface, which break the outline the
+// way a fieldset legend breaks its frame; the line between them is the bubble's
+// own stroke, still painted where neither patch covers it. MinSize is empty so
+// the strip never adds height of its own - the body's inset is the only space
+// the title costs.
+type cardTitleLayout struct{}
+
+func (cardTitleLayout) MinSize([]fyne.CanvasObject) fyne.Size { return fyne.Size{} }
+
+func (cardTitleLayout) Layout(objs []fyne.CanvasObject, size fyne.Size) {
+	titleBG, header, actionsBG, actions := objs[0], objs[1], objs[2], objs[3]
+	// The patch hides the outline with the card's own surface, so it has to
+	// follow a theme change the same way the bubble's fill does.
+	for _, patch := range []fyne.CanvasObject{titleBG, actionsBG} {
+		if rect, ok := patch.(*canvas.Rectangle); ok {
+			rect.FillColor = bubbleSurface()
+			rect.Refresh()
+		}
+	}
+	title := header.MinSize()
+	acts := actions.MinSize()
+	h := max(title.Height, acts.Height)
+	gap := theme.Padding() / 2
+	// Leave a run of frame visible outside both ends. Four paddings is 16px
+	// in the default theme: enough to read as a line, not a gap in the card.
+	inset := theme.Padding() * 4
+
+	header.Resize(fyne.NewSize(title.Width, title.Height))
+	header.Move(fyne.NewPos(inset, (h-title.Height)/2))
+	titleBG.Resize(fyne.NewSize(title.Width+2*gap, h))
+	titleBG.Move(fyne.NewPos(inset-gap, 0))
+
+	if acts.Width > 0 {
+		x := size.Width - inset - acts.Width
+		actions.Resize(fyne.NewSize(acts.Width, acts.Height))
+		actions.Move(fyne.NewPos(x, (h-acts.Height)/2))
+		actionsBG.Resize(fyne.NewSize(acts.Width+2*gap, h))
+		actionsBG.Move(fyne.NewPos(x-gap, 0))
+	} else {
+		actions.Resize(fyne.NewSize(0, 0))
+		actions.Move(fyne.NewPos(0, 0))
+		actionsBG.Resize(fyne.NewSize(0, 0))
+		actionsBG.Move(fyne.NewPos(0, 0))
+	}
 }
 
 func (a *area) CreateRenderer() fyne.WidgetRenderer {
@@ -1948,41 +2020,47 @@ func areaColor(string) fyne.ThemeColorName { return theme.ColorNameForeground }
 
 // areaCard builds one transcript text area for a message kind: an outlined
 // speech bubble - opaque theme surface inside, the kind's hue on the frame -
-// under a header line that names the kind and the message's tokens, generation
-// time and cost, in the body's own font.
+// with the title, tokens and generation time written into its top border and
+// the body immediately below.
 //
-// pre is the one word naming which region the card is in, printed before the kind
-// ("pending user"), and mark is the one word about what happened to its turn,
-// printed after it ("LLM output · interrupted"). Both are marks on the header
-// rather than the label, because the label is the *kind*: it keys the outline
-// colour, the bubble, and every lookup that finds a card by what it is. Turning a
-// state into a kind would move the card into a different vocabulary to save a word.
-func areaCard(pre, label, mark string, m metrics, body fyne.CanvasObject, align fyne.TextAlign) *area {
+// label is the kind: it keys the outline colour, the bubble, and every lookup
+// that finds a card by what it is. title is what the human reads there - the
+// same word for most cards, but a tool's own name for a tool result. pre names
+// the region ("pending user") and mark what happened to the turn ("LLM output
+// · interrupted"); both qualify the title rather than the kind, because turning
+// a state into a kind would move the card into a different vocabulary to save
+// a word.
+func areaCard(pre, label, title, mark string, m metrics, body fyne.CanvasObject, align fyne.TextAlign) *area {
 	mine := align == fyne.TextAlignTrailing
 	header := widget.NewRichText(&widget.TextSegment{
-		Text:  cardHeaderText(pre, label, mark, m),
+		Text:  cardHeaderText(pre, title, mark, m),
 		Style: widget.RichTextStyle{ColorName: areaColor(label), Alignment: align},
 	})
-	header.Wrapping = fyne.TextWrapWord
+	// A border legend is one line. Wrapping it would make the inset grow with
+	// the card's width, which is the line of height this change removes.
+	header.Wrapping = fyne.TextWrapOff
 	if rt, ok := body.(*widget.RichText); ok {
 		alignRT(rt, align)
 	} else if align != fyne.TextAlignLeading {
 		alignTree(body, align)
 	}
-	b := newBubble(label, mine)
 	pad := theme.Size(theme.SizeNamePadding)
-	// The actions row is empty for most cards, and an empty row layout has a zero
-	// MinSize, so a card without a control costs the header line nothing.
+	titleHeight := header.MinSize().Height
+	b := newBubble(label, mine)
+	b.topInset = titleHeight / 2
 	actions := container.NewHBox()
-	content := container.New(layout.NewCustomPaddedLayout(pad, bubbleTailDrop(b)+pad, pad, pad),
-		container.NewVBox(container.NewBorder(nil, nil, nil, actions, header), body))
+	content := container.New(layout.NewCustomPaddedLayout(titleHeight, bubbleTailDrop(b)+pad, pad, pad), body)
 	a := &area{
-		label:   label,
-		header:  header,
-		actions: actions,
-		body:    body,
-		bubble:  b,
-		stack:   container.NewStack(b, content),
+		label:       label,
+		header:      header,
+		actions:     actions,
+		body:        body,
+		bubble:      b,
+		content:     content,
+		titleHeight: titleHeight,
+		stack: container.NewStack(b, content, container.New(cardTitleLayout{},
+			canvas.NewRectangle(bubbleSurface()), header,
+			canvas.NewRectangle(bubbleSurface()), actions)),
 	}
 	a.ExtendBaseWidget(a)
 	return a
@@ -2118,10 +2196,21 @@ func blockCards(b block, showThinking bool) []fyne.CanvasObject {
 	}
 	if len(b.transcript) > 0 || b.kind == "user" || b.kind == "system" {
 		label, align := messageKindLabel(b)
-		if len(b.transcript) > 0 {
-			return []fyne.CanvasObject{areaCard(pre, label, mark, b.stats, transcriptGrid(b.transcript), align)}
+		// The kind stays "tool call" for colour and lookup, but the reader
+		// needs the tool that answered: "read" and "bash" are not the same
+		// event. Old transcripts carried no tool name, and bash was the only
+		// thing that could have run then.
+		title := label
+		if label == "tool call" {
+			title = b.tool
+			if title == "" {
+				title = model.ToolBash
+			}
 		}
-		return []fyne.CanvasObject{areaCard(pre, label, mark, b.stats, mdBody(b.text), align)}
+		if len(b.transcript) > 0 {
+			return []fyne.CanvasObject{areaCard(pre, label, title, mark, b.stats, transcriptGrid(b.transcript), align)}
+		}
+		return []fyne.CanvasObject{areaCard(pre, label, title, mark, b.stats, mdBody(b.text), align)}
 	}
 	switch b.kind {
 	case "assistant":
@@ -2135,30 +2224,30 @@ func blockCards(b block, showThinking bool) []fyne.CanvasObject {
 			if !showThinking {
 				body = plainRT(hiddenThinkingMarker(b.reasoning))
 			}
-			cards = append(cards, areaCard(pre, "thinking", mark, b.stats, body, fyne.TextAlignLeading))
+			cards = append(cards, areaCard(pre, "thinking", "thinking", mark, b.stats, body, fyne.TextAlignLeading))
 		}
 		// A tool-call-only turn has empty content: no prose to show, so emit
 		// no LLM output bubble rather than an empty violet frame. The turn's
 		// real output is the tool call result that follows.
 		if b.text != "" {
-			cards = append(cards, areaCard(pre, "LLM output", mark, b.stats, mdBody(b.text), fyne.TextAlignLeading))
+			cards = append(cards, areaCard(pre, "LLM output", "LLM output", mark, b.stats, mdBody(b.text), fyne.TextAlignLeading))
 		}
 		return cards
 	case "exit":
 		// A card like every other: the ✓ marker and the exit text stay two
 		// colours in one body, and the header says what the row is.
-		return []fyne.CanvasObject{areaCard(pre, "exit", mark, metrics{}, exitRT(b), fyne.TextAlignLeading)}
+		return []fyne.CanvasObject{areaCard(pre, "exit", "exit", mark, metrics{}, exitRT(b), fyne.TextAlignLeading)}
 	case "compaction":
 		// Its own card, in the transcript's flow: the session's story keeps
 		// one continuous scroll across the boundary.
-		return []fyne.CanvasObject{areaCard(pre, b.title, mark, metrics{}, mdBody(b.text), fyne.TextAlignLeading)}
+		return []fyne.CanvasObject{areaCard(pre, b.title, b.title, mark, metrics{}, mdBody(b.text), fyne.TextAlignLeading)}
 	case "error":
 		// The text most likely to be pasted somewhere else, and the one that used
 		// to need retyping: it is selectable like every other body now, in the
 		// same signal colour errorRT painted with.
-		return []fyne.CanvasObject{areaCard(pre, "error", mark, metrics{}, signalRT(b.text), fyne.TextAlignLeading)}
+		return []fyne.CanvasObject{areaCard(pre, "error", "error", mark, metrics{}, signalRT(b.text), fyne.TextAlignLeading)}
 	default: // notes: UI feedback, the session header, command results
-		return []fyne.CanvasObject{areaCard(pre, "note", mark, metrics{}, dimRT(b.text), fyne.TextAlignLeading)}
+		return []fyne.CanvasObject{areaCard(pre, "note", "note", mark, metrics{}, dimRT(b.text), fyne.TextAlignLeading)}
 	}
 }
 
@@ -2235,7 +2324,7 @@ func (l *liveArea) ensure(stream **liveStream, label string) {
 	*stream = s
 	// No mark here: this is the turn in flight, and what it will have been is
 	// not known until it commits.
-	l.box.Add(areaCard("", label, "", metrics{}, s.sec, fyne.TextAlignLeading))
+	l.box.Add(areaCard("", label, label, "", metrics{}, s.sec, fyne.TextAlignLeading))
 }
 
 // set renders one section: thinking hidden behind the toggle collapses to

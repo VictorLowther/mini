@@ -17,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/driver/desktop"
 	"fyne.io/fyne/v2/test"
 	"fyne.io/fyne/v2/theme"
@@ -1227,6 +1228,27 @@ func TestGUIMockupLeavesScrollbarGutter(t *testing.T) {
 		t.Error("no tool call card in the samples: nothing here has a scrollbar to collide with")
 	}
 
+	// The mockup is where the border controls get judged, so it must show
+	// both icon states the window can put there.
+	var sawEnd, sawExpand bool
+	for _, c := range m.cards {
+		for _, o := range c.area.actions.Objects {
+			b, ok := o.(*widget.Button)
+			if !ok {
+				continue
+			}
+			switch {
+			case b.Icon == theme.MediaStopIcon():
+				sawEnd = true
+			case b.Icon == theme.MenuDropDownIcon():
+				sawExpand = true
+			}
+		}
+	}
+	if !sawEnd || !sawExpand {
+		t.Errorf("mockup border controls: End=%v Expand=%v, want both", sawEnd, sawExpand)
+	}
+
 	for i, c := range m.cards {
 		if c.area.Size().Width <= 0 {
 			t.Errorf("card %d (%s) was never sized", i, c.label)
@@ -1735,7 +1757,7 @@ func TestGUILiveCardsAreCreatedAndGrownPerTurn(t *testing.T) {
 
 	p.Message(model.Message{"role": "tool", "content": "ignored", "tool_call_id": "c",
 		"extra": map[string]any{"command": "echo hi", "returncode": 0}})
-	if got := strings.Count(p.transcript(), "tool call"); got != 1 {
+	if got := strings.Count(p.transcript(), "bash"); got != 1 {
 		t.Fatalf("tool areas = %d, want 1:\n%s", got, p.transcript())
 	}
 
@@ -2170,8 +2192,15 @@ func TestGUIAreaHeadersAndAlignment(t *testing.T) {
 	}
 
 	tool := blockCards(block{kind: "tool", transcript: []string{"$ echo hi", "exit 0"}}, false)
-	if got := headerText(tool[0].(*area)); got != "tool call" {
-		t.Errorf("tool header = %q", got)
+	if got := headerText(tool[0].(*area)); got != "bash" {
+		t.Errorf("legacy tool header = %q, want the implicit bash", got)
+	}
+	read := blockCards(block{kind: "tool", tool: model.ToolRead, transcript: []string{"file.txt"}}, false)
+	if got := headerText(read[0].(*area)); got != "read" {
+		t.Errorf("read header = %q, want the tool's name", got)
+	}
+	if got := read[0].(*area).label; got != "tool call" {
+		t.Errorf("read card's kind = %q, want the stable tool-call kind", got)
 	}
 
 	// The header is the body's plain font: no bold, no size override.
@@ -2189,6 +2218,61 @@ func TestGUIAreaHeadersAndAlignment(t *testing.T) {
 		if got := headerColor(a); got != theme.ColorNameForeground {
 			t.Errorf("header of %q is %q, want the plain foreground", headerText(a), got)
 		}
+	}
+}
+
+// TestGUIAreaTitleSitsInTheBorder pins the space-saving shape: the title is
+// painted over the bubble's top stroke on an opaque patch, and the body starts
+// where the title ends instead of below a header row of its own.
+func TestGUIAreaTitleSitsInTheBorder(t *testing.T) {
+	test.NewApp()
+	a := areaCard("", "note", "note", "", metrics{}, plainRT("line one\nline two"), fyne.TextAlignLeading)
+	w := test.NewWindow(a)
+	defer w.Close()
+	w.Resize(fyne.NewSize(400, 200))
+
+	if len(a.content.Objects) != 1 || a.content.Objects[0] != a.body {
+		t.Fatal("the body still shares a row with the title")
+	}
+	trim, ok := a.stack.Objects[len(a.stack.Objects)-1].(*fyne.Container)
+	if !ok || len(trim.Objects) != 4 {
+		t.Fatal("the card has no title strip over its border")
+	}
+	bg, ok := trim.Objects[0].(*canvas.Rectangle)
+	if !ok {
+		t.Fatal("the title has no opaque patch to break the outline with")
+	}
+	if !sameColor(bg.FillColor, bubbleSurface()) {
+		t.Error("the title patch is not the card's own surface colour")
+	}
+	if bg.Size().Height < a.header.Size().Height {
+		t.Error("the title patch does not cover the whole header")
+	}
+	if bodyTop := a.content.Position().Y + a.body.Position().Y; bodyTop < a.header.Position().Y+a.header.Size().Height {
+		t.Errorf("body starts at y=%v, under a header ending at y=%v", bodyTop, a.header.Position().Y+a.header.Size().Height)
+	}
+	lineY := a.bubble.shape.Points[0].Y
+	if center := a.header.Position().Y + a.header.Size().Height/2; lineY < center-1 || lineY > center+1 {
+		t.Errorf("top stroke at y=%v, title centred at y=%v", lineY, center)
+	}
+
+	// Controls share the title's centring, and carry no text label.
+	btn := widget.NewButtonWithIcon("", theme.MenuDropDownIcon(), nil)
+	a.setActions(btn)
+	acts := trim.Objects[3].(*fyne.Container)
+	if len(acts.Objects) != 1 || acts.Objects[0] != btn || btn.Text != "" {
+		t.Fatal("the border control is not the icon-only button it was given")
+	}
+	lineY = a.bubble.shape.Points[0].Y
+	btnY := acts.Position().Y + btn.Position().Y + btn.Size().Height/2
+	if lineY < btnY-1 || lineY > btnY+1 {
+		t.Errorf("top stroke at y=%v, button centred at y=%v", lineY, btnY)
+	}
+	if a.header.Position().X < 10 {
+		t.Errorf("title starts only %v from the left edge; the frame needs a visible run", a.header.Position().X)
+	}
+	if right := acts.Position().X + acts.Size().Width; right > a.Size().Width-10 {
+		t.Errorf("button ends only %v from the right edge; the frame needs a visible run", a.Size().Width-right)
 	}
 }
 

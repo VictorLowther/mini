@@ -16,6 +16,7 @@ import (
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/driver/desktop"
 	"fyne.io/fyne/v2/test"
+	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 
 	"github.com/VictorLowther/mini/agent"
@@ -973,14 +974,18 @@ func TestGUIJobCardEndsItsOwnJob(t *testing.T) {
 		t.Fatalf("a running job's card carries %d controls, want its End button", len(ar.actions.Objects))
 	}
 	btn := ar.actions.Objects[0].(*widget.Button)
-	if btn.Text != "End" {
-		t.Fatalf("button reads %q", btn.Text)
+	if btn.Text != "" {
+		t.Errorf("card button carries the text %q; the icon is the affordance", btn.Text)
+	}
+	if btn.Icon != theme.MediaStopIcon() {
+		t.Error("the End control has no stop icon")
 	}
 
 	// First press arms and touches nothing: the run is not ours to end by accident.
+	// With no label to change, the warning icon is the confirmation.
 	btn.OnTapped()
-	if btn.Text != "End it?" {
-		t.Errorf("after the first press the button reads %q, want the confirmation", btn.Text)
+	if btn.Icon != theme.WarningIcon() {
+		t.Error("after the first press the button did not switch to the warning icon")
 	}
 	select {
 	case id := <-ended:

@@ -189,7 +189,7 @@ func ShowMockup() {
 		container.NewBorder(nil, nil, widget.NewLabel("strength"), strengthLabel, strengthSlider),
 		beforeCheck)
 	hint := widget.NewLabel("Cmd-Q or the close button quits. The five coloured kinds are " +
-		"user (blue), harness (amber), thinking (slate), tool call (green), LLM output (violet); " +
+		"user (blue), harness (amber), thinking (slate), tool (green), LLM output (violet); " +
 		"note, error, exit and compaction take the neutral frame. Cards stop short of the " +
 		"scrollbar by the transcript's own gutter.")
 	hint.Wrapping = fyne.TextWrapWord
@@ -217,9 +217,9 @@ func mockSamples() []mockCard {
 			transcript: longTranscript(24)},
 		// The specialized tool cards, painted collapsed the way the window paints
 		// them: a read that says which window it read, a launched agent that says
-		// which job it started, a kill that names the job it ended. The Expand
-		// control each of these carries in the window is not drawn here - it is the
-		// view's, attached in attachCardActions, and the mockup has no view.
+		// which job it started, a kill that names the job it ended. Their border
+		// controls are drawn here too - inert, but laid out by the same area the
+		// window uses - because the icons are part of the design being judged.
 		{kind: "tool", tcid: "call_3", state: "finished", tool: model.ToolRead,
 			transcript: []string{"$ read config/configs/mini.yaml",
 				"read 365-409 / 438 lines", "  retry_stop_after_attempt: 10", "  observation_template: |"},
@@ -298,11 +298,32 @@ func mockSamples() []mockCard {
 		// specialized card is the design being judged here, not its expansion.
 		for _, o := range blockCards(b.collapsed(), true) {
 			if ar, ok := o.(*area); ok {
+				ar.setActions(mockActions(b)...)
 				out = append(out, mockCard{area: ar, label: ar.label})
+				break // one card's controls go on its first area
 			}
 		}
 	}
 	return out
+}
+
+// mockActions are the same controls a live row can carry, minus the behaviour:
+// the mockup has no view to expand or end anything. Drawing them matters now that
+// they live on the card's border - an icon that crowds its title is a design
+// fault this tool is supposed to show.
+func mockActions(b block) []fyne.CanvasObject {
+	var acts []fyne.CanvasObject
+	if b.job != "" && b.isRunning() {
+		end := widget.NewButtonWithIcon("", theme.MediaStopIcon(), func() {})
+		end.Importance = widget.DangerImportance
+		acts = append(acts, end)
+	}
+	if b.expandable() {
+		expand := widget.NewButtonWithIcon("", theme.MenuDropDownIcon(), func() {})
+		expand.Importance = widget.LowImportance
+		acts = append(acts, expand)
+	}
+	return acts
 }
 
 // longTranscript is a command result that overflows a card's ten-line cap, so

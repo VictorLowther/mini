@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/theme"
+	"fyne.io/fyne/v2/widget"
 
 	"github.com/VictorLowther/mini/agent"
 	"github.com/VictorLowther/mini/env"
@@ -274,25 +276,31 @@ func TestGUIExpandControlTradesSummaryForBody(t *testing.T) {
 	p.do(func() {
 		// The End button a job card carries and this one are separate controls in
 		// the same header row, so neither has to displace the other.
-		if findButton(t, p.v.body, "Expand") == nil {
+		expand := findCardButton(t, p.v.body, theme.MenuDropDownIcon())
+		if expand == nil {
 			t.Fatal("a collapsed card has no way to expand it")
+		}
+		if expand.Icon != theme.MenuDropDownIcon() {
+			t.Error("Expand has no expand icon")
 		}
 	})
 
-	tapButton(t, p, "Expand")
+	tapButton(t, p, theme.MenuDropDownIcon())
 	if view := p.transcript(); !strings.Contains(view, "alpha") ||
 		!strings.Contains(view, "[continue with from=3]") {
 		t.Errorf("expanding did not bring the body back:\n%s", view)
 	}
 	p.do(func() {
-		if findButton(t, p.v.body, "Expand") != nil {
+		if findCardButton(t, p.v.body, theme.MenuDropDownIcon()) != nil {
 			t.Error("an expanded card still says Expand")
 		}
-		if findButton(t, p.v.body, "Collapse") == nil {
+		if collapse := findCardButton(t, p.v.body, theme.MenuDropUpIcon()); collapse == nil {
 			t.Error("an expanded card cannot be collapsed again")
+		} else if collapse.Icon != theme.MenuDropUpIcon() {
+			t.Error("Collapse has no collapse icon")
 		}
 	})
-	tapButton(t, p, "Collapse")
+	tapButton(t, p, theme.MenuDropUpIcon())
 	if view := p.transcript(); strings.Contains(view, "alpha") {
 		t.Errorf("collapsing again left the body on screen:\n%s", view)
 	}
@@ -340,7 +348,7 @@ func TestCardRefreshRespectsTheExpandedChoice(t *testing.T) {
 
 	// Expanded, the same refresh paints the live tail - and follows it as the
 	// job writes, which is what the card is for.
-	tapButton(t, p, "Expand")
+	tapButton(t, p, theme.MenuDropDownIcon())
 	write("step 1\nstep 2\n")
 	p.do(func() { p.v.refreshJobCards() })
 	if view := p.transcript(); !strings.Contains(view, "step 2") {
@@ -348,14 +356,38 @@ func TestCardRefreshRespectsTheExpandedChoice(t *testing.T) {
 	}
 }
 
+// findCardButton finds a card control by its icon: the buttons carry no text,
+// so the icon is the only thing a human or a test can recognise them by.
+func findCardButton(t *testing.T, o fyne.CanvasObject, icon fyne.Resource) *widget.Button {
+	t.Helper()
+	if b, ok := o.(*widget.Button); ok && b.Icon == icon {
+		return b
+	}
+	if c, ok := o.(*fyne.Container); ok {
+		for _, ch := range c.Objects {
+			if b := findCardButton(t, ch, icon); b != nil {
+				return b
+			}
+		}
+	}
+	if v, ok := o.(interface{ CreateRenderer() fyne.WidgetRenderer }); ok {
+		for _, ch := range v.CreateRenderer().Objects() {
+			if b := findCardButton(t, ch, icon); b != nil {
+				return b
+			}
+		}
+	}
+	return nil
+}
+
 // tapButton presses the card control a human would reach for, on the canvas
 // thread, and lets anything it posts run.
-func tapButton(t *testing.T, p *guiPane, label string) {
+func tapButton(t *testing.T, p *guiPane, icon fyne.Resource) {
 	t.Helper()
 	p.do(func() {
-		b := findButton(t, p.v.body, label)
+		b := findCardButton(t, p.v.body, icon)
 		if b == nil {
-			t.Fatalf("no %q button on screen", label)
+			t.Fatal("card button with that icon is not on screen")
 		}
 		b.Tapped(&fyne.PointEvent{Position: b.Position()})
 	})
@@ -409,7 +441,7 @@ func TestGUIRealReadCallPaintsItsWindowNotItsBody(t *testing.T) {
 		break
 	}
 
-	tapButton(t, p, "Expand")
+	tapButton(t, p, theme.MenuDropDownIcon())
 	if view := p.transcript(); !strings.Contains(view, "alpha") || !strings.Contains(view, "charlie") {
 		t.Errorf("expanding the real card did not bring the file back:\n%s", view)
 	}
