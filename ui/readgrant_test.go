@@ -123,3 +123,43 @@ func TestGrantKeysAbsentForCommands(t *testing.T) {
 		t.Errorf("a command confirmation offered a path grant:\n%s", text)
 	}
 }
+
+// A grant answers the read's question, not every question behind it. A batch
+// that also holds a command must still ask about that command.
+func TestReadGrantDoesNotApproveTheRestOfTheBatch(t *testing.T) {
+	work, elsewhere := t.TempDir(), t.TempDir()
+	target := filepath.Join(elsewhere, "notes.txt")
+	if err := os.WriteFile(target, []byte("x\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	policy, err := model.NewPathPolicy(work, nil, nil, nil, "ask")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v, _ := policy.Check(target); v != model.PathAsk {
+		t.Fatalf("precondition: verdict = %v, want ask", v)
+	}
+	cfg := newConfig("confirm")
+	loop := &agent.Loop{Env: &env.Local{CWD: work}, Paths: policy}
+	h := newHarness(t, cfg, "/a\n\n", true)
+	ih, err := New(h.ui, cfg, loop)
+	if err != nil {
+		t.Fatal(err)
+	}
+	actions := []model.Action{
+		{Tool: model.ToolRead, Command: target, Args: map[string]any{"path": target}},
+		{Tool: model.ToolBash, Command: "echo later", Args: map[string]any{"command": "echo later"}},
+	}
+	if err := ih.BeforeExecute(context.Background(), actions, nil); err != nil {
+		t.Fatalf("BeforeExecute err = %v (%s)", err, h.out.String())
+	}
+	if len(h.ui.kinds) != 2 {
+		t.Errorf("asked %d questions, want the read and the command: %s", len(h.ui.kinds), kinds(h))
+	}
+	if v, _ := policy.Check(target); v != model.PathAllow {
+		t.Errorf("the grant was not applied: verdict = %v", v)
+	}
+	if got := strings.Count(h.out.String(), "Execute 2 action(s)?"); got != 2 {
+		t.Errorf("the batch was announced %d times, want the prompt again after the grant:\n%s", got, h.out.String())
+	}
+}

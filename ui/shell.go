@@ -1946,14 +1946,20 @@ func (sh *shell) menus() *fyne.MainMenu {
 	})
 	sh.cancelItem = cancel
 	run.Items = append(run.Items, cancel)
-	run.Items = append(run.Items, fyne.NewMenuItem("Compact now", func() {
+	compact := fyne.NewMenuItem("Compact now", func() {
 		g := sh.selected()
 		if g == nil || !g.loopRunning() {
 			return
 		}
 		g.loop.RequestCompaction()
 		g.v.noteLocal("compaction armed: runs before the model's next turn")
-	}))
+	})
+	// Compaction belongs to the session like the mode does, so it takes the next
+	// option chord in the same family. The item is the shortcut's action as well
+	// as the menu's: a chord that called a copy of the handler could drift from
+	// what the menu promises, including the note that says the request is armed.
+	compact.Shortcut = &desktop.CustomShortcut{KeyName: fyne.Key4, Modifier: fyne.KeyModifierAlt}
+	run.Items = append(run.Items, compact)
 	// Mode is the slash commands' replacement. It is a menu rather than a chord
 	// alone because the mode decides whether a keystroke runs a command, and a
 	// human who cannot see which mode they are in cannot predict either; the

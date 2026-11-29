@@ -535,14 +535,3 @@ func truncateVisible(s string, maxLines int) string {
 	return strings.Join(lines[:maxLines], "\n") +
 		fmt.Sprintf("\n… %d more lines", len(lines)-maxLines)
 }
-
-// collapseSpaces makes running text safe to wrap: model output arrives with
-// soft line breaks sprinkled through it, and re-wrapping hard newlines
-// mid-sentence is what made the thinking block ragged.
-func collapseSpaces(s string) string {
-	lines := strings.Split(strings.Trim(s, "\n"), "\n")
-	for i, l := range lines {
-		lines[i] = strings.TrimSpace(l)
-	}
-	return strings.Join(lines, "\n")
-}

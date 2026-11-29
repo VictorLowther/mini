@@ -981,7 +981,7 @@ func (v *guiView) settleCards() {
 	changed := false
 	for i := range v.committed {
 		b := &v.committed[i]
-		if b.tcid == "" || b.state != "created" || b.job != "" {
+		if b.state != "created" || b.job != "" {
 			continue
 		}
 		head := ""

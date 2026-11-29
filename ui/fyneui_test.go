@@ -2713,3 +2713,79 @@ func TestGUICardBodiesAreSelectable(t *testing.T) {
 		}
 	}
 }
+
+// A retry starts a new model attempt. Text the failed attempt streamed belongs
+// to a discarded answer and must not be the prefix of the one that follows.
+func TestGUIRetryStartsWithAnEmptyStream(t *testing.T) {
+	c := newConfig("yolo")
+	l := &agent.Loop{Cfg: c, Model: &model.Deterministic{}, Env: &env.Local{}}
+	p := newGUIForTest(t, c, l)
+	p.do(func() { p.prepareTranscript() })
+
+	l.Handler.Reasoning("abandoned thinking")
+	l.Handler.Content("abandoned answer")
+	if _, content := liveText(p); content != "abandoned answer" {
+		t.Fatalf("precondition: live text = %q", content)
+	}
+
+	p.RetryNotice(1, 3, errors.New("transient failure"), time.Second)
+	drainPosts() // the posted clear lands behind the chunks already promised
+	if reasoning, content := p.StreamText(); reasoning != "" || content != "" {
+		t.Errorf("stream buffers still hold the failed attempt: %q/%q", reasoning, content)
+	}
+	l.Handler.Reasoning("kept thinking")
+	l.Handler.Content("kept answer")
+	if reasoning, content := liveText(p); reasoning != "kept thinking" || content != "kept answer" {
+		t.Errorf("live text = %q/%q, want only the retried answer", reasoning, content)
+	}
+}
+
+// The window's ask has the same race: a wake-up cancels the prompt at the
+// instant a human answers it. Both select cases can be ready, and the answer
+// has to win whichever one the runtime chose.
+func TestGUIAskKeepsAnAnswerThatRacesWithWork(t *testing.T) {
+	c := newConfig("confirm")
+	l := &agent.Loop{Cfg: c, Model: &model.Deterministic{}, Env: &env.Local{}}
+	p := newGUIForTest(t, c, l)
+	original := p.sh.post
+	var mu sync.Mutex
+	var wake context.CancelFunc
+	// The question is published before its panel is posted. Resolve and cancel
+	// inside that post so Ask reaches its select with BOTH cases ready: a plain
+	// select then picks one at random, which is exactly the race being fixed.
+	p.sh.post = func(fn func()) {
+		original(fn)
+		mu.Lock()
+		cancel, queued := wake, wake != nil
+		wake = nil
+		mu.Unlock()
+		if queued {
+			p.resolve(Answer{Text: "yes"})
+			cancel()
+		}
+	}
+	type result struct {
+		answer Answer
+		err    error
+	}
+	for i := 0; i < 32; i++ {
+		ctx, cancel := context.WithCancel(context.Background())
+		mu.Lock()
+		wake = cancel
+		mu.Unlock()
+		got := make(chan result, 1)
+		go func() {
+			ans, err := p.Ask(ctx, Question{Kind: AskConfirm, Title: "run it?", Cfg: c})
+			got <- result{ans, err}
+		}()
+		select {
+		case r := <-got:
+			if r.err != nil || r.answer.Text != "yes" {
+				t.Fatalf("Ask returned %+v, %v; want the typed answer", r.answer, r.err)
+			}
+		case <-time.After(5 * time.Second):
+			cancel()
+			t.Fatal("Ask did not return after the answer and cancellation")
+		}
+	}
+}

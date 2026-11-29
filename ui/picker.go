@@ -308,20 +308,6 @@ func (p *sessionPicker) targets() []SessionRow {
 // say puts a line in the status, for an action that stays on the pane.
 func (p *sessionPicker) say(text string) { p.status.SetText(text) }
 
-// clearChecks empties the selection, for an action that consumed the rows it was
-// given and leaves the list up: the checks that did their work must not sit there
-// inviting the human to do it twice.
-func (p *sessionPicker) clearChecks() {
-	p.syncing = true
-	for _, e := range p.entries {
-		if e.check.Checked {
-			e.check.SetChecked(false)
-		}
-	}
-	p.syncing = false
-	p.refilter()
-}
-
 func (p *sessionPicker) entry(id string) *pickerEntry {
 	for _, e := range p.entries {
 		if e.row.ID == id {

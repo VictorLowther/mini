@@ -86,7 +86,7 @@ type UI interface {
 }
 
 // SlashUser is the optional half of UI for a front end whose input line doubles as
-// a command line. A terminal has no menu, so /y, /compact and /quit are the only
+// a command line. A terminal has no menu, so commands like /y and /quit are the only
 // way to reach those things and typed text has to be read as commands. A window
 // has a menu bar and chords, and reading its input the same way would let a
 // sentence that happens to start with "/" act as a control the human never meant

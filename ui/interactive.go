@@ -123,84 +123,88 @@ func (h *Interactive) BeforeExecute(ctx context.Context, actions []model.Action,
 	if is, ok := h.UI.(Issuer); ok {
 		is.IssueCalls(actions)
 	}
-	ask := false
-	why := ""
-	// The read that triggered the prompt, if a read is what triggered it. `/a`
-	// and `/f` mean something for a path and nothing for a command, and offering
-	// them on a `rm -rf` confirmation would be an affordance for something that
-	// cannot be granted.
-	var grantTarget *model.Action
-	for i, a := range actions {
-		need, reason := h.shouldAsk(a)
-		if !need {
-			continue
+	// A standing grant answers the read's question, not the rest of the
+	// batch. Resume the scan after the granted action and ask whatever is
+	// still waiting; only an empty scan means the whole batch is covered.
+	start := 0
+	for {
+		ask, why := false, ""
+		grantIndex := -1
+		for i := start; i < len(actions); i++ {
+			a := actions[i]
+			need, reason := h.shouldAsk(a)
+			if !need {
+				continue
+			}
+			ask, why = true, reason
+			if a.ToolName() == model.ToolRead && h.slash && h.Loop != nil && h.Loop.Paths != nil {
+				grantIndex = i
+			}
+			break
 		}
-		ask, why = true, reason
-		if a.ToolName() == model.ToolRead && h.slash && h.Loop != nil && h.Loop.Paths != nil {
-			grantTarget = &actions[i]
+		if !ask {
+			return nil
 		}
-		break
-	}
-	if !ask {
-		return nil
-	}
-	title := confirmationTitle(len(actions), why, h.commandHint())
-	if grantTarget != nil {
-		// Say what the keys do AND what they do not: a grant that outlived the
-		// session silently would be a setting the human believes they removed by
-		// closing the window.
-		title += "\n/a allows this directory and /f this file for the rest of this session; Enter runs once. To keep it, put the path in agent.read_allow."
-	}
-	ans, err := h.UI.Ask(ctx, Question{
-		Kind:    AskConfirm,
-		Title:   title,
-		Actions: actions,
-		Cfg:     h.Cfg,
-		// Whose commands these are. The child's loop puts its own name in the
-		// template variables it hands to BeforeExecute, so the label travels
-		// with the request instead of being looked up from an id that cannot be
-		// compared across layers (decision 13).
-		Origin: askerOf(tvars),
-	})
-	if err != nil {
-		return err
-	}
-	if !ans.Reject {
-		return nil
-	}
-	if grantTarget != nil {
-		// The answer arrives as a rejection carrying the typed line, which is how
-		// `/u` already works: anything other than Enter is the human speaking, and
-		// a grant is the human speaking in a direction that happens to let the
-		// batch run.
-		key := strings.TrimSpace(ans.Text)
-		if ans.Reject && (key == "/a" || key == "/f") {
-			target, err := h.Loop.ResolvePath(grantTarget.Command)
-			if err == nil {
-				if key == "/a" {
-					target = filepath.Dir(target)
+		grants := grantIndex >= 0
+		title := confirmationTitle(len(actions), why, h.commandHint())
+		if grants {
+			// Say what the keys do AND what they do not: a grant that outlived the
+			// session silently would be a setting the human believes they removed by
+			// closing the window.
+			title += "\n/a allows this directory and /f this file for the rest of this session; Enter runs once. To keep it, put the path in agent.read_allow."
+		}
+		ans, err := h.UI.Ask(ctx, Question{
+			Kind:    AskConfirm,
+			Title:   title,
+			Actions: actions,
+			Cfg:     h.Cfg,
+			// Whose commands these are. The child's loop puts its own name in the
+			// template variables it hands to BeforeExecute, so the label travels
+			// with the request instead of being looked up from an id that cannot be
+			// compared across layers (decision 13).
+			Origin: askerOf(tvars),
+		})
+		if err != nil {
+			return err
+		}
+		if !ans.Reject {
+			return nil
+		}
+		if grants {
+			// The answer arrives as a rejection carrying the typed line, which is how
+			// `/u` already works: anything other than Enter is the human speaking, and
+			// a grant is the human speaking in a direction that happens to let the
+			// batch run.
+			key := strings.TrimSpace(ans.Text)
+			if key == "/a" || key == "/f" {
+				target, err := h.Loop.ResolvePath(actions[grantIndex].Command)
+				if err == nil {
+					if key == "/a" {
+						target = filepath.Dir(target)
+					}
+					h.Loop.Paths.Grant(target)
+					start = grantIndex + 1
+					continue
 				}
-				h.Loop.Paths.Grant(target)
-				return nil
 			}
 		}
+		if h.slash && ans.Text == "/u" {
+			// /u: skip the batch and hand control back to the user. Nothing was
+			// typed, so there is no human message to show at all - the refusal lives
+			// in the calls' results, and this one sentence is the harness directing
+			// the model, which earns the harness's own card.
+			return refused("the user took the batch back without comment; do not re-run these commands",
+				len(actions),
+				interruptUser("Commands not executed. Switching to human mode", "UserRejection"))
+		}
+		// The comment is the human's own message, verbatim, on their side. The
+		// reason the calls did not run goes in each call's result, because that is
+		// where the model looks to find out what happened to a call. Narrating the
+		// refusal as a message the user sent is the ancestor's shape; no harness in
+		// docs/harness-turn-framing.md does it.
+		return refused("refused by the user; do not re-run these commands unchanged",
+			len(actions), userWords(ans.Text, "UserRejection"))
 	}
-	if h.slash && ans.Text == "/u" {
-		// /u: skip the batch and hand control back to the user. Nothing was
-		// typed, so there is no human message to show at all - the refusal lives
-		// in the calls' results, and this one sentence is the harness directing
-		// the model, which earns the harness's own card.
-		return refused("the user took the batch back without comment; do not re-run these commands",
-			len(actions),
-			interruptUser("Commands not executed. Switching to human mode", "UserRejection"))
-	}
-	// The comment is the human's own message, verbatim, on their side. The
-	// reason the calls did not run goes in each call's result, because that is
-	// where the model looks to find out what happened to a call. Narrating the
-	// refusal as a message the user sent is the ancestor's shape; no harness in
-	// docs/harness-turn-framing.md does it.
-	return refused("refused by the user; do not re-run these commands unchanged",
-		len(actions), userWords(ans.Text, "UserRejection"))
 }
 
 // refused attaches the reason a batch never ran to each of its calls, in the
