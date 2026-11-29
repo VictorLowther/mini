@@ -261,6 +261,61 @@ RETURNING `+jobColumns,
 	return &row, nil
 }
 
+// FinishJobWithEvent moves a running job to a terminal state and queues one
+// exit firing for it in a single transaction. FinishJob plus RecordJobEvent
+// used to be two commits: a crash or a reader between them left a finished job
+// whose result would never be delivered, or a firing about a job that was
+// still running. Callers that finish a job and owe the model its result must
+// use this method instead of the two separate ones.
+//
+// The event always belongs to id. Its MonitorID and Reason default to "exit"
+// and the new state; FiredAt and Elapsed default to the row's ended_at and
+// its duration. The other fields are kept as supplied: an exit code of nil is
+// a fact, not an unset value.
+func (s *Session) FinishJobWithEvent(id, state string, exitCode *int, reason string, e JobEventRow) (*JobRow, int64, error) {
+	if !Terminal(state) {
+		return nil, 0, fmt.Errorf("session store: %q is not a terminal job state", state)
+	}
+	tx, err := s.store.db.Begin()
+	if err != nil {
+		return nil, 0, fmt.Errorf("session store: begin finish: %w", err)
+	}
+	defer tx.Rollback()
+	now := time.Now().UnixMilli()
+
+	row, err := scanJob(tx.QueryRow(`UPDATE jobs
+SET state = ?, exit_code = ?, exit_reason = ?, ended_at = ?, updated_at = ?
+WHERE session_id = ? AND id = ? AND state = 'running'
+RETURNING `+jobColumns,
+		state, int64p(exitCode), reason, now, now, s.ID.String(), id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, 0, fmt.Errorf("%w: %s", ErrUnknownJob, id)
+	}
+	if err != nil {
+		return nil, 0, fmt.Errorf("session store: finish job %s: %w", id, err)
+	}
+	e.JobID = row.ID
+	e.MonitorID = or(e.MonitorID, "exit")
+	e.Reason = or(e.Reason, state)
+	if e.FiredAt == 0 {
+		e.FiredAt = now
+		if row.EndedAt != nil {
+			e.FiredAt = *row.EndedAt
+		}
+	}
+	if e.Elapsed == 0 && row.EndedAt != nil {
+		e.Elapsed = *row.EndedAt - row.StartedAt
+	}
+	eventID, err := insertJobEvent(tx, s.ID.String(), e)
+	if err != nil {
+		return nil, 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, 0, fmt.Errorf("session store: commit finish: %w", err)
+	}
+	return &row, eventID, nil
+}
+
 // RunningJobIDs is the set a wait has to watch: the ids this session believes
 // are still burning. It comes from the store rather than the live handles
 // because the store is the source of truth for liveness, and a wait that asked
@@ -301,12 +356,23 @@ WHERE session_id = ? AND id = ?`, pid, pgid, time.Now().UnixMilli(), s.ID.String
 // front end can show the human what mini cannot prove - that nothing is still
 // holding the GPU - instead of printing "still running" from a stale column.
 func (s *Session) SweepOrphanedJobs() ([]string, error) {
-	rows, err := s.store.db.Query(`SELECT id, label, command, started_at FROM jobs
-WHERE session_id = ? AND state = 'running'`, s.ID.String())
+	tx, err := s.store.db.Begin()
 	if err != nil {
-		return nil, fmt.Errorf("session store: find orphaned jobs: %w", err)
+		return nil, fmt.Errorf("session store: begin orphan sweep: %w", err)
 	}
-	defer rows.Close()
+	defer tx.Rollback()
+	now := time.Now().UnixMilli()
+	// One statement decides and returns the rows it actually changed. The old
+	// SELECT-then-UPDATE pair could warn and fire about a job that finished in
+	// between: by the time the UPDATE ran, that job was no longer running and
+	// was not in its RETURNING set, but the stale SELECT still was.
+	rows, err := tx.Query(`UPDATE jobs SET state = 'orphaned', ended_at = ?, updated_at = ?,
+		exit_reason = 'process ownership was lost when mini stopped'
+WHERE session_id = ? AND state = 'running'
+RETURNING id, label, command, started_at`, now, now, s.ID.String())
+	if err != nil {
+		return nil, fmt.Errorf("session store: sweep orphaned jobs: %w", err)
+	}
 	type stale struct {
 		id, label, command string
 		started            int64
@@ -315,21 +381,40 @@ WHERE session_id = ? AND state = 'running'`, s.ID.String())
 	for rows.Next() {
 		var v stale
 		if err := rows.Scan(&v.id, &v.label, &v.command, &v.started); err != nil {
-			return nil, fmt.Errorf("session store: find orphaned jobs: %w", err)
+			rows.Close()
+			return nil, fmt.Errorf("session store: sweep orphaned jobs: %w", err)
 		}
 		staleRows = append(staleRows, v)
 	}
 	if err := rows.Err(); err != nil {
+		rows.Close()
 		return nil, err
 	}
-	if len(staleRows) == 0 {
-		return nil, nil
+	rows.Close() // release the statement before the firings on this transaction
+
+	for _, v := range staleRows {
+		name := v.label
+		if name == "" {
+			name = v.command
+		}
+		// Orphaning *is* a finish, so it queues a firing like any other, and the
+		// result becomes debt the resumed conversation pays at its first step
+		// boundary. Without this the model learns nothing about a soak its own
+		// previous process was killed holding - the ending happened, nobody was
+		// told, and the log just stopped growing.
+		//
+		// This is also where an unfired monitor on the job would be cancelled
+		// when monitors exist: a job that finished cannot produce another
+		// result, and the exit firing is its last word. See Manager.recordExit.
+		if _, err := insertJobEvent(tx, s.ID.String(), JobEventRow{
+			JobID: v.id, MonitorID: "exit", Reason: JobOrphaned,
+			FiredAt: now, ExitReason: trunc(name, 60),
+		}); err != nil {
+			return nil, err
+		}
 	}
-	now := time.Now().UnixMilli()
-	if _, err := s.store.db.Exec(`UPDATE jobs SET state = 'orphaned', ended_at = ?, updated_at = ?,
-	exit_reason = 'process ownership was lost when mini stopped'
-WHERE session_id = ? AND state = 'running'`, now, now, s.ID.String()); err != nil {
-		return nil, fmt.Errorf("session store: sweep orphaned jobs: %w", err)
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("session store: commit orphan sweep: %w", err)
 	}
 	warnings := make([]string, 0, len(staleRows))
 	for _, v := range staleRows {
@@ -340,21 +425,6 @@ WHERE session_id = ? AND state = 'running'`, now, now, s.ID.String()); err != ni
 		warnings = append(warnings, fmt.Sprintf(
 			"marked reloaded running job %s (%s) as orphaned; original process ownership was lost",
 			v.id, trunc(name, 60)))
-		// Orphaning *is* a finish, so it queues a firing like any other, and the
-		// result becomes debt the resumed conversation pays at its first step
-		// boundary. Without this the model learns nothing about a soak its own
-		// previous process was killed holding - the ending happened, nobody was
-		// told, and the log just stopped growing.
-		//
-		// This is also where an unfired monitor on the job would be cancelled
-		// when monitors exist: a job that finished cannot produce another
-		// result, and the exit firing is its last word. See Manager.recordExit.
-		if _, err := s.RecordJobEvent(JobEventRow{
-			JobID: v.id, MonitorID: "exit", Reason: JobOrphaned,
-			FiredAt: now, ExitReason: trunc(name, 60),
-		}); err != nil {
-			return warnings, err
-		}
 	}
 	return warnings, nil
 }
@@ -390,16 +460,25 @@ type JobEventRow struct {
 	DeliveredAt *int64
 }
 
-// RecordJobEvent appends one firing.
+// RecordJobEvent appends one firing on its own. FinishJobWithEvent is the
+// method to use when the firing belongs to a job ending in the same step.
 func (s *Session) RecordJobEvent(e JobEventRow) (int64, error) {
 	if e.FiredAt == 0 {
 		e.FiredAt = time.Now().UnixMilli()
 	}
+	return insertJobEvent(s.store.db, s.ID.String(), e)
+}
+
+// insertJobEvent writes one firing through whatever runner the caller is using:
+// the pool for a standalone append, or the finish transaction for an atomic
+// outcome. Both paths must apply the same defaults or a firing would change
+// shape depending on which door it came through.
+func insertJobEvent(db sqlRunner, sessionID string, e JobEventRow) (int64, error) {
 	var id int64
-	err := s.store.db.QueryRow(`INSERT INTO job_events
+	err := db.QueryRow(`INSERT INTO job_events
 (session_id, job_id, monitor_id, reason, line_no, byte_offset, matched, context, elapsed, exit_code, fired_at, delivered_at)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL) RETURNING id`,
-		s.ID.String(), e.JobID, or(e.MonitorID, "exit"), e.Reason, int64p(e.LineNo),
+		sessionID, e.JobID, or(e.MonitorID, "exit"), e.Reason, int64p(e.LineNo),
 		e.ByteOffset, e.Matched, or(e.Context, e.ExitReason), e.Elapsed, int64p(e.ExitCode), e.FiredAt).Scan(&id)
 	if err != nil {
 		return 0, fmt.Errorf("session store: record job event: %w", err)

@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -34,6 +35,21 @@ type Store struct {
 	// path is the database file, kept so the mode can be restated on close.
 	path string
 }
+
+// sqlRunner is the read/write surface shared by *sql.DB and *sql.Tx. Migrations
+// take it rather than *sql.DB so one startup can put every schema change in a
+// single transaction; two processes opening the same legacy file must not both
+// decide an ALTER is still needed.
+type sqlRunner interface {
+	Exec(query string, args ...any) (sql.Result, error)
+	Query(query string, args ...any) (*sql.Rows, error)
+	QueryRow(query string, args ...any) *sql.Row
+}
+
+// migrationGate is a test-only seam held just after the migration transaction
+// begins, so a test can prove a second Open waits for the first to commit. It
+// is nil in every real run.
+var migrationGate func()
 
 // schema has no version tracking: mini is 0.1.0 and no legacy databases
 // exist; the first breaking change adds PRAGMA user_version. db.Exec without
@@ -321,13 +337,25 @@ func Open(path, tcrBase string) (*Store, error) {
 		return nil, err
 	}
 	// The `file:` prefix is load-bearing: the driver parses _pragma/_txlock
-	// only for URL-form DSNs (driver/driver.go:176-195). Setting _pragma also
-	// suppresses the driver's own one-minute busy timeout, so busy_timeout is
-	// ours to set. foreign_keys(1) is what makes the schema's constraints and
-	// cascades real; SQLite defaults enforcement OFF.
-	dsn := "file:" + path + "?_txlock=immediate" +
-		"&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)" +
-		"&_pragma=busy_timeout(30000)&_pragma=foreign_keys(1)"
+	// only for URL-form DSNs (driver/driver.go:176-195). Building that URL with
+	// net/url rather than string concatenation is what keeps a '#', '?' or '%'
+	// in the state directory literal: url.URL escapes the path and SQLite
+	// unescapes it, where concatenation would make the rest a fragment, a query
+	// or a bad escape. Setting _pragma also suppresses the driver's own
+	// one-minute busy timeout, so busy_timeout is ours to set. It comes first
+	// so every later pragma - journal_mode in particular - waits for another
+	// opener's write lock instead of failing immediately. foreign_keys(1) is
+	// what makes the schema's constraints and cascades real; SQLite defaults
+	// enforcement OFF.
+	u := url.URL{
+		Scheme: "file",
+		Path:   path,
+		RawQuery: "_txlock=immediate" +
+			"&_pragma=busy_timeout(30000)" +
+			"&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)" +
+			"&_pragma=foreign_keys(1)",
+	}
+	dsn := u.String()
 	db, err := sql.Open("sqlite3", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("session store: open: %w", err)
@@ -378,37 +406,28 @@ func Open(path, tcrBase string) (*Store, error) {
 	// directory was the only guard, and a directory mode protects nothing in a
 	// backup, a support bundle, or a sync client.
 	privateSiblings(path)
-	if err := migrateSessionOwner(db); err != nil {
+	// One BEGIN IMMEDIATE (the DSN's _txlock) covers every startup schema
+	// change. Two processes opening one legacy file used to interleave their
+	// presence checks and ALTERs: both could see a missing column and the
+	// second ALTER then failed with "duplicate column name". The write lock is
+	// taken before any check, so the second opener sees the first's committed
+	// shape and adds nothing.
+	tx, err := db.Begin()
+	if err != nil {
+		db.Close()
+		return nil, fmt.Errorf("session store: begin migration: %w", err)
+	}
+	if migrationGate != nil {
+		migrationGate()
+	}
+	if err := migrateSchema(tx); err != nil {
+		tx.Rollback()
 		db.Close()
 		return nil, err
 	}
-	if err := migrateJobKeys(db); err != nil {
+	if err := tx.Commit(); err != nil {
 		db.Close()
-		return nil, err
-	}
-	if _, err := db.Exec(schema); err != nil {
-		db.Close()
-		return nil, fmt.Errorf("session store: migrate: %w", err)
-	}
-	// After the schema exec, not before: a database created fresh gets its
-	// columns from the const above and this returns immediately, so there is one
-	// spelling of the table. Only a database that predates lineage reaches the
-	// ALTERs, and doing it in this order is what keeps the two from disagreeing.
-	if err := migrateSessionLineage(db); err != nil {
-		db.Close()
-		return nil, err
-	}
-	if err := migrateSessionShown(db); err != nil {
-		db.Close()
-		return nil, err
-	}
-	if err := migrateSessionLedger(db); err != nil {
-		db.Close()
-		return nil, err
-	}
-	if err := migrateSessionPromptVersion(db); err != nil {
-		db.Close()
-		return nil, err
+		return nil, fmt.Errorf("session store: commit migration: %w", err)
 	}
 	// A reader is what makes SQLite map the -shm sidecar, so the mode sweep is not
 	// complete until one has run; counting the settings table is the cheapest read
@@ -424,6 +443,36 @@ func Open(path, tcrBase string) (*Store, error) {
 	return &Store{db: db, tcrBase: tcrBase, pid: os.Getpid(), path: path}, nil
 }
 
+// migrateSchema applies every startup change in the caller's transaction.
+//
+// The order is the one the old sequence had: owner and job keys are inspected
+// first, then the schema const, then the lineage/shown/ledger/prompt columns.
+// After the schema exec, not before: a database created fresh gets its columns
+// from the const above and the later migrations return immediately, so there
+// is one spelling of the table. Only a database that predates lineage reaches
+// the ALTERs, and doing it in this order is what keeps the two from disagreeing.
+func migrateSchema(db sqlRunner) error {
+	if err := migrateSessionOwner(db); err != nil {
+		return err
+	}
+	if err := migrateJobKeys(db); err != nil {
+		return err
+	}
+	if _, err := db.Exec(schema); err != nil {
+		return fmt.Errorf("session store: migrate: %w", err)
+	}
+	if err := migrateSessionLineage(db); err != nil {
+		return err
+	}
+	if err := migrateSessionShown(db); err != nil {
+		return err
+	}
+	if err := migrateSessionLedger(db); err != nil {
+		return err
+	}
+	return migrateSessionPromptVersion(db)
+}
+
 // migrateJobKeys rebuilds the job tables when they were created with an
 // id-only primary key, which is the shape the first version of this table had
 // and which cannot hold two sessions' first jobs.
@@ -433,7 +482,7 @@ func Open(path, tcrBase string) (*Store, error) {
 // contain from the affected build is a handful of finished rows and their
 // firings - history, not state. Preserved: nothing worth the extra failure mode
 // of a column swap under foreign keys, and the note is worth more than the rows.
-func migrateJobKeys(db *sql.DB) error {
+func migrateJobKeys(db sqlRunner) error {
 	var ddl string
 	err := db.QueryRow(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'jobs'`).Scan(&ddl)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -471,7 +520,7 @@ func migrateJobKeys(db *sql.DB) error {
 // a REFERENCES clause must default to NULL (why parent_id is nullable rather
 // than the ” jobs.parent_id uses). Both are honored in the const, so fresh and
 // migrated databases end up with the same shape.
-func migrateSessionLineage(db *sql.DB) error {
+func migrateSessionLineage(db sqlRunner) error {
 	have, err := sessionColumnsPresent(db)
 	if err != nil {
 		return err
@@ -516,7 +565,7 @@ func migrateSessionLineage(db *sql.DB) error {
 // stored DDL the way migrateSessionOwner above does: column presence is a fact,
 // and a string match on spacing is the guess that has already passed its own test
 // and failed against a real database once in this file.
-func migrateSessionShown(db *sql.DB) error {
+func migrateSessionShown(db sqlRunner) error {
 	have, err := sessionColumnsPresent(db)
 	if err != nil {
 		return err
@@ -535,7 +584,7 @@ func migrateSessionShown(db *sql.DB) error {
 // fact; a DDL string match is a guess about spacing, and migrateJobKeys' own
 // comment records how that guess once passed its test and failed against a real
 // database.
-func sessionColumnsPresent(db *sql.DB) (map[string]bool, error) {
+func sessionColumnsPresent(db sqlRunner) (map[string]bool, error) {
 	rows, err := db.Query(`SELECT name FROM pragma_table_info('sessions')`)
 	if err != nil {
 		return nil, fmt.Errorf("session store: read sessions columns: %w", err)
@@ -1150,7 +1199,7 @@ func (s *Store) Delete(id uuid.UUID) error {
 // migrateSessionOwner adds sessions.opened_by to a database created before it
 // existed. SQLite has no "ADD COLUMN IF NOT EXISTS", so the check is against
 // sqlite_master, matching the pragmatic style of migrateJobKeys.
-func migrateSessionOwner(db *sql.DB) error {
+func migrateSessionOwner(db sqlRunner) error {
 	var ddl string
 	err := db.QueryRow(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'sessions'`).Scan(&ddl)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -1175,7 +1224,7 @@ func migrateSessionOwner(db *sql.DB) error {
 // The three ALTERs are separate statements because SQLite adds one column per
 // statement, and they are separate Execs rather than one semicolon-joined
 // string so a half-applied migration names the column that failed.
-func migrateSessionLedger(db *sql.DB) error {
+func migrateSessionLedger(db sqlRunner) error {
 	var ddl string
 	err := db.QueryRow(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'sessions'`).Scan(&ddl)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -1217,12 +1266,30 @@ func (s *Store) Owner(id string) (int, error) {
 	return pid, nil
 }
 
-// Claim stamps this process as the holder of the session row.
-func (s *Session) Claim() error {
-	_, err := s.store.db.Exec(`UPDATE sessions SET opened_by = ?, updated_at = ? WHERE id = ?`,
-		s.store.pid, time.Now().UnixMilli(), s.ID.String())
+// ErrAlreadyClaimed reports that a session's owner changed after it was read.
+// It is distinct from a database error so a caller that checked Owner can tell
+// "somebody got there first" from "the store broke".
+var ErrAlreadyClaimed = errors.New("session store: session already claimed")
+
+// Claim stamps this process as the holder of the session row, but only if the
+// row still shows expectedOwner - the pid the caller saw when it decided this
+// session was free (0 for an unowned row). The compare and the write are one
+// statement: a second process claiming between a read and an unconditional
+// update would otherwise overwrite the first claim and leave two processes
+// driving one session. Callers must handle ErrAlreadyClaimed by refusing the
+// resume rather than retrying blindly.
+func (s *Session) Claim(expectedOwner int) error {
+	res, err := s.store.db.Exec(`UPDATE sessions SET opened_by = ?, updated_at = ? WHERE id = ? AND opened_by = ?`,
+		s.store.pid, time.Now().UnixMilli(), s.ID.String(), expectedOwner)
 	if err != nil {
 		return fmt.Errorf("session store: claim session: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("session store: claim session rows: %w", err)
+	}
+	if n == 0 {
+		return fmt.Errorf("%w: %s", ErrAlreadyClaimed, s.ID)
 	}
 	return nil
 }
@@ -1286,7 +1353,7 @@ func privateSiblings(path string) {
 // arm and a resumed treatment arm would differ by transcript accident rather than
 // by design. One cache miss per pre-existing session, once, buys the change the
 // ability to land at all.
-func migrateSessionPromptVersion(db *sql.DB) error {
+func migrateSessionPromptVersion(db sqlRunner) error {
 	have, err := sessionColumnsPresent(db)
 	if err != nil {
 		return err

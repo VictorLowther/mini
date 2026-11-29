@@ -525,3 +525,95 @@ func TestSweepOrphanedQueuesTheEnding(t *testing.T) {
 		t.Errorf("second sweep created %d new owed deliveries", n)
 	}
 }
+
+// A job's terminal row and its exit firing are one commit. A reader must never
+// see a finished job with no result owed, and a failed firing insert must not
+// leave a finished row behind.
+func TestFinishJobWithEventIsOneCommit(t *testing.T) {
+	st, _ := openStore(t)
+	s := newSession(t, st)
+	j := mkJob(t, s, "j1")
+	code := 0
+	row, eventID, err := s.FinishJobWithEvent("j1", JobCompleted, &code, "exited 0",
+		JobEventRow{ExitReason: "a successful soak"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if row.State != JobCompleted || row.EndedAt == nil || eventID == 0 {
+		t.Fatalf("row/event = %+v / %d", row, eventID)
+	}
+	pending, err := s.PendingJobEvents(0)
+	if err != nil || len(pending) != 1 {
+		t.Fatalf("pending = %+v, %v", pending, err)
+	}
+	if pending[0].JobID != "j1" || pending[0].Reason != JobCompleted || pending[0].Context != "a successful soak" {
+		t.Errorf("firing = %+v", pending[0])
+	}
+	if pending[0].FiredAt != *row.EndedAt || pending[0].Elapsed != *row.EndedAt-j.StartedAt {
+		t.Errorf("firing defaults = %+v", pending[0])
+	}
+
+	// A trigger that refuses the firing stands in for a crash or constraint
+	// failure between the old two commits: the row must stay running.
+	if _, err := st.db.Exec(`CREATE TRIGGER reject_firing BEFORE INSERT ON job_events
+BEGIN SELECT RAISE(ABORT, 'no firing'); END;`); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.db.Exec(`DROP TRIGGER IF EXISTS reject_firing`) })
+	mkJob(t, s, "j2")
+	if _, _, err := s.FinishJobWithEvent("j2", JobCompleted, nil, "", JobEventRow{}); err == nil {
+		t.Fatal("finish succeeded without its firing")
+	}
+	got, err := s.GetJob("j2")
+	if err != nil || got.State != JobRunning {
+		t.Fatalf("row committed without its firing: %+v / %v", got, err)
+	}
+	if n, err := s.UndeliveredFirings(); err != nil || n != 1 {
+		t.Errorf("firings after rollback = %d, %v", n, err)
+	}
+}
+
+// The old sweep SELECTed running rows and then UPDATEd running rows in two
+// statements. This trigger finishes j2 while the sweep's UPDATE is visiting
+// it, exactly in that gap: the second statement no longer changes j2, so a
+// warning and firing built from the first statement's rows would be a lie.
+func TestSweepOrphanedJobsOnlyReportsRowsItChanged(t *testing.T) {
+	st, _ := openStore(t)
+	s := newSession(t, st)
+	mkJob(t, s, "j1")
+	mkJob(t, s, "j2")
+	if _, err := st.db.Exec(`CREATE TRIGGER finish_j2_during_sweep BEFORE UPDATE ON jobs
+WHEN OLD.id = 'j2' AND NEW.state = 'orphaned'
+BEGIN
+  UPDATE jobs SET state = 'completed', exit_code = 0, exit_reason = 'exited 0',
+    ended_at = 1234, updated_at = 1234
+  WHERE session_id = NEW.session_id AND id = 'j2';
+  SELECT RAISE(IGNORE);
+END;`); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.db.Exec(`DROP TRIGGER IF EXISTS finish_j2_during_sweep`) })
+
+	warnings, err := s.SweepOrphanedJobs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(warnings) != 1 || !strings.Contains(warnings[0], "j1") || strings.Contains(warnings[0], "j2") {
+		t.Fatalf("warnings = %v, want only j1", warnings)
+	}
+	j1, err := s.GetJob("j1")
+	if err != nil || j1.State != JobOrphaned {
+		t.Fatalf("j1 = %+v / %v", j1, err)
+	}
+	j2, err := s.GetJob("j2")
+	if err != nil || j2.State != JobCompleted || j2.ExitReason != "exited 0" {
+		t.Fatalf("j2 was swept after finishing: %+v / %v", j2, err)
+	}
+	pending, err := s.PendingJobEvents(0)
+	if err != nil || len(pending) != 1 {
+		t.Fatalf("pending = %+v, %v", pending, err)
+	}
+	if pending[0].JobID != "j1" || pending[0].Reason != JobOrphaned {
+		t.Errorf("firing = %+v, want only j1's orphan exit", pending[0])
+	}
+}
