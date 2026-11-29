@@ -7,7 +7,9 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"uuid"
 
@@ -610,4 +612,147 @@ func TestActionsMaterializeTheirCallArray(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertAdjacency(t, msgs)
+}
+
+// Claim compares against the owner the caller saw. An unconditional write here
+// would let a second opener take a session that the first had just claimed,
+// which is the two-process failure A-6 found in the job sweep.
+func TestClaimIsConditionalOnExpectedOwner(t *testing.T) {
+	st, _ := openStore(t)
+	s := newSession(t, st)
+	if owner, err := st.Owner(s.ID.String()); err != nil || owner != 0 {
+		t.Fatalf("fresh owner = %d, %v", owner, err)
+	}
+	if err := s.Claim(42); !errors.Is(err, ErrAlreadyClaimed) {
+		t.Fatalf("stale owner claim = %v, want ErrAlreadyClaimed", err)
+	}
+	if err := s.Claim(0); err != nil {
+		t.Fatal(err)
+	}
+	owner, err := st.Owner(s.ID.String())
+	if err != nil || owner != st.pid {
+		t.Fatalf("claimed owner = %d, %v", owner, err)
+	}
+	if err := s.Claim(0); !errors.Is(err, ErrAlreadyClaimed) {
+		t.Fatalf("second claim = %v, want ErrAlreadyClaimed", err)
+	}
+	owner, _ = st.Owner(s.ID.String())
+	if owner != st.pid {
+		t.Errorf("a refused claim overwrote the owner: %d", owner)
+	}
+	if err := s.Release(); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Claim(0); err != nil {
+		t.Fatalf("claim after release: %v", err)
+	}
+}
+
+// A state directory is a path, not a DSN fragment. '#', '?' and '%' used to
+// truncate the filename or turn it into a bad escape, silently opening a
+// different database (or none).
+func TestOpenPathWithDSNMetacharacters(t *testing.T) {
+	base := t.TempDir()
+	stateDir := filepath.Join(base, "state#with?chars%20")
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(stateDir, "sessions.db")
+	st, err := Open(path, filepath.Join(stateDir, "tcr"))
+	if err != nil {
+		t.Fatalf("open %s: %v", path, err)
+	}
+	defer st.Close()
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("database not created at the requested path: %v", err)
+	}
+	if _, err := newSession(t, st).GetLedger(); err != nil {
+		t.Fatalf("database at the escaped path is not usable: %v", err)
+	}
+	entries, err := os.ReadDir(stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if e.Name() == "state" || strings.Contains(e.Name(), "%20") {
+			t.Errorf("stray file from a decoded DSN path: %s", e.Name())
+		}
+	}
+}
+
+// Two processes opening one legacy file used to race their column checks and
+// ALTERs: both could see a missing column, and the second ALTER then failed
+// with "duplicate column name". migrationGate holds the first opener inside
+// its migration transaction until the second has had a chance to start; if
+// startup changes were not serialized under one BEGIN IMMEDIATE, the second
+// opener would finish while the first was still held.
+func TestConcurrentOpenMigratesLegacySchemaOnce(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "sessions.db")
+	raw, err := sql.Open("sqlite3", "file:"+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(oldSessionsDDL); err != nil {
+		t.Fatal(err)
+	}
+	id := uuid.NewV7()
+	now := time.Now().UnixMilli()
+	if _, err := raw.Exec(`INSERT INTO sessions (id, title, workdir, project, model, cost, n_calls, exit_status, next_tcno, created_at, updated_at)
+		VALUES (?, 'legacy', '/w', '/p', 'test', 0, 0, '', 0, ?, ?)`, id.String(), now, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := raw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	started, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	migrationGate = func() { once.Do(func() { close(started); <-release }) }
+	defer func() { migrationGate = nil }()
+	type opened struct {
+		st  *Store
+		err error
+	}
+	first := make(chan opened, 1)
+	go func() {
+		st, err := Open(path, filepath.Join(dir, "tcr"))
+		first <- opened{st, err}
+	}()
+	<-started
+	second := make(chan opened, 1)
+	go func() {
+		st, err := Open(path, filepath.Join(dir, "tcr"))
+		second <- opened{st, err}
+	}()
+	select {
+	case r := <-second:
+		if r.st != nil {
+			r.st.Close()
+		}
+		t.Fatalf("second open finished while the first held the migration lock: %v", r.err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(release)
+	a, b := <-first, <-second
+	if a.err != nil || b.err != nil {
+		t.Fatalf("concurrent opens: %v / %v", a.err, b.err)
+	}
+	defer a.st.Close()
+	defer b.st.Close()
+
+	var cols int
+	if err := a.st.db.QueryRow(`SELECT count(*) FROM pragma_table_info('sessions') WHERE name = 'prompt_version'`).Scan(&cols); err != nil {
+		t.Fatal(err)
+	}
+	if cols != 1 {
+		t.Errorf("prompt_version appears %d times, want once", cols)
+	}
+	var root string
+	if err := a.st.db.QueryRow(`SELECT root_id FROM sessions WHERE id = ?`, id.String()).Scan(&root); err != nil {
+		t.Fatal(err)
+	}
+	if root != id.String() {
+		t.Errorf("legacy row root_id = %q, want backfill to %s", root, id)
+	}
 }
