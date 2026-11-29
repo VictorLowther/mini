@@ -9,6 +9,8 @@ import (
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/container"
+
+	"github.com/VictorLowther/mini/model"
 )
 
 // The rail and its two dividers are promises about geometry and about honesty when
@@ -459,4 +461,73 @@ func TestHiddenChildsPromptShowsItsTab(t *testing.T) {
 	}
 	cancel()
 	<-asked
+}
+
+// The top-level agent is a row in the tree, not just the invisible parent of
+// the child rows. Clicking it returns to the top-level transcript and clears
+// the helpers' tabs, without ever taking the top-level tab away.
+func TestAgentsTreeShowsRootAndItsClickClosesChildren(t *testing.T) {
+	a := newTestWindow(t, "yolo", "alpha")
+	a.sessionID = "top-4"
+	one := openWithOptions(t, a, GUIOptions{
+		SessionID: "child-4a", ParentID: "top-4", Kind: "subagent", TabLabel: "first",
+	})
+	two := openWithOptions(t, a, GUIOptions{
+		SessionID: "child-4b", ParentID: "top-4", Kind: "subagent", TabLabel: "second",
+	})
+	tree := a.sh.rail.agentsTree
+	if tree.Root != agentsRootID {
+		t.Fatalf("tree root is %q, want %q", tree.Root, agentsRootID)
+	}
+	if got := tree.ChildUIDs(tree.Root); len(got) != 2 {
+		t.Fatalf("tree children = %v, want both subagents", got)
+	}
+	if got := tree.ChildUIDs(""); len(got) != 0 {
+		t.Errorf("the tree has phantom nodes outside its root: %v", got)
+	}
+
+	a.sh.showAgentTab(one)
+	a.sh.showAgentTab(two)
+	if !a.shown || !one.shown || !two.shown {
+		t.Fatal("precondition: three tabs in the strip")
+	}
+	tree.OnSelected(agentsRootID)
+	if !a.shown || !slices.Contains(a.sh.tabs.Items, a.item) {
+		t.Error("clicking the root closed the top-level transcript")
+	}
+	if one.shown || two.shown {
+		t.Error("clicking the root left subagent tabs open")
+	}
+	if a.sh.tabs.Selected() != a.item {
+		t.Error("clicking the root did not select the top-level transcript")
+	}
+	for _, child := range []*GUI{one, two} {
+		if !slices.Contains(a.sh.sessions, child) {
+			t.Error("clicking the root removed a subagent session instead of hiding its tab")
+		}
+	}
+}
+
+// A grown Map panel gives its spare height to the route, not to empty space
+// under it. The summary stays pinned at the bottom.
+func TestMapListGrowsWithThePanel(t *testing.T) {
+	doc := model.Ledger{Objective: "finish the survey",
+		Items: []model.LedgerItem{{Content: "read the other checkout", Status: model.LedgerPending}}}
+	border, ok := mapBody(doc, false).(*fyne.Container)
+	if !ok {
+		t.Fatal("map body is not a border container")
+	}
+	if len(border.Objects) != 2 {
+		t.Fatalf("map border has %d objects, want the centre and the pinned summary", len(border.Objects))
+	}
+	centre, ok := border.Objects[0].(*fyne.Container)
+	if !ok {
+		t.Fatalf("map centre is %T, want the header and list", border.Objects[4])
+	}
+	if len(centre.Objects) == 0 {
+		t.Fatal("the map centre is empty")
+	}
+	if _, ok := centre.Objects[len(centre.Objects)-1].(*container.Scroll); !ok {
+		t.Errorf("the map's last centre child is %T, want the scrolling list", centre.Objects[len(centre.Objects)-1])
+	}
 }

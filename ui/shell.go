@@ -364,6 +364,12 @@ func (sh *shell) rootOf(g *GUI) *GUI {
 // The answer depends on the root, not on which transcript is selected, so
 // clicking a child does not change the tree.
 func (sh *shell) agentTree() (*GUI, []*GUI) {
+	// Fyne walks a tree during layout, which a shell built for a geometry test
+	// may do before its tab strip exists. No strip means no selected session
+	// and therefore no tree to draw.
+	if sh.tabs == nil {
+		return nil, nil
+	}
 	root := sh.rootOf(sh.selected())
 	if root == nil {
 		return nil, nil

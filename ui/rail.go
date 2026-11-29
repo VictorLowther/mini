@@ -163,11 +163,22 @@ func newAgentsTree(r *rail) *widget.Tree {
 			}
 			label.SetText(clipRail(name, 30))
 		})
+	// Fyne renders a tree from Root down. Leaving it empty starts the walk at
+	// "" - which isBranch never calls a branch - so the top-level agent, the
+	// node the whole tree belongs to, was never drawn.
+	tree.Root = agentsRootID
 	tree.OnSelected = func(id widget.TreeNodeID) {
 		// Unselect immediately so clicking the same child twice still toggles:
 		// a Tree does not fire OnSelected for a node already selected.
 		defer tree.UnselectAll()
 		if id == agentsRootID {
+			_, children := r.sh.agentTree()
+			// The top-level transcript is the one thing this click must not
+			// hide. Clearing the children is what "back to the top-level
+			// agent" means: the tree stays, the helpers' tabs go away.
+			for _, child := range children {
+				r.sh.hideAgentTab(child)
+			}
 			if root, _ := r.sh.agentTree(); root != nil {
 				if !root.shown {
 					r.sh.showAgentTab(root)
@@ -395,6 +406,26 @@ func (r *rail) mapLines(g *GUI) (fyne.CanvasObject, string) {
 			doc.Objective + "\nno route"
 	}
 
+	return mapBody(doc, turn), strings.Join(rowsOf(doc), "\n")
+}
+
+// rowsOf is the map's key: the exact lines the rail showed, used to skip a
+// repaint when nothing moved. Kept beside mapBody so the two read one document.
+func rowsOf(doc model.Ledger) []string {
+	var rows []string
+	for _, it := range doc.Items {
+		line := statusMark(it.Status) + " " + it.Content
+		if it.Note != "" {
+			line += "\n    " + it.Note
+		}
+		rows = append(rows, line)
+	}
+	return rows
+}
+
+// mapBody lays out one map document. The header and summary take what they
+// need; the route between them grows with the panel.
+func mapBody(doc model.Ledger, turn bool) fyne.CanvasObject {
 	var head []fyne.CanvasObject
 	if doc.Objective != "" {
 		head = append(head, railText(doc.Objective))
@@ -402,25 +433,18 @@ func (r *rail) mapLines(g *GUI) (fyne.CanvasObject, string) {
 	if doc.Condition != "" {
 		head = append(head, railText(doc.Condition))
 	}
-	var rows []string
-	for _, it := range doc.Items {
-		line := statusMark(it.Status) + " " + it.Content
-		if it.Note != "" {
-			// Notes are kept whole, including on abandoned rows: they are the
-			// session's own words about why a trail is dead, which is the reason
-			// the status exists at all. A count of abandoned items tells nobody
-			// not to walk back into the same wall.
-			line += "\n    " + it.Note
-		}
-		rows = append(rows, line)
-	}
+	rows := rowsOf(doc)
 	list := container.NewVScroll(railMono(rows))
 	// A vertical Scroll reports a minimum height that ignores its content
 	// (internal/widget/scroller.go), so an eight-line viewport has to be asked for
-	// by name - left alone the enclosing VBox gives the region 32 points.
+	// by name - left alone the enclosing Border gives the region 32 points.
 	list.SetMinSize(fyne.NewSize(0, float32(railLedgerRows)*railLineHeight()))
-	body := append(append(head, list), railText(doc.Summary()))
-	return container.NewVBox(body...), strings.Join(rows, "\n")
+	// Border gives the centre object every point left over after the header and
+	// the footer have their own height. A VBox would stack the list at its eight
+	// lines and leave the rest of a grown Map panel empty; the route is what a
+	// human drags that divider to read, so it is the part that grows.
+	return container.NewBorder(nil, railText(doc.SummaryWhen(turn)), nil, nil,
+		container.NewVBox(append(head, list)...))
 }
 
 // ----------------------------------------------------------------- skills --
