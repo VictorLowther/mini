@@ -742,3 +742,43 @@ func liveHandles(m *Manager) int {
 	defer m.mu.Unlock()
 	return len(m.handles)
 }
+
+// A run's context is a child of the manager's, and context.WithCancel keeps
+// that child attached to its parent until the child's cancel runs. Finishing a
+// run must release it: a session with thousands of short jobs would otherwise
+// keep every child and its propagator alive until the session itself ended.
+func TestFinishedRunReleasesItsContext(t *testing.T) {
+	m, _ := newMgr(t)
+	parent, cancelParent := context.WithCancel(context.Background())
+	defer cancelParent()
+	m.WithContext(parent)
+
+	seen := make(chan context.Context, 1)
+	r, err := m.Launch(Spec{Command: "subagent", TCNO: 41,
+		Run: func(ctx context.Context, _ io.Writer) Result {
+			seen <- ctx
+			return Result{}
+		}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-r.Done():
+	case <-time.After(10 * time.Second):
+		t.Fatal("run never finished")
+	}
+	runCtx := <-seen
+	if runCtx.Err() != context.Canceled {
+		t.Errorf("finished run's context err = %v, want Canceled", runCtx.Err())
+	}
+	if parent.Err() != nil {
+		t.Error("cancelling a run must not cancel the manager's context")
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for liveHandles(m) != 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if left := liveHandles(m); left != 0 {
+		t.Errorf("%d runs still registered after finishing", left)
+	}
+}

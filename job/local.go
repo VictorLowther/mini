@@ -170,9 +170,11 @@ func (m *Manager) Launch(s Spec) (*Run, error) {
 	// run that can be asked to die by means it does not have yet. Serial tool
 	// calls almost never hit that window; parallel ones are built to.
 	//
-	// It costs nothing to do first: the cancel function is owned by the kind and
-	// reached only through hurry/stop, so nothing about the run's life changes.
+	// It costs nothing to do first: the cancel function is kept by both kinds
+	// and by the run itself (for an abandon before any watcher exists), so
+	// nothing about the run's life changes by handing it out here.
 	ctx, cancel := context.WithCancel(m.background())
+	r.cancel = cancel
 	fn := &funcRun{run: r, cancel: cancel, fn: s.Run}
 	ip := &interpRun{run: r, cancel: cancel}
 	if s.Run != nil {
@@ -262,6 +264,9 @@ func (f *funcRun) watch(ctx context.Context, file *os.File, s Spec) {
 	r, m := f.run, f.run.mgr
 	defer close(r.done)
 	defer file.Close()
+	// Cancel before done closes: a waiter woken by done is entitled to see the
+	// run's context released, not just its row and its file.
+	defer f.cancel()
 
 	res := f.fn(ctx, file)
 	oc := outcomeFor(res, ctx.Err())
@@ -364,6 +369,8 @@ func (i *interpRun) watch(ctx context.Context, file *os.File, s Spec, envs map[s
 	// register's goroutine's job now, not this one's.
 	defer close(r.done)
 	defer file.Close()
+	// As in funcRun.watch, release the context before done wakes a waiter.
+	defer i.cancel()
 
 	local := m.local()
 	local.CWD = r.dir
