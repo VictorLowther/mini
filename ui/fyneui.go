@@ -33,6 +33,13 @@ type GUIOptions struct {
 	// TabLabel names this session's tab when the caller has a better name than the
 	// model: a spawned subagent is known by the name its parent gave it.
 	TabLabel string
+	// ParentID is the session that opened this one, empty at the top. The Agents
+	// tree needs it: a child belongs to its top-level session's tree whichever
+	// transcript is in front.
+	ParentID string
+	// Kind is the host session kind. A "subagent" attaches without a tab and is
+	// shown or hidden from the Agents tree.
+	Kind string
 	// Dir is the working directory this session runs in. It is what tells two
 	// top-level tabs apart, and what the strip's "+" opens a new session beside.
 	Dir string
@@ -170,6 +177,12 @@ type GUI struct {
 	// tabLabel is the session's own name for its tab, when its caller has a better
 	// one than the model: a subagent is known by the name its parent gave it.
 	tabLabel string
+	// parentID and kind are this session's place in the Agents tree.
+	parentID string
+	kind     string
+	// shown is whether this session has a tab in the strip. A subagent starts
+	// without one; the tree attaches or detaches only the tab, never the run.
+	shown bool
 	// needsAttention marks a tab holding a prompt nobody has answered, which the
 	// label says with a leading marker because a tab is the only surface a
 	// background session has.
@@ -249,7 +262,7 @@ func NewGUI(o GUIOptions) *GUI {
 }
 
 // OpenSession adds one more session to this window: the whole of what a second
-// repository or a spawned subagent needs is a GUIOptions and a tab. Safe from any
+// repository or a spawned subagent needs is a GUIOptions. Safe from any
 // goroutine, which is what lets `host` call it from a spawn - the state and the
 // loop bindings are made here, synchronously, and only the widgets are posted to
 // the canvas thread. So the child is attendable the moment its loop can run, and
@@ -325,7 +338,7 @@ func (sh *shell) openSession(o GUIOptions) (*GUI, error) {
 // newSession is a session's front end without any widgets: the state, and the two
 // bindings that must exist before its loop runs anywhere - the streaming handler
 // and, for a caller that opens a session through OpenSession, nothing else is
-// needed to be attendable.
+// needed to be attendable. A subagent's tab is added later by the Agents tree.
 func newSession(sh *shell, o GUIOptions) *GUI {
 	cfg := o.Cfg
 	if cfg == nil {
@@ -338,6 +351,8 @@ func newSession(sh *shell, o GUIOptions) *GUI {
 		configName: o.ConfigName,
 		jobs:       o.Jobs,
 		tabLabel:   o.TabLabel,
+		parentID:   o.ParentID,
+		kind:       o.Kind,
 		sessionID:  o.SessionID,
 		resume:     o.Resume,
 		resumeNote: o.ResumeNote,
@@ -394,7 +409,15 @@ func (sh *shell) attach(g *GUI) *GUI {
 	}
 	g.refreshLiveJobsSoon()
 	sh.sessions = append(sh.sessions, g)
-	sh.tabs.Append(g.item)
+	// A subagent is a session without a tab until the human asks for its
+	// transcript in the Agents tree. It still has a view and a tab item, so
+	// showing it later is only a membership change, never a new session.
+	if g.kind == "subagent" {
+		g.shown = false
+	} else {
+		sh.tabs.Append(g.item)
+		g.shown = true
+	}
 	// The window may have gone from "no sessions at all" to having one without a
 	// selection change - appending does not select - and Session ▸ Skills is built
 	// from whoever is in front. Cheap when nothing moved: see shell.refreshMenus.
@@ -464,6 +487,20 @@ func clipLabel(text string) string {
 // session's pending prompt to make room for a letter of its task would trade a
 // cosmetic problem for a real one.
 func (g *GUI) label() string {
+	text := g.name()
+	if g.needsAttention {
+		// The strip's labels are text only - TabItem has no slot for a widget and
+		// its jump menu cannot carry an icon - so attention has to be a character
+		// (decision 15, consequence 2).
+		text = "⚠ " + text
+	}
+	return text
+}
+
+// name is the session's name without the tab's transient decorations. The
+// Agents tree uses it: a prompt arriving changes a tab's label but must not
+// redraw the tree the human is reading.
+func (g *GUI) name() string {
 	// Clipped as each candidate is read rather than once at the end, so that a
 	// name which is only whitespace falls through to the next candidate instead
 	// of becoming a tab with no text at all: clipLabel folds it away, and an
@@ -481,12 +518,6 @@ func (g *GUI) label() string {
 	}
 	if text == "" {
 		text = "session"
-	}
-	if g.needsAttention {
-		// The strip's labels are text only - TabItem has no slot for a widget and
-		// its jump menu cannot carry an icon - so attention has to be a character
-		// (decision 15, consequence 2).
-		text = "⚠ " + text
 	}
 	return text
 }
@@ -894,6 +925,13 @@ func (g *GUI) Ask(ctx context.Context, q Question) (Answer, error) {
 	g.lastQ = q
 	g.mu.Unlock()
 	g.post(func() {
+		// A hidden subagent has no tab to mark, so its prompt would be a
+		// question nobody can see. Show it before asking; the Agents tree's
+		// toggle is for a human hiding a transcript, not for silencing a
+		// question the child has to have answered before it can run.
+		if !g.shown && g.sh != nil {
+			g.sh.showAgentTab(g)
+		}
 		g.v.showQuestion(q)
 		g.setAttention(true)
 	})
@@ -990,7 +1028,7 @@ func (g *GUI) paused() bool { return g.loop != nil && g.loop.Paused() }
 // export writes this session's trajectory where the human asked, and says so in the
 // tab. Export is an act the human takes: nothing writes a transcript file because a
 // session ran, which is why the document is rebuilt from the store rather than from
-// a per-step file, and why a subagent's tab can export itself as easily as its
+// a per-step file, and why a subagent's transcript can export itself as easily as its
 // parent's.
 func (g *GUI) export(path string) {
 	path = strings.TrimSpace(path)

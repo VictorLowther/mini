@@ -199,6 +199,10 @@ func putPref(s Settings, key, value string) {
 const (
 	settingRailOffset  = "rail_offset"
 	settingInputOffset = "input_offset"
+	// One divider per section boundary in the rail, from the Agents panel down.
+	settingRailAgentsOffset = "rail_agents_offset"
+	settingRailJobsOffset   = "rail_jobs_offset"
+	settingRailMapOffset    = "rail_map_offset"
 )
 
 // minRatio and maxRatio bound a stored position. A 0 or a 1 is not an extreme
@@ -248,4 +252,27 @@ func saveRatio(s Settings, key string, at float64) {
 		}
 	}
 	putPref(s, key, strconv.FormatFloat(at, 'f', 4, 64))
+}
+
+// railSectionRatio is a section divider's stored position, or its opening share.
+// Unlike the rail's own width divider these open partway down: four panels at zero
+// height would show none of them, so an untouched rail is four visible sections.
+func railSectionRatio(s Settings, key string, fallback float64) float64 {
+	v, ok := prefFloat(s, key)
+	if !ok || v < minRatio || v > maxRatio {
+		return fallback
+	}
+	return v
+}
+
+// saveRailSectionRatio remembers a section divider only after it was moved from
+// its opening share, so a later version can still change that share for somebody
+// who never expressed a preference.
+func saveRailSectionRatio(s Settings, key string, at, fallback float64) {
+	if s == nil || at == fallback {
+		if _, stored := prefFloat(s, key); !stored {
+			return
+		}
+	}
+	saveRatio(s, key, at)
 }

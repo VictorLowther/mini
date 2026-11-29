@@ -423,13 +423,11 @@ func run(args []string, stdin *os.File, stdout, stderr io.Writer) int {
 	if err := g.InstallHooks(); err != nil {
 		return g.ShowError(err)
 	}
-	// A subagent gets a tab of its own, and its prompts go to that tab: a child the
-	// human can see is a child they can answer, which is what decision 15's
-	// "bubbling becomes routing" means, and what retires the old reasoning that a
-	// child of an unattended parent must be unattended (decision 13, re-ruled). The
-	// callback is installed here rather than in host because host still does not
-	// know a UI exists; an error refuses the spawn rather than running a child
-	// nobody can answer.
+	// A subagent joins the window without a tab: the Agents tree lists it and a
+	// click shows or hides its transcript. Its questions still go to this front
+	// end, which reveals the tab when one arrives. The callback is installed here
+	// rather than in host because host still does not know a UI exists; an error
+	// refuses the spawn rather than running a child nobody can answer.
 	r.Proc.OnChild = func(cs *host.Session) error {
 		_, err := g.OpenSession(sessionGUI(cs, r.ConfigName))
 		return err
@@ -476,6 +474,8 @@ func sessionGUI(hs *host.Session, configName string) ui.GUIOptions {
 		// that answered "no stored id", and no key to record its place in the
 		// strip against.
 		SessionID: hs.ID.String(),
+		ParentID:  hs.ParentID(),
+		Kind:      hs.Kind,
 		// And the transcript it continues, for the tab to draw. host.Open loads
 		// these into the loop for every resumed session, whoever asked for it;
 		// only this call's own first session used to reach the window, so a
@@ -721,8 +721,8 @@ func runEmptyWindow(ctx context.Context, r *miniRun, a fyne.App, logTarget *ui.L
 	var opts ui.GUIOptions
 	r.windowInto(&opts, a, logTarget)
 	w := ui.NewWindow(opts)
-	// A subagent gets a tab of its own whoever opened it: the window is the same one
-	// whether the session that spawned it arrived from a pane or from the restore.
+	// A subagent joins the same window whoever opened it: the Agents tree is the
+	// one place that lists it, whether the parent arrived from a pane or a restore.
 	r.Proc.OnChild = func(cs *host.Session) error {
 		_, err := w.OpenSession(sessionGUI(cs, r.ConfigName))
 		return err
@@ -811,8 +811,8 @@ func (r *miniRun) reopenCandidates() []ui.SessionSummary {
 }
 
 // reopenSet is the picker's restore unit: everything the human gets when they check
-// one row - the top-level session first, then every subagent tab that was open with
-// it, in the strip order they had.
+// one row - the top-level session first, then every subagent session that was
+// open with it, in the order they had.
 //
 // The fan-out is read here, at the moment of restoring, rather than carried on the
 // row from when the list was fetched: which children were open is a fact about the
@@ -839,11 +839,11 @@ func (r *miniRun) reopenSet(id string) ([]ui.GUIOptions, error) {
 	return out, nil
 }
 
-// reopenWith names the tabs a checked row brings back beyond itself: the subagents
-// that were open with this session, in the strip order they had. It is a list of ids
-// rather than a list of assembled sessions so the composition - which children, in
+// reopenWith names the sessions a checked row brings back beyond itself: the
+// subagents that were open with this session, in the order they had. It is a list
+// of ids rather than assembled sessions so the composition - which children, in
 // what order, and none of them when the store cannot say - is testable without a
-// model, a server or a window; reopenSet is the loop that turns ids into tabs.
+// model, a server or a window; reopenSet is the loop that turns ids into GUIOptions.
 func (r *miniRun) reopenWith(id string) []string {
 	kids, err := r.Store.OpenSubagents(id)
 	if err != nil {
@@ -935,8 +935,7 @@ func restoreLabel(r session.Row) string {
 // that is already open here is refused by host on purpose, because the duplicate
 // would be reaped twice and its jobs never swept. One is the session this invocation
 // was started on, which is already in the strip; the other is any row the process is
-// driving, which catches the spawned child that got its own tab when the model
-// created it. The filter is a callback rather than a Process so the policy is
+// driving, which catches the spawned child the model created in this process. The filter is a callback rather than a Process so the policy is
 // testable without a store, a server or a window.
 func restorePlan(rows []session.Row, primary string, live func(uuid.UUID) bool) []session.Row {
 	out := make([]session.Row, 0, len(rows))

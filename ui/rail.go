@@ -31,14 +31,27 @@ import (
 type rail struct {
 	sh *shell
 
-	jobs, ledger, skills *railSection
+	agents, jobs, ledger, skills *railSection
+	// agentsTree is created once: rebuilding it on every tick would drop the
+	// human's expanded branches and selection while the underlying set of
+	// sessions had not moved.
+	agentsTree *widget.Tree
+	// sectionSplits are the three dividers between the four sections. They are
+	// vertical, unlike the width divider in shell: each panel takes the share of
+	// the rail's height above its own divider, and the last one gets the rest.
+	sectionSplits []*container.Split
 
 	// last is what the three bodies currently say, so that a refresh which would
 	// change nothing does nothing. The tick calls this every second and the elapsed
 	// seconds in a job line make "unchanged" the common answer; rebuilding three
 	// widget trees per second to repaint identical text is the failure qwen's
 	// layout keys exist to prevent (docs/ledger-ui-survey.md §3.1).
-	last string
+	last                   string
+	lastLedger, lastSkills string
+	// lastAgents is keyed on the top-level session and its children, never on
+	// which transcript is in front. Selecting a child changes the other three
+	// sections but must leave this one alone.
+	lastAgents string
 }
 
 const (
@@ -77,29 +90,151 @@ func (s *railSection) set(body fyne.CanvasObject) {
 
 func newRail(sh *shell) *rail {
 	r := &rail{sh: sh}
+	r.agents = &railSection{card: widget.NewCard("", "", nil), title: "Agents"}
 	r.jobs = &railSection{card: widget.NewCard("", "", nil), title: "Background jobs"}
 	r.ledger = &railSection{card: widget.NewCard("", "", nil), title: "Map"}
 	r.skills = &railSection{card: widget.NewCard("", "", nil), title: "Skills read"}
+	r.agents.set(emptyNote("No agents yet."))
 	r.jobs.set(emptyNote("Nothing is running."))
 	r.ledger.set(emptyNote("No map yet."))
 	r.skills.set(emptyNote("None read yet."))
+	r.agentsTree = newAgentsTree(r)
+	r.agents.set(r.agentsTree)
 	return r
 }
 
-// content is what the shell puts on the divider's trailing side: one scroll column,
-// so a long job list or a full map costs nobody else's height.
+// agentNodeID is a tree node's stable name. A session id is the natural one;
+// tests and hand-built GUIs without an id fall back to the tab label so the
+// same child keeps its node across refreshes.
+func agentNodeID(g *GUI) string {
+	if g.sessionID != "" {
+		return g.sessionID
+	}
+	if g.tabLabel != "" {
+		return "label:" + g.tabLabel
+	}
+	return fmt.Sprintf("gui:%p", g)
+}
+
+const agentsRootID = "agents:root"
+
+// newAgentsTree builds the Agents panel once. The callbacks read the shell's
+// current session set each time Fyne asks, so an attach or a tab toggle is a
+// Refresh away rather than a new widget.
+func newAgentsTree(r *rail) *widget.Tree {
+	find := func(id string) *GUI {
+		if id == agentsRootID {
+			root, _ := r.sh.agentTree()
+			return root
+		}
+		for _, g := range r.sh.sessions {
+			if agentNodeID(g) == id {
+				return g
+			}
+		}
+		return nil
+	}
+	tree := widget.NewTree(
+		func(id widget.TreeNodeID) []widget.TreeNodeID {
+			if id != agentsRootID {
+				return nil
+			}
+			_, children := r.sh.agentTree()
+			out := make([]widget.TreeNodeID, 0, len(children))
+			for _, g := range children {
+				out = append(out, agentNodeID(g))
+			}
+			return out
+		},
+		func(id widget.TreeNodeID) bool { return id == agentsRootID },
+		func(bool) fyne.CanvasObject { return widget.NewLabel("") },
+		func(id widget.TreeNodeID, _ bool, o fyne.CanvasObject) {
+			g := find(id)
+			label, ok := o.(*widget.Label)
+			if !ok || g == nil {
+				return
+			}
+			name := g.name()
+			if id != agentsRootID && !g.shown {
+				name += " · hidden"
+			}
+			if g.loopRunning() {
+				name += " · running"
+			}
+			label.SetText(clipRail(name, 30))
+		})
+	tree.OnSelected = func(id widget.TreeNodeID) {
+		// Unselect immediately so clicking the same child twice still toggles:
+		// a Tree does not fire OnSelected for a node already selected.
+		defer tree.UnselectAll()
+		if id == agentsRootID {
+			if root, _ := r.sh.agentTree(); root != nil {
+				if !root.shown {
+					r.sh.showAgentTab(root)
+				} else {
+					r.sh.selectTab(root)
+				}
+			}
+			return
+		}
+		r.sh.toggleAgentTab(find(id))
+	}
+	return tree
+}
+
+// agentsKey describes the tree without mentioning the selected transcript. A
+// click on a child changes g.shown, which does belong in the tree (it labels a
+// hidden child), but a click on a child's TAB does not.
+func (r *rail) agentsKey() string {
+	root, children := r.sh.agentTree()
+	if root == nil {
+		return "no session"
+	}
+	parts := []string{agentNodeID(root), root.name(), fmt.Sprint(root.loopRunning())}
+	for _, g := range children {
+		parts = append(parts, agentNodeID(g), g.name(), fmt.Sprint(g.shown), fmt.Sprint(g.loopRunning()))
+	}
+	return strings.Join(parts, "\x01")
+}
+
+// content is what the shell puts on the divider's trailing side: four sections
+// separated by dividers the human can drag. Each section holds its own scroll, so
+// making the map taller costs the Agents tree nothing and vice versa.
+//
+// The vertical splits are nested rather than peers: Fyne's Split has one divider
+// and two sides, so four panels need three of them. The last one gets whatever
+// height is left after the first three have taken their shares.
 func (r *rail) content() fyne.CanvasObject {
-	scroll := container.NewVScroll(container.NewVBox(
-		r.jobs.card, blockSpacer(), r.ledger.card, blockSpacer(), r.skills.card,
-	))
-	// The rail's width floor, stated where Fyne will read it. A Split clamps its
-	// offset against each side's MinSize, and a Scroll reports a *horizontal*
-	// minimum taken from its content (internal/widget/scroller.go), which for a
-	// column of cards is whatever the widest line happens to be. Stating the floor
-	// here is what makes railPrefWidth mean three things at once - the default
-	// width, the minimum, and the number the transcript's floor is measured against.
-	scroll.SetMinSize(fyne.NewSize(railPrefWidth, 0))
-	return scroll
+	section := func(c *widget.Card) fyne.CanvasObject {
+		scroll := container.NewVScroll(c)
+		// A Scroll inherits its content's horizontal minimum. The rail's width
+		// floor has to be stated here or one long map row would widen the rail,
+		// the outer split and finally the OS window (see railSide.MinSize).
+		scroll.SetMinSize(fyne.NewSize(railPrefWidth, 0))
+		return scroll
+	}
+	agents, jobs, ledger, skills := section(r.agents.card), section(r.jobs.card),
+		section(r.ledger.card), section(r.skills.card)
+	settings := r.sh.settings
+	mapSplit := container.NewVSplit(ledger, skills)
+	mapSplit.SetOffset(railSectionRatio(settings, settingRailMapOffset, 0.5))
+	jobsSplit := container.NewVSplit(jobs, mapSplit)
+	jobsSplit.SetOffset(railSectionRatio(settings, settingRailJobsOffset, 0.34))
+	agentsSplit := container.NewVSplit(agents, jobsSplit)
+	agentsSplit.SetOffset(railSectionRatio(settings, settingRailAgentsOffset, 0.25))
+	r.sectionSplits = []*container.Split{agentsSplit, jobsSplit, mapSplit}
+	return agentsSplit
+}
+
+// saveSectionOffsets records the three panel dividers. It is called with the
+// window's other sticky state, on the canvas thread where offsets are readable.
+func (r *rail) saveSectionOffsets() {
+	if len(r.sectionSplits) != 3 {
+		return
+	}
+	saveRailSectionRatio(r.sh.settings, settingRailAgentsOffset, r.sectionSplits[0].Offset, 0.25)
+	saveRailSectionRatio(r.sh.settings, settingRailJobsOffset, r.sectionSplits[1].Offset, 0.34)
+	saveRailSectionRatio(r.sh.settings, settingRailMapOffset, r.sectionSplits[2].Offset, 0.5)
 }
 
 // refresh re-reads the selected session and rebuilds whatever changed. It runs on
@@ -109,6 +244,7 @@ func (r *rail) refresh() {
 	g := r.sh.selected()
 	var jobs, ledger, skills fyne.CanvasObject
 	var kb, kl, ks string
+	ka := r.agentsKey()
 	switch {
 	case g == nil:
 		// Two different facts stated apart, exactly as Session ▸ Skills does it:
@@ -124,14 +260,24 @@ func (r *rail) refresh() {
 		ledger, kl = r.mapLines(g)
 		skills, ks = r.skillLines(g)
 	}
-	key := kb + "\x00" + kl + "\x00" + ks
-	if key == r.last {
-		return
+	// Each section has its own key. Selecting a subagent changes the three
+	// per-session sections but leaves the Agents tree alone; a tick a second
+	// later rebuilds nothing at all.
+	if ka != r.lastAgents {
+		r.lastAgents = ka
+		r.agentsTree.Refresh()
+		if root, _ := r.sh.agentTree(); root == nil {
+			r.agents.set(emptyNote("No agents yet."))
+		} else {
+			r.agents.set(r.agentsTree)
+		}
 	}
-	r.last = key
-	r.jobs.set(jobs)
-	r.ledger.set(ledger)
-	r.skills.set(skills)
+	if kb != r.last || kl != r.lastLedger || ks != r.lastSkills {
+		r.last, r.lastLedger, r.lastSkills = kb, kl, ks
+		r.jobs.set(jobs)
+		r.ledger.set(ledger)
+		r.skills.set(skills)
+	}
 }
 
 // ------------------------------------------------------------------- jobs --
@@ -154,7 +300,16 @@ func (r *rail) jobLines(g *GUI) (fyne.CanvasObject, string) {
 	}
 	var lines []string
 	finished := 0
+	subagents := 0
 	for _, c := range cards {
+		// A subagent's ending belongs to the Agents panel, whose tree is the
+		// stable place to watch it. Listing it here as well would make this
+		// section differ between a parent's tab and the child's, and would
+		// keep reappearing after the tree already says the child ended.
+		if c.Kind == "subagent" {
+			subagents++
+			continue
+		}
 		switch {
 		case c.Running:
 			lines = append(lines, statusMark(model.LedgerActive)+" "+railJobLine(c))
@@ -169,10 +324,16 @@ func (r *rail) jobLines(g *GUI) (fyne.CanvasObject, string) {
 		if finished > 0 {
 			why = fmt.Sprintf("Nothing is running.\n%d finished earlier this session.", finished)
 		}
+		if subagents > 0 {
+			why += "\nSubagents are listed under Agents."
+		}
 		return emptyNote(why), why
 	}
 	if finished > 0 {
 		lines = append(lines, fmt.Sprintf("… %d finished earlier", finished))
+	}
+	if subagents > 0 {
+		lines = append(lines, fmt.Sprintf("… %d subagent(s) under Agents", subagents))
 	}
 	return railMono(lines), strings.Join(lines, "\n")
 }

@@ -192,9 +192,13 @@ What that implies:
     capability it would then be denied. The store refuses a grandchild outright as
     well, which is why a subagent has no subagents even in a future where the tool
     reappears.
-  - a child's confirmations are answered by the parent's human, and the prompt says
-    whose command it is. A window with a queue of subagent asks is otherwise the place
-    where a human approves rm -rf build/ believing it was their own conversation.
+  - in the desktop window a child starts behind the Agents panel rather than in a
+    tab of its own. Clicking it there shows its transcript; clicking again hides it.
+    A prompt from a hidden child brings its tab back, because a question nobody can
+    see is not a question anybody answered.
+  - a child's confirmations say whose command it is. A window with a queue of
+    subagent asks is otherwise the place where a human approves rm -rf build/
+    believing it was their own conversation.
   - a child inherits its parent's project, configuration and skills even when
     a workdir points it at another directory, and its transcript lives in the store like anyone else's —
     exportable by id, collected with its parent by gc, and never judged on its own.`,

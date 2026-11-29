@@ -1,6 +1,8 @@
 package ui
 
 import (
+	"context"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -317,4 +319,144 @@ func TestRailJobSectionUpdatesWithoutATick(t *testing.T) {
 	if !strings.Contains(got, "make -j8") {
 		t.Errorf("the rail did not show the running job after its read landed:\n%s", got)
 	}
+}
+
+// Subagents no longer arrive as tabs. They are sessions in the window, so their
+// transcript is still live, but the strip holds only top-level conversations
+// until the Agents tree is clicked.
+func TestSubagentAttachesWithoutATab(t *testing.T) {
+	a := newTestWindow(t, "yolo", "alpha")
+	a.sessionID = "top-1"
+	child := openWithOptions(t, a, GUIOptions{
+		SessionID: "child-1", ParentID: "top-1", Kind: "subagent", TabLabel: "survey",
+	})
+	if child.shown || slices.Contains(a.sh.tabs.Items, child.item) {
+		t.Fatal("a new subagent took a tab")
+	}
+	if !slices.Contains(a.sh.sessions, child) {
+		t.Fatal("the subagent is not in the window, so the Agents tree cannot see it")
+	}
+	root, kids := a.sh.agentTree()
+	if root != a || len(kids) != 1 || kids[0] != child {
+		t.Fatalf("agents tree = root %v, children %v", root.label(), len(kids))
+	}
+
+	// The tree toggles tab membership, not the session.
+	a.sh.toggleAgentTab(child)
+	if !child.shown || !slices.Contains(a.sh.tabs.Items, child.item) {
+		t.Fatal("clicking the child did not show its transcript")
+	}
+	if a.sh.tabs.Selected() != child.item {
+		t.Error("showing a child did not select its transcript")
+	}
+	key := a.sh.rail.agentsKey()
+	a.sh.selectTab(a)
+	if got := a.sh.rail.agentsKey(); got != key {
+		t.Errorf("clicking away from the child changed the Agents tree:\n%s\n%s", key, got)
+	}
+	a.sh.toggleAgentTab(child)
+	if child.shown || slices.Contains(a.sh.tabs.Items, child.item) {
+		t.Fatal("clicking the child again did not hide its transcript")
+	}
+	if !slices.Contains(a.sh.sessions, child) {
+		t.Fatal("hiding the child removed the session instead of only its tab")
+	}
+}
+
+// The Agents tree is keyed on the top-level session, so selecting a child and
+// going back leaves it byte-identical even when the other three sections move.
+func TestAgentsTreeIsStableAcrossSelection(t *testing.T) {
+	a := newTestWindow(t, "yolo", "alpha")
+	a.sessionID = "top-2"
+	child := openWithOptions(t, a, GUIOptions{
+		SessionID: "child-2", ParentID: "top-2", Kind: "subagent", TabLabel: "worker",
+	})
+	a.sh.toggleAgentTab(child)
+	a.sh.rail.refresh()
+	before := transcriptText(a.sh.rail.agents.card)
+	last := a.sh.rail.lastAgents
+	a.sh.selectTab(child)
+	a.sh.rail.refresh()
+	if got := a.sh.rail.lastAgents; got != last {
+		t.Errorf("the Agents section was rebuilt when the child was selected")
+	}
+	if got := transcriptText(a.sh.rail.agents.card); got != before {
+		t.Errorf("the Agents tree changed when the child was selected:\n%s\n%s", before, got)
+	}
+}
+
+// Background jobs is about commands the human or model backgrounded. A
+// subagent has its own place in the tree now and must not appear twice.
+func TestRailJobSectionOmitsSubagents(t *testing.T) {
+	a := newTestWindow(t, "yolo", "alpha")
+	a.jobs = railLister{cards: []JobCard{
+		{ID: "j1", Running: true, Label: "build", Kind: "bash"},
+		{ID: "j2", Running: true, Label: "survey", Kind: "subagent", Steps: 4, Tokens: 100},
+	}}
+	a.refreshLiveJobs()
+	got := transcriptText(mustObj(a.sh.rail.jobLines(a)))
+	if !strings.Contains(got, "build") {
+		t.Errorf("the command is missing: %q", got)
+	}
+	if strings.Contains(got, "survey") {
+		t.Errorf("a subagent stayed in Background jobs: %q", got)
+	}
+	if !strings.Contains(got, "under Agents") {
+		t.Errorf("the rail did not say where subagents went: %q", got)
+	}
+}
+
+// The three section dividers exist, start at usable shares, and remember where
+// the human put them without storing shares nobody chose.
+func TestRailSectionsResizeAndRemember(t *testing.T) {
+	s := newMemSettings()
+	r := newRail(&shell{settings: s})
+	content := r.content()
+	split, ok := content.(*container.Split)
+	if !ok {
+		t.Fatalf("rail content is %T, want a vertical split", content)
+	}
+	if len(r.sectionSplits) != 3 {
+		t.Fatalf("the rail has %d section dividers, want 3", len(r.sectionSplits))
+	}
+	if got := r.sectionSplits[0].Offset; got != 0.25 {
+		t.Errorf("an untouched Agents divider is at %.2f, want 0.25", got)
+	}
+	r.sectionSplits[0].SetOffset(0.4)
+	r.sectionSplits[1].SetOffset(0.5)
+	r.sectionSplits[2].SetOffset(0.7)
+	r.saveSectionOffsets()
+	if got := railSectionRatio(s, settingRailAgentsOffset, 0.25); got != 0.4 {
+		t.Errorf("the Agents divider read back %.2f, want 0.4", got)
+	}
+	if got := railSectionRatio(s, settingRailMapOffset, 0.5); got != 0.7 {
+		t.Errorf("the Map divider read back %.2f, want 0.7", got)
+	}
+	_ = split
+}
+
+// A hidden child cannot be left with a question on an invisible surface. Its
+// first prompt brings the tab back, so the Agents tree hides transcripts, never
+// the human's chance to answer.
+func TestHiddenChildsPromptShowsItsTab(t *testing.T) {
+	a := newTestWindow(t, "yolo", "alpha")
+	a.sessionID = "top-3"
+	child := openWithOptions(t, a, GUIOptions{
+		SessionID: "child-3", ParentID: "top-3", Kind: "subagent", TabLabel: "helper",
+	})
+	if child.shown {
+		t.Fatal("precondition: the child started hidden")
+	}
+	asked := make(chan struct{})
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		defer close(asked)
+		_, _ = child.Ask(ctx, Question{Kind: AskConfirm, Title: "run this?"})
+	}()
+	waitFor(t, "the hidden child's tab to appear", func() bool { return child.shown })
+	if a.sh.tabs.Selected() != child.item {
+		t.Error("the prompt did not select the child's transcript")
+	}
+	cancel()
+	<-asked
 }

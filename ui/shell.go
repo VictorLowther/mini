@@ -328,6 +328,94 @@ func (sh *shell) selectTab(g *GUI) {
 	sh.refreshMenus()
 }
 
+// sessionByID finds a session this window is holding. The Agents tree needs it
+// to walk a child's parent chain without importing the session package: the
+// identities are strings here, and the host supplies them.
+func (sh *shell) sessionByID(id string) *GUI {
+	if id == "" {
+		return nil
+	}
+	for _, g := range sh.sessions {
+		if g.sessionID == id {
+			return g
+		}
+	}
+	return nil
+}
+
+// rootOf walks a session's parents to the top-level conversation it belongs
+// to. A subagent cannot spawn a subagent, so this is one hop in practice; the
+// loop only guards against a caller handing us a deeper tree than the host
+// permits.
+func (sh *shell) rootOf(g *GUI) *GUI {
+	root := g
+	for root != nil && root.parentID != "" {
+		parent := sh.sessionByID(root.parentID)
+		if parent == nil || parent == root {
+			break
+		}
+		root = parent
+	}
+	return root
+}
+
+// agentTree answers the Agents rail section: the top-level session of whoever
+// is in front, and every subagent under it, shown or hidden, running or not.
+// The answer depends on the root, not on which transcript is selected, so
+// clicking a child does not change the tree.
+func (sh *shell) agentTree() (*GUI, []*GUI) {
+	root := sh.rootOf(sh.selected())
+	if root == nil {
+		return nil, nil
+	}
+	var children []*GUI
+	for _, g := range sh.sessions {
+		if g != root && sh.rootOf(g) == root {
+			children = append(children, g)
+		}
+	}
+	return root, children
+}
+
+// showAgentTab and hideAgentTab are the tree's toggle. They change only tab
+// membership: the session, its run and its transcript stay alive, which is the
+// difference between hiding a child and closing it.
+func (sh *shell) showAgentTab(g *GUI) {
+	if g == nil || g.shown || g.item == nil {
+		return
+	}
+	sh.tabs.Append(g.item)
+	g.shown = true
+	sh.recordDisplayed()
+	sh.selectTab(g)
+}
+
+func (sh *shell) hideAgentTab(g *GUI) {
+	if g == nil || !g.shown || g.item == nil {
+		return
+	}
+	if sh.tabs.Selected() == g.item {
+		if root := sh.rootOf(g); root != nil && root.shown && root.item != nil {
+			sh.tabs.Select(root.item)
+		}
+	}
+	sh.removeItem(g.item)
+	g.shown = false
+	sh.recordDisplayed()
+	sh.refreshMenus()
+}
+
+func (sh *shell) toggleAgentTab(g *GUI) {
+	if g == nil {
+		return
+	}
+	if g.shown {
+		sh.hideAgentTab(g)
+	} else {
+		sh.showAgentTab(g)
+	}
+}
+
 // selected is the session the strip is showing, or nil while the window has no
 // sessions at all. DocTabs reports the selected *item*, not an index, so the
 // session is found by identity - which is also the only mapping that survives
@@ -417,11 +505,16 @@ func (sh *shell) forgetDisplayed(g *GUI) {
 // read the tab order.
 func (sh *shell) placesNow() []shownPlace {
 	places := make([]shownPlace, 0, len(sh.sessions))
-	for i, g := range sh.sessions {
-		if g.sessionID == "" {
+	order := 0
+	for _, g := range sh.sessions {
+		// A hidden subagent is an open session but not a tab: putting it in the
+		// stored strip would give it a tab on the next launch, against the rule
+		// that children start behind the Agents tree.
+		if g.sessionID == "" || !g.shown {
 			continue
 		}
-		places = append(places, shownPlace{id: g.sessionID, order: i + 1})
+		order++
+		places = append(places, shownPlace{id: g.sessionID, order: order})
 	}
 	return places
 }
@@ -795,6 +888,9 @@ func (sh *shell) saveStickyState() {
 		// nobody dragged must not be pinned as a preference (see saveRatio).
 		if sh.split != nil {
 			saveRatio(sh.settings, settingRailOffset, sh.split.Offset)
+		}
+		if sh.rail != nil {
+			sh.rail.saveSectionOffsets()
 		}
 		if g := sh.selected(); g != nil {
 			saveRatio(sh.settings, settingInputOffset, g.v.inputOffset())

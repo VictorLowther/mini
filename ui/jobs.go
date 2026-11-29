@@ -30,7 +30,8 @@ type JobCard struct {
 	Elapsed    time.Duration
 	// Kind tells a card what it is tracking. A subagent's card answers a
 	// different question from a command's: not what it printed (that is in the
-	// child's own tab) but how far it has got - steps taken and tokens spent.
+	// child's transcript, behind the Agents tree) but how far it has got - steps
+	// taken and tokens spent.
 	Kind   string
 	Steps  int
 	Tokens int
