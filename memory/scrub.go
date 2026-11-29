@@ -87,10 +87,11 @@ var credShapes = []*regexp.Regexp{
 // long. A quoted value is exempt from the length floor, because quoting a short one is
 // exactly how a human writes down a password they mean to keep.
 //
-// The value class does not exclude the backtick: neutralise has already deleted every one
-// of them from this text, and repeating it here would be a second rule to keep in step
-// with the first.
-var credKeyword = regexp.MustCompile("(?i)\\b(password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential|key)(s?)\\s*[:=]\\s*(\"[^\"]*\"|'[^']*'|[^\\s\";,]{8,})")
+// "is" and "was" join ":" and "=" as separators: a lesson written as prose says
+// "the password is hunter2...". Backticks count as quotes here; they are the one quote
+// mark neutralise deletes before the main scan, so scrub() runs this rule over the raw
+// line first.
+var credKeyword = regexp.MustCompile("(?i)\\b(password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential|key)(s?)\\s*(?:[:=]|\\bis\\b|\\bwas\\b)\\s*(\"[^\"]*\"|'[^']*'|`[^`]*`|[^\\s\";,]{8,})")
 
 const redacted = "[redacted]"
 
@@ -99,11 +100,17 @@ func redact(s string) string {
 	for _, re := range credShapes {
 		s = re.ReplaceAllString(s, redacted)
 	}
+	return redactKeywords(s)
+}
+
+// redactKeywords keeps one keyword rule for the raw and the neutralised pass. The raw
+// pass is the only place backtick-quoted values still exist; the neutralised pass catches
+// everything else, including runs joined by stripping a control character.
+func redactKeywords(s string) string {
 	// Group 1 is the keyword, 2 a trailing plural, 3 the quoted or bare value. Keeping
 	// the keyword is what makes the redaction readable: `token: [redacted]` still tells
 	// the next session which knob the lesson was about.
-	s = credKeyword.ReplaceAllString(s, "${1}${2}: "+redacted)
-	return s
+	return credKeyword.ReplaceAllString(s, "${1}${2}: "+redacted)
 }
 
 // Marker is what a bounded run ends with. It is exported because the count-don't-drop
@@ -154,5 +161,7 @@ func Scrub(s string, max int) string {
 // scrub is the pipeline: neutralise, then redact, then bound, reporting whether the bound
 // bit. Every line of every memory file, read or written, goes through this one function.
 func scrub(s string, max int) (string, bool) {
-	return bound(redact(neutralise(s)), max)
+	// The first redaction sees the raw line so a backtick-quoted secret is caught before
+	// neutralise deletes its quotes; the second sees the joined, delimiter-free text.
+	return bound(redact(neutralise(redactKeywords(s))), max)
 }

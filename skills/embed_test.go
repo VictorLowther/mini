@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"testing/fstest"
 )
@@ -271,6 +272,52 @@ func TestShippedTreeDiscoversCleanly(t *testing.T) {
 		}
 		if sk.Name != filepath.Base(sk.Dir) {
 			t.Errorf("%s: name does not match its directory %s", sk.Name, sk.Dir)
+		}
+	}
+}
+
+// TestConcurrentInstallsPublishOneCompleteTree: two processes starting against the same
+// empty root must not leave the marker describing one tree over a directory holding both.
+// Every marker path is compared with what is on disk, which catches a half-published tree
+// even when both installers wrote every file before either wrote its marker.
+func TestConcurrentInstallsPublishOneCompleteTree(t *testing.T) {
+	for round := 0; round < 10; round++ {
+		root := t.TempDir()
+		a := ship(map[string]string{"one/SKILL.md": "a", "one/a.md": "a"})
+		b := ship(map[string]string{"one/SKILL.md": "b", "one/b.md": "b"})
+		var wg sync.WaitGroup
+		for _, tree := range []fstest.MapFS{a, b} {
+			wg.Add(1)
+			go func(tree fstest.MapFS) {
+				defer wg.Done()
+				if _, err := install(root, tree); err != nil {
+					t.Errorf("install: %v", err)
+				}
+			}(tree)
+		}
+		wg.Wait()
+
+		declared := map[string]bool{}
+		for _, line := range strings.Split(mustRead(t, filepath.Join(root, MarkerName)), "\n") {
+			parts := strings.Fields(line)
+			if len(parts) < 2 || parts[0] == builtinSalt {
+				continue
+			}
+			declared[filepath.Base(parts[0])] = true
+		}
+		entries, err := os.ReadDir(filepath.Join(root, "one"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range entries {
+			if !declared[e.Name()] {
+				t.Errorf("round %d: %s is on disk but absent from the marker", round, e.Name())
+			}
+		}
+		for name := range declared {
+			if !exists(filepath.Join(root, "one", name)) {
+				t.Errorf("round %d: marker declares missing %s", round, name)
+			}
 		}
 	}
 }

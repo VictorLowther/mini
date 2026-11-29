@@ -2,9 +2,11 @@ package memory
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -500,5 +502,80 @@ func TestRememberBoundsALongLessonOnce(t *testing.T) {
 	// counts the block prints stay stable across sessions.
 	if w := Load(dir).Warnings(); len(w) != 0 {
 		t.Errorf("the reader complains about what the writer wrote: %v", w)
+	}
+}
+
+// TestConcurrentRememberKeepsEveryLesson is red on the whole-file read-modify-rename that
+// made two /remember calls in the same second silently lose one. A lock held only around
+// the rename is not enough: the read has to be inside it too.
+func TestConcurrentRememberKeepsEveryLesson(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "memory")
+	m := Load(dir)
+	const writers, each = 8, 4
+	start := make(chan struct{})
+	errs := make(chan error, writers*each)
+	var wg sync.WaitGroup
+	for w := 0; w < writers; w++ {
+		wg.Add(1)
+		go func(w int) {
+			defer wg.Done()
+			<-start
+			for i := 0; i < each; i++ {
+				// Long lines widen the window between the read and the rename; a test
+				// that finished in one scheduler slice would prove nothing about a race.
+				_, err := m.Remember(fmt.Sprintf("lesson-%d-%d-%s", w, i, strings.Repeat("x", 1200)), "")
+				if err != nil {
+					errs <- err
+				}
+			}
+		}(w)
+	}
+	close(start)
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Error(err)
+	}
+	lessons := Load(dir).Lessons()
+	if len(lessons) != writers*each {
+		t.Fatalf("kept %d lessons, want %d", len(lessons), writers*each)
+	}
+	seen := map[string]bool{}
+	for _, l := range lessons {
+		seen[l.Content] = true
+	}
+	for w := 0; w < writers; w++ {
+		for i := 0; i < each; i++ {
+			want := fmt.Sprintf("lesson-%d-%d-%s", w, i, strings.Repeat("x", 1200))
+			if !seen[want] {
+				t.Errorf("lost lesson %d-%d", w, i)
+			}
+		}
+	}
+}
+
+// TestRefusesObfuscatingCharactersOnWrite pins the write-time refusal that keeps a
+// bidi override or a zero-width space out of a file whose contents reach the system
+// prompt. The read path still has to neutralise legacy files; this is not its replacement.
+func TestRefusesObfuscatingCharactersOnWrite(t *testing.T) {
+	m := Load(t.TempDir())
+	for _, bad := range []string{"\u202e", "\u200b"} {
+		if _, err := m.Remember("lesson"+bad, ""); err == nil {
+			t.Errorf("Remember accepted content containing %U", []rune(bad)[0])
+		}
+		if _, err := m.Remember("plain lesson", "context"+bad); err == nil {
+			t.Errorf("Remember accepted context containing %U", []rune(bad)[0])
+		}
+		if _, err := m.WriteSummary("summary" + bad); err == nil {
+			t.Errorf("WriteSummary accepted %U", []rune(bad)[0])
+		}
+	}
+	// Lines and tabs in a multiline context or summary are ordinary memory text, not
+	// obfuscation; refusing them would break the multiline context the format allows.
+	if _, err := m.Remember("multiline", "first line\nsecond line\tend"); err != nil {
+		t.Errorf("Remember refused a multiline context: %v", err)
+	}
+	if _, err := m.WriteSummary("first line\nsecond line\tend"); err != nil {
+		t.Errorf("WriteSummary refused a multiline summary: %v", err)
 	}
 }

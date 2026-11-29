@@ -205,14 +205,12 @@ func humanTTL(d time.Duration) string {
 // has never aged anything out does not acquire an empty skills-archived/ that looks like a
 // place things are being hidden.
 //
-// Three things narrow what it may touch, and each is load-bearing:
+// Two things narrow what it may touch, and each is load-bearing:
 //
-//   - The scan's own entries, advertised and shadowed, rather than a directory read. A
-//     malformed SKILL.md is a warning a human has to see, not evidence of disuse. The
-//     shadowed entries belong: a learned skill that lost its name to a human root is
-//     advertised nowhere, so it can never accrue a read and its mtime is the only signal
-//     it has - which is precisely the dead weight Rule 3 exists to clear out, and Rule 1's
-//     "kept, marked and reported" is about a scan rather than a promise of immortality.
+//   - The scan's own advertised entries rather than a directory read: a malformed
+//     SKILL.md is a warning a human has to see, not evidence of disuse. A shadowed entry
+//     is deliberately skipped - it was never advertised, so it could never accrue a
+//     read, and archiving it would hide the one symptom that the name was taken.
 //   - AgentAuthored: the marker's second named use (§7.10). This renames directories with
 //     nobody watching, and ~/.mini/skills-learned reads exactly like the natural home for
 //     a hand-written skill collection, so someone will put one there - §7.11's lesson
@@ -330,6 +328,12 @@ func (s *Set) SweepAged(a Aging) (SweepResult, error) {
 		// a copy-and-delete can. Anything that fails here leaves the skill advertised,
 		// which is the state it started in.
 		if err := os.Rename(sk.Dir, to); err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				// Two sweeps can snapshot the same directory and both reach the
+				// rename. The winner already reported the move; a lost race is not
+				// a skill left behind, so it needs no refusal.
+				continue
+			}
 			res.Refused = append(res.Refused, fmt.Sprintf("%s: %v", sk.Name, err))
 			continue
 		}
@@ -337,11 +341,6 @@ func (s *Set) SweepAged(a Aging) (SweepResult, error) {
 	}
 	return res, nil
 }
-
-// scope names the ledger to consult for a learned root: the project's own history for its
-// project-scoped root, and every project's for the general one. The fallbacks all widen
-// the evidence rather than narrowing it: with no project, or a root that is not the
-// project's, the answer is "" = every project, which can only ever find more reads and so
 
 // lastActivity is §7.10 Rule 3's age signal: max(dir mtime, last read in the ledger), plus
 // one term the survey's formula does not have - the SKILL.md's own mtime.

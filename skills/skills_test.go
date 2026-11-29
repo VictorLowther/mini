@@ -288,7 +288,7 @@ func TestDiffAndNotice(t *testing.T) {
 	}
 
 	n := Notice(d)
-	for _, want := range []string{`<system-notice id="skills">`, "Now available", "two", "Changed description", "one", "No longer available", "three"} {
+	for _, want := range []string{`<system-notice id="skills">`, "Now available", "two", "Changed skill", "one", "No longer available", "three"} {
 		if !strings.Contains(n, want) {
 			t.Errorf("notice missing %q:\n%s", want, n)
 		}
@@ -586,5 +586,28 @@ func TestClaudeSkillsAreScannedAndLoseANameToAgents(t *testing.T) {
 	}
 	if !warned {
 		t.Error("the .claude copy lost the name without a warning naming it")
+	}
+}
+
+// TestDiffNoticesAPathOnlyMove is red on a snapshot keyed by name and description alone:
+// a skill that moves to a new path still advertises the same words, but the prompt's
+// "read at the path shown" now points somewhere else. The notice has to name both.
+func TestDiffNoticesAPathOnlyMove(t *testing.T) {
+	root := t.TempDir()
+	plain(t, root, "one", "one", "same description")
+	before := Discover([]Root{{Dir: root, Origin: OriginUser}})
+	if err := os.Rename(filepath.Join(root, "one"), filepath.Join(root, "moved")); err != nil {
+		t.Fatal(err)
+	}
+	after := Discover([]Root{{Dir: root, Origin: OriginUser}})
+	d := Diff(before.Snapshot(), after)
+	if len(d.Updated) != 1 || d.Updated[0].Name != "one" {
+		t.Fatalf("updated = %+v, want the moved skill", d.Updated)
+	}
+	n := Notice(d)
+	for _, want := range []string{filepath.Join(root, "moved"), OriginUser} {
+		if !strings.Contains(n, want) {
+			t.Errorf("Updated notice missing %q:\n%s", want, n)
+		}
 	}
 }

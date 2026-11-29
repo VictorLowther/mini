@@ -92,11 +92,22 @@ func modeFor(data []byte, from fs.FileMode) fs.FileMode {
 }
 
 // install is InstallBuiltins over an injected tree, so the prune/keep/verify branches can
-// be tested without rebuilding the binary.
+// be tested without rebuilding the binary. The lock covers the whole install: a reader of
+// the marker must never see one process's manifest over another's half-written files.
 func install(root string, tree fs.FS) ([]string, error) {
 	if root == "" {
 		return nil, errors.New("skills: no directory to install builtin skills into")
 	}
+	var warns []string
+	err := withRootLock(root, func() error {
+		var err error
+		warns, err = installUnlocked(root, tree)
+		return err
+	})
+	return warns, err
+}
+
+func installUnlocked(root string, tree fs.FS) ([]string, error) {
 	files, err := builtinEntries(tree)
 	if err != nil {
 		return nil, err
@@ -164,7 +175,7 @@ func install(root string, tree fs.FS) ([]string, error) {
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 			return warns, fmt.Errorf("creating directory for builtin %s: %w", f.path, err)
 		}
-		if err := os.WriteFile(p, f.data, modeFor(f.data, f.mode)); err != nil {
+		if err := writeBuiltinFile(p, f.data, modeFor(f.data, f.mode)); err != nil {
 			return warns, fmt.Errorf("writing builtin %s: %w", f.path, err)
 		}
 		installed = append(installed, f)
@@ -172,11 +183,40 @@ func install(root string, tree fs.FS) ([]string, error) {
 
 	// The marker describes what is on disk, not what was shipped. Recording a file that
 	// was skipped would claim an install that did not happen, and the next start would
-	// short-circuit into verify and call the squatter current.
-	if err := os.WriteFile(filepath.Join(root, MarkerName), []byte(manifestOf(installed)), 0o644); err != nil {
+	// short-circuit into verify and call the squatter current. It is published last, after
+	// every file it names is complete, so a reader cannot take a half-install for current.
+	if err := writeBuiltinFile(filepath.Join(root, MarkerName), []byte(manifestOf(installed)), 0o644); err != nil {
 		return warns, fmt.Errorf("writing builtin skill marker: %w", err)
 	}
 	return warns, nil
+}
+
+// writeBuiltinFile writes a sibling and renames it into place. A reader of the catalog
+// sees either the old file or the whole new one, never an empty file mid-write; the unique
+// temp name also keeps two installers from writing the same bytes.
+func writeBuiltinFile(path string, data []byte, mode fs.FileMode) error {
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+".tmp")
+	if err != nil {
+		return err
+	}
+	name := tmp.Name()
+	defer os.Remove(name) // no-op once the rename succeeds
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Chmod(name, mode); err != nil {
+		return err
+	}
+	return os.Rename(name, path)
 }
 
 // verify reports the drift between the shipped bytes and what is actually there. It

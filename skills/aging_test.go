@@ -704,3 +704,29 @@ func TestSweepSurvivesAnEmptyAndANilSet(t *testing.T) {
 		t.Errorf("an empty tree answered %+v, %v", res, err)
 	}
 }
+
+// TestTwoSweepsDoNotRefuseALostRace: two sweeps that snapshotted one directory before
+// either moved it both reach the rename. The loser's source is gone by then; that is the
+// race resolving, not a skill left behind, and it must not be reported as a refusal.
+// Distinct archive siblings put the two candidates on distinct destination paths, so the
+// loser gets past the "already there" check and reaches the source rename deterministically.
+func TestTwoSweepsDoNotRefuseALostRace(t *testing.T) {
+	l := newLayout(t)
+	dir := mark(t, l.projectRoot, "paperclip", "paperclip")
+	aged(t, dir, 100*day)
+	set := l.scan()
+	other := *set.All()[0]
+	other.Root = filepath.Join(t.TempDir(), "other-learned-root")
+	set.all = append(set.all, &other)
+
+	res, err := set.SweepAged(Aging{Learned: l.learned, TTL: 90 * day, Now: time.Now(), LastUsed: noUseAt()})
+	if err != nil {
+		t.Fatalf("sweep: %v", err)
+	}
+	if len(res.Archived) != 1 || res.Archived[0].From != dir {
+		t.Fatalf("archived = %+v, want one move out of %s", res.Archived, dir)
+	}
+	if len(res.Refused) != 0 {
+		t.Errorf("a lost race was reported as a refusal: %v", res.Refused)
+	}
+}

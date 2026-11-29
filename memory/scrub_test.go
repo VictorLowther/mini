@@ -187,3 +187,24 @@ func TestScrubRedactsBeforeBounding(t *testing.T) {
 		t.Errorf("Scrub: got %q want %q", out, want)
 	}
 }
+
+// TestRedactSeesBackticksBeforeNeutraliseDeletesThem: the raw line is the only place a
+// backtick-quoted secret exists, and "is"/"was" is how prose introduces one. The bare
+// value floor stays, so ordinary "key is short" sentences are still left alone.
+func TestRedactSeesBackticksBeforeNeutraliseDeletesThem(t *testing.T) {
+	for _, in := range []string{
+		"the password is hunter2secretvalue",
+		"the password was hunter2secretvalue",
+		"the password is `hunter2secretvalue`",
+		"the api key was `abc`",
+	} {
+		if got := Scrub(in, MaxLineChars); strings.Contains(got, "hunter2secretvalue") || strings.Contains(got, "abc") {
+			t.Errorf("credential survived %q -> %q", in, got)
+		}
+	}
+	for _, keep := range []string{"the password is short", "the key was the loop"} {
+		if got := Scrub(keep, MaxLineChars); got != keep {
+			t.Errorf("bare-value floor ate prose %q -> %q", keep, got)
+		}
+	}
+}

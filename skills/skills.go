@@ -690,16 +690,25 @@ var catalogEsc = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
 
 func esc(s string) string { return catalogEsc.Replace(s) }
 
-// Snapshot is the compact form of a catalog: name to description. It is what the loop
-// remembers it has already told the model, so a change can be reported once instead of
-// re-advertised every turn (the same reason the catalog itself is not re-sent).
-func (s *Set) Snapshot() map[string]string {
-	out := map[string]string{}
+// AdvertisedSkill is one entry in the compact catalog the loop remembers it has shown
+// the model. Path and Label are part of what was shown: the notice tells the model to read
+// a skill "at the path shown", so a move with an unchanged description is still a change.
+type AdvertisedSkill struct {
+	Description string
+	Path        string
+	Label       string
+}
+
+// Snapshot is the compact form of a catalog: name to what the model was told. It is what
+// the loop remembers it has already advertised, so a change can be reported once instead
+// of re-advertised every turn (the same reason the catalog itself is not re-sent).
+func (s *Set) Snapshot() map[string]AdvertisedSkill {
+	out := map[string]AdvertisedSkill{}
 	if s == nil {
 		return out
 	}
 	for _, sk := range s.all {
-		out[sk.Name] = sk.Description
+		out[sk.Name] = AdvertisedSkill{Description: sk.Description, Path: sk.Path, Label: sk.Label()}
 	}
 	return out
 }
@@ -716,17 +725,18 @@ type Delta struct {
 func (d Delta) Empty() bool { return len(d.Added) == 0 && len(d.Updated) == 0 && len(d.Removed) == 0 }
 
 // Diff compares the current set against what was last advertised.
-func Diff(prev map[string]string, cur *Set) Delta {
+func Diff(prev map[string]AdvertisedSkill, cur *Set) Delta {
 	var d Delta
 	seen := map[string]bool{}
 	if cur != nil {
 		for _, sk := range cur.all {
 			seen[sk.Name] = true
 			old, had := prev[sk.Name]
+			now := AdvertisedSkill{Description: sk.Description, Path: sk.Path, Label: sk.Label()}
 			switch {
 			case !had:
 				d.Added = append(d.Added, sk)
-			case old != sk.Description:
+			case old != now:
 				d.Updated = append(d.Updated, sk)
 			}
 		}
@@ -767,9 +777,9 @@ func Notice(d Delta) string {
 		}
 	}
 	if len(d.Updated) > 0 {
-		b.WriteString("\nChanged description (this replaces the earlier one):\n")
+		b.WriteString("\nChanged skill (this replaces the earlier entry):\n")
 		for _, sk := range d.Updated {
-			fmt.Fprintf(&b, "- %s: %s\n", esc(sk.Name), esc(sk.Description))
+			fmt.Fprintf(&b, "- %s: %s (%s, %s)\n", esc(sk.Name), esc(sk.Description), esc(sk.Path), esc(sk.Label()))
 		}
 	}
 	if len(d.Removed) > 0 {

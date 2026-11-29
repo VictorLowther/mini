@@ -21,14 +21,11 @@ package memory
 // moment a line carries state only this package can reconstruct. docs/polya-rewrite.md §11
 // records the same refusal for the job ledger for the same reason.
 //
-// Concurrency is omp's, warts included: §9.3 records that its write is a whole-file
-// read-modify-lock-nothing and that two of its processes can lose a lesson. This is no
-// better, and being better would need a lock the plain file does not have. The atomic
-// replacement below exists so a crash cannot corrupt a file a human owns, not so that two
-// mini sessions can append at the same instant; two /remember calls in the same second in
-// the same project is a lost update, and the second caller still reports success. That is
-// a real hole, it is inherited, and the parent should not let the word "atomic" in
-// writeFileAtomic suggest otherwise.
+// §9.3 records omp losing a lesson to two whole-file reads with no lock between them.
+// withRootLock closes that hole here: both writers hold one lock per root from the read
+// through the rename, across processes as well as goroutines. The atomic replacement below
+// is still for crash safety - a half-written file a human owns is worse than a stale one -
+// and is not a substitute for the lock.
 
 import (
 	"errors"
@@ -36,6 +33,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode"
 )
 
 // LessonWrite is what one Remember did, in the terms §9.4 insists be spoken rather than
@@ -122,31 +120,61 @@ func (m *Memory) Remember(content, context string) (*LessonWrite, error) {
 		return nil, err
 	}
 
-	path := m.LearnedPath()
-	old, err := readOrEmpty(path)
-	if err != nil {
-		return nil, err
+	var out *LessonWrite
+	err = withRootLock(m.root, func() error {
+		path := m.LearnedPath()
+		old, err := readOrEmpty(path)
+		if err != nil {
+			return err
+		}
+		newText, count, evicted, moved := insertLesson(old, lesson)
+		if err := writeFileAtomic(path, []byte(newText)); err != nil {
+			return fmt.Errorf("memory: writing %s: %w", path, err)
+		}
+		out = &LessonWrite{
+			Path:     path,
+			Lesson:   lesson,
+			Scrubbed: lesson.Content != strings.TrimSpace(content) || lesson.Context != strings.TrimSpace(context),
+			Cut:      lesson.Truncated,
+			Moved:    moved,
+			Evicted:  evicted,
+			Count:    count,
+			Total:    nonBlankLines(newText),
+		}
+		return nil
+	})
+	return out, err
+}
+
+// printableText accepts only characters a human can see: unicode.IsPrint excludes
+// controls, format characters (U+202E, U+200B) and unassigned code points. Newlines and
+// tabs are allowed where the field is a document rather than a single bullet line.
+func printableText(s string, multiline bool) bool {
+	for _, r := range s {
+		if r == '\n' || r == '\t' {
+			if multiline {
+				continue
+			}
+			return false
+		}
+		if !unicode.IsPrint(r) {
+			return false
+		}
 	}
-	newText, count, evicted, moved := insertLesson(old, lesson)
-	if err := writeFileAtomic(path, []byte(newText)); err != nil {
-		return nil, fmt.Errorf("memory: writing %s: %w", path, err)
-	}
-	return &LessonWrite{
-		Path:     path,
-		Lesson:   lesson,
-		Scrubbed: lesson.Content != strings.TrimSpace(content) || lesson.Context != strings.TrimSpace(context),
-		Cut:      lesson.Truncated,
-		Moved:    moved,
-		Evicted:  evicted,
-		Count:    count,
-		Total:    nonBlankLines(newText),
-	}, nil
+	return true
 }
 
 // scrubLesson is the write-time half of §7.8's "doing the same scrub". The two parts are
 // bounded by the same limits the read path uses, so what lands in the file is exactly what
 // the block will render: a lesson cannot get one character shorter every time it is read.
 func scrubLesson(content, context string) (Lesson, error) {
+	// The read path must still neutralise what a human wrote with `bash` into a legacy
+	// file, but mini itself must not store bidi controls or zero-width characters: they
+	// reorder a lesson in the prompt without changing a single visible byte. A context
+	// may be multiline; a lesson's one-line content may not.
+	if !printableText(content, false) || !printableText(context, true) {
+		return Lesson{}, errors.New("memory: content and context must contain only printable characters")
+	}
 	c, cc := scrub(strings.TrimSpace(content), MaxLineChars)
 	x, xc := scrub(strings.TrimSpace(context), MaxContextChars)
 	if c == "" {
@@ -324,6 +352,9 @@ func (m *Memory) WriteSummary(text string) (*SummaryWrite, error) {
 	if strings.TrimSpace(text) == "" {
 		return nil, ErrNothingToConsolidate
 	}
+	if !printableText(text, true) {
+		return nil, errors.New("memory: consolidation contained non-printable characters; " + SummaryFile + " left unchanged")
+	}
 	// Scrubbed line by line through the read path's own pipeline, so the bytes on disk are
 	// the bytes the block will render and the file cannot drift from what it displays.
 	// The cut count is deliberately dropped. It describes lines of the document being
@@ -336,19 +367,24 @@ func (m *Memory) WriteSummary(text string) (*SummaryWrite, error) {
 	if strings.TrimSpace(scrubbed) == "" {
 		return nil, ErrNothingToConsolidate
 	}
-	path := m.SummaryPath()
-	old, err := readOrEmpty(path)
-	if err != nil {
-		return nil, err
-	}
-	if n := len([]rune(scrubbed)); m.limitTokens > 0 && n > m.limitTokens*CharsPerToken {
-		return nil, fmt.Errorf("memory: consolidation returned %d characters, over this memory's budget of %d; %s left unchanged",
-			n, m.limitTokens*CharsPerToken, SummaryFile)
-	}
-	if err := writeFileAtomic(path, []byte(scrubbed)); err != nil {
-		return nil, fmt.Errorf("memory: writing %s: %w", path, err)
-	}
-	return &SummaryWrite{Path: path, Was: old, Runes: len([]rune(scrubbed))}, nil
+	var out *SummaryWrite
+	err := withRootLock(m.root, func() error {
+		path := m.SummaryPath()
+		old, err := readOrEmpty(path)
+		if err != nil {
+			return err
+		}
+		if n := len([]rune(scrubbed)); m.limitTokens > 0 && n > m.limitTokens*CharsPerToken {
+			return fmt.Errorf("memory: consolidation returned %d characters, over this memory's budget of %d; %s left unchanged",
+				n, m.limitTokens*CharsPerToken, SummaryFile)
+		}
+		if err := writeFileAtomic(path, []byte(scrubbed)); err != nil {
+			return fmt.Errorf("memory: writing %s: %w", path, err)
+		}
+		out = &SummaryWrite{Path: path, Was: old, Runes: len([]rune(scrubbed))}
+		return nil
+	})
+	return out, err
 }
 
 // writeFileAtomic replaces path with data by writing a sibling and renaming over it, so a
@@ -364,7 +400,8 @@ func (m *Memory) WriteSummary(text string) (*SummaryWrite, error) {
 // leave a zero-length learned.md *renamed over* the real one, which is the corruption this
 // function exists to prevent, arriving by a different route.
 //
-// What this does not do is lock. See the note at the top of the file.
+// The caller holds the root lock; this only makes each individual replacement safe
+// against a crash, not against another writer.
 func writeFileAtomic(path string, data []byte) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
