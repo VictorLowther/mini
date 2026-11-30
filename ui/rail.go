@@ -84,7 +84,12 @@ type railSection struct {
 // scale the window otherwise never uses - transcript headers are "in the body's own
 // font" (see areaCard) - and the rail has no business introducing one.
 func (s *railSection) set(body fyne.CanvasObject) {
-	s.card.Content = container.NewVBox(railHead(s.title), body)
+	// Border gives the body every point left after the header, for all four
+	// sections. A VBox sized each child to its own MinSize and threw the slack
+	// away, so dragging a divider made the panel taller without giving the
+	// Agents tree - or the map's scrolling route - any of that height. The
+	// header keeps its own gap because Border already pads its edges.
+	s.card.Content = container.NewBorder(railHead(s.title), nil, nil, nil, body)
 	s.card.Refresh()
 }
 
@@ -423,6 +428,14 @@ func rowsOf(doc model.Ledger) []string {
 	return rows
 }
 
+// railGrowingBody pins whatever context a region needs above and below its
+// live data and gives the rest of the panel to the data itself. A VBox in the
+// middle would take its children at their MinSize and throw the slack away,
+// which is how a taller panel ended up with empty space under a short list.
+func railGrowingBody(head, foot, live fyne.CanvasObject) fyne.CanvasObject {
+	return container.NewBorder(head, foot, nil, nil, live)
+}
+
 // mapBody lays out one map document. The header and summary take what they
 // need; the route between them grows with the panel.
 func mapBody(doc model.Ledger, turn bool) fyne.CanvasObject {
@@ -439,12 +452,10 @@ func mapBody(doc model.Ledger, turn bool) fyne.CanvasObject {
 	// (internal/widget/scroller.go), so an eight-line viewport has to be asked for
 	// by name - left alone the enclosing Border gives the region 32 points.
 	list.SetMinSize(fyne.NewSize(0, float32(railLedgerRows)*railLineHeight()))
-	// Border gives the centre object every point left over after the header and
-	// the footer have their own height. A VBox would stack the list at its eight
-	// lines and leave the rest of a grown Map panel empty; the route is what a
-	// human drags that divider to read, so it is the part that grows.
-	return container.NewBorder(nil, railText(doc.SummaryWhen(turn)), nil, nil,
-		container.NewVBox(append(head, list)...))
+	// The list is the centre of a Border, not a child of a VBox: it gets every
+	// point left over after the header and footer. The route is what a human
+	// drags that divider to read, so it is the part that grows.
+	return railGrowingBody(container.NewVBox(head...), railText(doc.SummaryWhen(turn)), list)
 }
 
 // ----------------------------------------------------------------- skills --
@@ -478,7 +489,7 @@ func (r *rail) skillLines(g *GUI) (fyne.CanvasObject, string) {
 				railText("None yet.\n\nA skill counts as read once a command named its files.")),
 			head
 	}
-	return container.NewVBox(railText(head), railMono(lines)), head + "\n" + strings.Join(lines, "\n")
+	return railGrowingBody(railText(head), nil, railMono(lines)), head + "\n" + strings.Join(lines, "\n")
 }
 
 // ------------------------------------------------------------- geometry --

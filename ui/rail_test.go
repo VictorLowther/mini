@@ -9,6 +9,8 @@ import (
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/container"
+	"fyne.io/fyne/v2/test"
+	"fyne.io/fyne/v2/widget"
 
 	"github.com/VictorLowther/mini/model"
 )
@@ -410,6 +412,36 @@ func TestRailJobSectionOmitsSubagents(t *testing.T) {
 
 // The three section dividers exist, start at usable shares, and remember where
 // the human put them without storing shares nobody chose.
+// Every rail section gives its spare height to its body. The Agents tree used
+// to sit at its own minimum while its divider moved, because the old VBox kept
+// the slack for itself; the same flaw applied to all four panels.
+func TestRailSectionBodiesFillTheirSpace(t *testing.T) {
+	test.NewApp()
+	r := newRail(&shell{settings: newMemSettings()})
+	for name, card := range map[string]*widget.Card{
+		"Agents":          r.agents.card,
+		"Background jobs": r.jobs.card,
+		"Map":             r.ledger.card,
+		"Skills read":     r.skills.card,
+	} {
+		border, ok := card.Content.(*fyne.Container)
+		if !ok || len(border.Objects) != 2 {
+			t.Fatalf("%s section is not a Border layout with one body", name)
+		}
+		body := border.Objects[0]
+		w := test.NewWindow(card)
+		w.Resize(fyne.NewSize(240, 300))
+		if body.Size().Height <= body.MinSize().Height {
+			t.Errorf("%s body stayed at %.0f (its minimum); the section was resized to %.0f",
+				name, body.Size().Height, card.Content.Size().Height)
+		}
+		if got, want := body.Position().Y+body.Size().Height, card.Content.Size().Height; got > want {
+			t.Errorf("%s body ends at y=%.0f, past its content's %.0f", name, got, want)
+		}
+		w.Close()
+	}
+}
+
 func TestRailSectionsResizeAndRemember(t *testing.T) {
 	s := newMemSettings()
 	r := newRail(&shell{settings: s})
@@ -511,23 +543,47 @@ func TestAgentsTreeShowsRootAndItsClickClosesChildren(t *testing.T) {
 // A grown Map panel gives its spare height to the route, not to empty space
 // under it. The summary stays pinned at the bottom.
 func TestMapListGrowsWithThePanel(t *testing.T) {
+	test.NewApp()
 	doc := model.Ledger{Objective: "finish the survey",
 		Items: []model.LedgerItem{{Content: "read the other checkout", Status: model.LedgerPending}}}
-	border, ok := mapBody(doc, false).(*fyne.Container)
+	body := mapBody(doc, false)
+	w := test.NewWindow(body)
+	defer w.Close()
+	w.Resize(fyne.NewSize(240, 300))
+
+	border, ok := body.(*fyne.Container)
 	if !ok {
 		t.Fatal("map body is not a border container")
 	}
-	if len(border.Objects) != 2 {
-		t.Fatalf("map border has %d objects, want the centre and the pinned summary", len(border.Objects))
+	var list *container.Scroll
+	for _, o := range border.Objects {
+		if scroll, ok := o.(*container.Scroll); ok {
+			list = scroll
+		}
 	}
-	centre, ok := border.Objects[0].(*fyne.Container)
-	if !ok {
-		t.Fatalf("map centre is %T, want the header and list", border.Objects[4])
+	if list == nil {
+		t.Fatal("the map's live route is not a scrolling list")
 	}
-	if len(centre.Objects) == 0 {
-		t.Fatal("the map centre is empty")
+	if list.Size().Height <= list.MinSize().Height {
+		t.Errorf("route stayed at %.0f, its minimum, in a %.0f-tall map", list.Size().Height, border.Size().Height)
 	}
-	if _, ok := centre.Objects[len(centre.Objects)-1].(*container.Scroll); !ok {
-		t.Errorf("the map's last centre child is %T, want the scrolling list", centre.Objects[len(centre.Objects)-1])
+}
+
+// The shared growing body is what keeps a region's live widget - the map's
+// route, the skill list - from being stacked at its minimum under a VBox.
+func TestRailGrowingBodyGivesTheLiveWidgetTheSlack(t *testing.T) {
+	test.NewApp()
+	head := widget.NewLabel("head")
+	live := widget.NewLabel("live")
+	body := railGrowingBody(head, nil, live)
+	w := test.NewWindow(body)
+	defer w.Close()
+	w.Resize(fyne.NewSize(240, 300))
+	if live.Size().Height <= live.MinSize().Height {
+		t.Errorf("live widget stayed at %.0f, its minimum, in a %.0f-tall body",
+			live.Size().Height, body.Size().Height)
+	}
+	if bottom := head.Position().Y + head.Size().Height; bottom > live.Position().Y {
+		t.Errorf("header ends at y=%.0f over a live widget starting at y=%.0f", bottom, live.Position().Y)
 	}
 }
