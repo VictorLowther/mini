@@ -151,6 +151,15 @@ type SessionSummary struct {
 	LastActive int64
 }
 
+// AgentSummary is one subagent row from the sessions table. The Agents pane
+// is driven by these rows, not by the GUIs currently attached to the window:
+// a helper that finished is still part of the top-level session's history.
+type AgentSummary struct {
+	ID        string
+	Title     string
+	CreatedAt int64
+}
+
 // callObserver is the optional half of UI that watches a running tool call's
 // output. It pairs with agent.CallOpener: the loop opens a call's result file
 // before executing it, and this is where the path lands, so a card can follow the

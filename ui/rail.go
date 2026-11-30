@@ -127,17 +127,21 @@ const agentsRootID = "agents:root"
 // current session set each time Fyne asks, so an attach or a tab toggle is a
 // Refresh away rather than a new widget.
 func newAgentsTree(r *rail) *widget.Tree {
-	find := func(id string) *GUI {
+	find := func(id string) agentNode {
 		if id == agentsRootID {
 			root, _ := r.sh.agentTree()
-			return root
+			if root == nil {
+				return agentNode{}
+			}
+			return agentNode{id: id, gui: root}
 		}
-		for _, g := range r.sh.sessions {
-			if agentNodeID(g) == id {
-				return g
+		_, children := r.sh.agentTree()
+		for _, n := range children {
+			if n.id == id {
+				return n
 			}
 		}
-		return nil
+		return agentNode{}
 	}
 	tree := widget.NewTree(
 		func(id widget.TreeNodeID) []widget.TreeNodeID {
@@ -146,24 +150,24 @@ func newAgentsTree(r *rail) *widget.Tree {
 			}
 			_, children := r.sh.agentTree()
 			out := make([]widget.TreeNodeID, 0, len(children))
-			for _, g := range children {
-				out = append(out, agentNodeID(g))
+			for _, n := range children {
+				out = append(out, n.id)
 			}
 			return out
 		},
 		func(id widget.TreeNodeID) bool { return id == agentsRootID },
 		func(bool) fyne.CanvasObject { return widget.NewLabel("") },
 		func(id widget.TreeNodeID, _ bool, o fyne.CanvasObject) {
-			g := find(id)
+			n := find(id)
 			label, ok := o.(*widget.Label)
-			if !ok || g == nil {
+			if !ok || n.id == "" {
 				return
 			}
-			name := g.name()
-			if id != agentsRootID && !g.shown {
+			name := n.name()
+			if id != agentsRootID && n.gui != nil && !n.shown() {
 				name += " · hidden"
 			}
-			if g.loopRunning() {
+			if n.running() {
 				name += " · running"
 			}
 			label.SetText(clipRail(name, 30))
@@ -182,7 +186,7 @@ func newAgentsTree(r *rail) *widget.Tree {
 			// hide. Clearing the children is what "back to the top-level
 			// agent" means: the tree stays, the helpers' tabs go away.
 			for _, child := range children {
-				r.sh.hideAgentTab(child)
+				r.sh.hideAgentTab(child.gui)
 			}
 			if root, _ := r.sh.agentTree(); root != nil {
 				if !root.shown {
@@ -193,7 +197,15 @@ func newAgentsTree(r *rail) *widget.Tree {
 			}
 			return
 		}
-		r.sh.toggleAgentTab(find(id))
+		n := find(id)
+		if n.gui != nil {
+			r.sh.toggleAgentTab(n.gui)
+			return
+		}
+		// A stored row with no GUI is a finished helper. Clicking it restores
+		// its transcript rather than doing nothing: that is the point of
+		// listing the whole history.
+		r.sh.restoreAgent(n.id, n.name())
 	}
 	return tree
 }
@@ -207,8 +219,8 @@ func (r *rail) agentsKey() string {
 		return "no session"
 	}
 	parts := []string{agentNodeID(root), root.name(), fmt.Sprint(root.loopRunning())}
-	for _, g := range children {
-		parts = append(parts, agentNodeID(g), g.name(), fmt.Sprint(g.shown), fmt.Sprint(g.loopRunning()))
+	for _, n := range children {
+		parts = append(parts, n.id, n.name(), fmt.Sprint(n.shown()), fmt.Sprint(n.running()))
 	}
 	return strings.Join(parts, "\x01")
 }

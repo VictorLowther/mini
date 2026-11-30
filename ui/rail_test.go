@@ -341,7 +341,7 @@ func TestSubagentAttachesWithoutATab(t *testing.T) {
 		t.Fatal("the subagent is not in the window, so the Agents tree cannot see it")
 	}
 	root, kids := a.sh.agentTree()
-	if root != a || len(kids) != 1 || kids[0] != child {
+	if root != a || len(kids) != 1 || kids[0].gui != child {
 		t.Fatalf("agents tree = root %v, children %v", root.label(), len(kids))
 	}
 
@@ -585,5 +585,92 @@ func TestRailGrowingBodyGivesTheLiveWidgetTheSlack(t *testing.T) {
 	}
 	if bottom := head.Position().Y + head.Size().Height; bottom > live.Position().Y {
 		t.Errorf("header ends at y=%.0f over a live widget starting at y=%.0f", bottom, live.Position().Y)
+	}
+}
+
+// The Agents pane is a history from the sessions table, not a list of the
+// GUIs currently attached. A finished helper still gets a row, in descending
+// creation order, and a live GUI only decorates the row with the same id.
+func TestAgentsTreeListsStoredSubagentsNewestFirst(t *testing.T) {
+	a := newTestWindow(t, "yolo", "alpha")
+	a.sessionID = "top-5"
+	a.sh.agents = func(parent string) []AgentSummary {
+		return []AgentSummary{
+			{ID: "child-old", Title: "old", CreatedAt: 1},
+			{ID: "child-new", Title: "new", CreatedAt: 2},
+			{ID: "child-oldest", Title: "oldest", CreatedAt: 0},
+		}
+	}
+	live := openWithOptions(t, a, GUIOptions{
+		SessionID: "child-old", ParentID: "top-5", Kind: "subagent", TabLabel: "old",
+	})
+	a.sh.refreshAgents("top-5")
+
+	root, kids := a.sh.agentTree()
+	if root != a {
+		t.Fatalf("tree root is %v, want the top-level session", root.label())
+	}
+	want := []string{"child-new", "child-old", "child-oldest"}
+	if len(kids) != len(want) {
+		t.Fatalf("tree has %d rows, want %d", len(kids), len(want))
+	}
+	for i, id := range want {
+		if kids[i].id != id {
+			t.Errorf("row %d is %q, want %q", i, kids[i].id, id)
+		}
+	}
+	if kids[0].gui != nil || kids[0].name() != "new" {
+		t.Errorf("finished helper is not a history row: %+v", kids[0])
+	}
+	if kids[1].gui != live {
+		t.Error("the live GUI did not decorate its stored row")
+	}
+
+	tree := a.sh.rail.agentsTree
+	got := tree.ChildUIDs(tree.Root)
+	if len(got) != len(want) {
+		t.Fatalf("tree renders %d children, want %d", len(got), len(want))
+	}
+	for i, id := range want {
+		if got[i] != id {
+			t.Errorf("tree child %d is %q, want %q", i, got[i], id)
+		}
+	}
+}
+
+// Clicking a finished subagent's row restores its transcript for examination.
+// It opens a tab and selects it, but does not start a new run on that session.
+func TestAgentsTreeClickRestoresAFinishedSubagent(t *testing.T) {
+	a := newTestWindow(t, "yolo", "alpha")
+	a.sessionID = "top-6"
+	a.sh.agents = func(string) []AgentSummary {
+		return []AgentSummary{{ID: "child-finished", Title: "finished helper", CreatedAt: 1}}
+	}
+	a.sh.restorer = func(id string) ([]GUIOptions, error) {
+		return []GUIOptions{{
+			SessionID: id, ParentID: "top-6", Kind: "subagent", TabLabel: "finished helper",
+			Resume: []model.Message{
+				{"role": "user", "content": "the old task"},
+				{"role": "assistant", "content": "the old answer"},
+			},
+		}}, nil
+	}
+	a.sh.refreshAgents("top-6")
+
+	a.sh.rail.agentsTree.OnSelected("child-finished")
+	var restored *GUI
+	waitFor(t, "the finished subagent's transcript", func() bool {
+		restored = a.sh.sessionByID("child-finished")
+		return restored != nil && restored.shown && a.sh.tabs.Selected() == restored.item
+	})
+	if restored.loop != nil {
+		t.Error("restoring for examination started a new run")
+	}
+	view := transcriptText(restored.v.body)
+	if !strings.Contains(view, "the old task") || !strings.Contains(view, "the old answer") {
+		t.Errorf("restored transcript was not replayed:\n%s", view)
+	}
+	if !restored.v.atBottom() {
+		t.Error("restored transcript did not land on its newest row")
 	}
 }

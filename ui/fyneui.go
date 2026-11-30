@@ -97,6 +97,12 @@ type GUIOptions struct {
 	// context-window lookup per session - so the window calls it from a goroutine
 	// and posts what comes back.
 	Restorer func(id string) ([]GUIOptions, error)
+	// Agents lists every subagent row spawned under one parent, newest first,
+	// from the sessions table. It is the Agents pane's source of truth: a
+	// finished helper is still part of its parent's history, whether or not a
+	// GUI is attached to it now. nil means no store, so only live sessions can
+	// be listed.
+	Agents func(parentID string) []AgentSummary
 	// Candidates lists the sessions that could be reopened - top-level
 	// conversations, newest activity first - for the picker to filter and check.
 	// It runs off the canvas thread for the same reason. It is also what the
@@ -238,7 +244,11 @@ type GUI struct {
 	// sessionID is the sessions row this run writes, shown in the header.
 	resume     []model.Message
 	resumeNote string
-	sessionID  string
+	// transcriptPrepared keeps the resume replay to one copy. A restored
+	// historical tab paints it when it opens, and a later run on the same tab
+	// must not paint the same history a second time.
+	transcriptPrepared bool
+	sessionID          string
 }
 
 // post delivers a closure to the thread that owns the canvas, and it is the only
@@ -404,9 +414,19 @@ func (sh *shell) attach(g *GUI) *GUI {
 	// has not filled yet, so it needs the read the tick would otherwise do. Without
 	// this a reopened window opened showing an empty rail that corrected itself a
 	// second later, which reads as the rail having failed to load.
-	if sh.rail != nil {
-		sh.rail.refresh()
+	var agentRoot string
+	if root := sh.rootOf(g); root != nil {
+		agentRoot = root.sessionID
 	}
+	go func() {
+		sh.refreshAgents(agentRoot)
+		sh.post(func() {
+			if sh.rail != nil {
+				sh.rail.refresh()
+				sh.rail.agentsTree.Refresh()
+			}
+		})
+	}()
 	g.refreshLiveJobsSoon()
 	sh.sessions = append(sh.sessions, g)
 	// A subagent is a session without a tab until the human asks for its
@@ -618,6 +638,10 @@ func (g *GUI) ShowError(err error) int {
 // is already safe and a post would only queue onto a loop nothing runs yet, and
 // startSession posts it for a session opened while the loop does.
 func (g *GUI) prepareTranscript() {
+	if g.transcriptPrepared {
+		return
+	}
+	g.transcriptPrepared = true
 	g.v.noteLocal(sessionHeaderLine(g.modelName, g.baseURL, g.configName, g.sessionID, g.contextNote))
 	for _, msg := range g.resume {
 		// So is the previous run's ending. An exit row is a boundary between

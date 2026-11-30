@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -80,6 +81,15 @@ type shell struct {
 	// rather than only the one that happened to open it.
 	restorer   func(id string) ([]GUIOptions, error)
 	candidates func() []SessionSummary
+	// agents is the store-backed list of every subagent under a parent. The
+	// Agents pane lists rows, not attached GUIs; a GUI is looked up by id only
+	// to say whether that row is running and whether its tab is showing.
+	agents func(parentID string) []AgentSummary
+	// agentCache holds the last off-canvas read of those rows, keyed by parent
+	// id. Fyne walks the tree during layout, so the paint path reads this and
+	// never opens the store.
+	agentMu    sync.Mutex
+	agentCache map[string][]AgentSummary
 	// startDir is the directory mini was started in. It is the only thing an
 	// empty window can suggest for a first session's working directory, and it
 	// belongs to the window rather than to a session because the window outlives
@@ -222,6 +232,7 @@ func newShell(o GUIOptions) *shell {
 		restorer:       o.Restorer,
 		startDir:       o.StartDir,
 		candidates:     o.Candidates,
+		agents:         o.Agents,
 		deleter:        o.Deleter,
 		setup:          o.Setup,
 		setupCurrent:   o.SetupCurrent,
@@ -359,11 +370,57 @@ func (sh *shell) rootOf(g *GUI) *GUI {
 	return root
 }
 
+// agentNode is one subagent row in the Agents pane. A row comes from the
+// store; gui is non-nil only when this window also holds that session, which
+// is what lets the tree say "running" or "hidden" and toggle its tab.
+type agentNode struct {
+	id      string
+	label   string
+	created int64
+	gui     *GUI
+}
+
+func (n agentNode) name() string {
+	if n.gui != nil {
+		return n.gui.name()
+	}
+	return n.label
+}
+
+func (n agentNode) running() bool { return n.gui != nil && n.gui.loopRunning() }
+
+func (n agentNode) shown() bool { return n.gui != nil && n.gui.shown }
+
+// refreshAgents reads a parent's subagent rows off the canvas and publishes
+// them for the tree. A failed or absent read leaves the last answer standing:
+// an Agents pane that briefly shows an older history is better than one that
+// claims the session never had helpers.
+func (sh *shell) refreshAgents(parentID string) {
+	if sh.agents == nil || parentID == "" {
+		return
+	}
+	rows := sh.agents(parentID)
+	sh.agentMu.Lock()
+	if sh.agentCache == nil {
+		sh.agentCache = make(map[string][]AgentSummary)
+	}
+	sh.agentCache[parentID] = rows
+	sh.agentMu.Unlock()
+}
+
+// agentList is the paint path's read of the last off-canvas refresh.
+func (sh *shell) agentList(parentID string) []AgentSummary {
+	sh.agentMu.Lock()
+	defer sh.agentMu.Unlock()
+	return sh.agentCache[parentID]
+}
+
 // agentTree answers the Agents rail section: the top-level session of whoever
-// is in front, and every subagent under it, shown or hidden, running or not.
-// The answer depends on the root, not on which transcript is selected, so
-// clicking a child does not change the tree.
-func (sh *shell) agentTree() (*GUI, []*GUI) {
+// is in front, and every subagent row stored under it, newest first. The rows
+// are the source of truth, not the attached GUIs - a finished helper is still
+// part of the session's history. The answer depends on the root, not on which
+// transcript is selected, so clicking a child does not change the tree.
+func (sh *shell) agentTree() (*GUI, []agentNode) {
 	// Fyne walks a tree during layout, which a shell built for a geometry test
 	// may do before its tab strip exists. No strip means no selected session
 	// and therefore no tree to draw.
@@ -374,12 +431,35 @@ func (sh *shell) agentTree() (*GUI, []*GUI) {
 	if root == nil {
 		return nil, nil
 	}
-	var children []*GUI
+	attached := make(map[string]*GUI)
 	for _, g := range sh.sessions {
-		if g != root && sh.rootOf(g) == root {
-			children = append(children, g)
+		if g.sessionID != "" {
+			attached[g.sessionID] = g
 		}
 	}
+	var children []agentNode
+	if sh.agents == nil {
+		// A window with no store has only live sessions to show. Without
+		// this, a hand-built GUI would have an Agents pane that never saw
+		// the children its own shell attached.
+		for i := len(sh.sessions) - 1; i >= 0; i-- {
+			g := sh.sessions[i]
+			if g == root || sh.rootOf(g) != root {
+				continue
+			}
+			children = append(children, agentNode{id: agentNodeID(g), gui: g, created: int64(i)})
+		}
+	} else {
+		for _, row := range sh.agentList(root.sessionID) {
+			if row.ID == "" || row.ID == root.sessionID {
+				continue
+			}
+			children = append(children, agentNode{
+				id: row.ID, label: row.Title, created: row.CreatedAt, gui: attached[row.ID],
+			})
+		}
+	}
+	sort.SliceStable(children, func(i, j int) bool { return children[i].created > children[j].created })
 	return root, children
 }
 
@@ -761,8 +841,13 @@ func (sh *shell) tick() {
 	if len(want) == 0 {
 		return
 	}
+	var agentRoot string
+	if root := sh.rootOf(sh.selected()); root != nil {
+		agentRoot = root.sessionID
+	}
 	sh.ticking = true
 	go func() {
+		sh.refreshAgents(agentRoot)
 		done := make([]pass, 0, len(want))
 		for _, p := range want {
 			// Both reads block, which is the whole reason they are here.
@@ -1855,6 +1940,54 @@ func (sh *shell) held() map[string]bool {
 		}
 	}
 	return out
+}
+
+// restoreAgent opens a historical subagent row from the Agents pane. It uses
+// the same restorer as Session > Reopen, but stops short of startSession: the
+// human is here to read an ended transcript, not to hand that helper a new
+// task. The tab is shown because a subagent attaches without one.
+func (sh *shell) restoreAgent(id, label string) {
+	if id == "" || sh.restorer == nil {
+		return
+	}
+	held := sh.held() // OnSelected is on the canvas thread, where held belongs
+	if held[id] {
+		if g := sh.sessionByID(id); g != nil {
+			sh.post(func() { sh.showAgentTab(g) })
+		}
+		return
+	}
+	go func() {
+		set, err := sh.restorer(id)
+		if err != nil {
+			sh.reportRestore(label, err)
+			return
+		}
+		for _, o := range set {
+			if held[o.SessionID] {
+				continue
+			}
+			g, err := sh.openSession(o)
+			if err != nil {
+				sh.reportRestore(label, err)
+				continue
+			}
+			sh.post(func() {
+				g.prepareTranscript()
+				sh.showAgentTab(g)
+				// The restore is for reading, not for starting work: paint
+				// the stored turns and land on the newest one, the same way
+				// the first frame of a resumed session does.
+				g.v.pinned = true
+				g.v.follow()
+				g.v.refreshStatus()
+				if sh.rail != nil {
+					sh.rail.refresh()
+					sh.rail.agentsTree.Refresh()
+				}
+			})
+		}
+	}()
 }
 
 // restoreSessions takes up every session the human chose, and with each one the

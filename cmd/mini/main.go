@@ -666,6 +666,7 @@ func (r *miniRun) windowInto(o *ui.GUIOptions, a fyne.App, logTarget *ui.LogTarg
 	// chosen row opens.
 	o.Restorer = r.reopenSet
 	o.Candidates = r.reopenCandidates
+	o.Agents = r.agentRows
 	// Session > Delete: the collection pane's verb. It answers per id because a
 	// batch of four with one session open in another window is three deletions and
 	// one refusal, and the human deserves to be told which.
@@ -768,6 +769,28 @@ func (r *miniRun) reopenSession(id string) (ui.GUIOptions, error) {
 		return ui.GUIOptions{}, err
 	}
 	return sessionGUI(hs, r.ConfigName), nil
+}
+
+// agentRows is the Agents pane's source of truth: every subagent row ever
+// spawned under a parent, newest first. Store.Children returns oldest first,
+// so reverse it here rather than making the UI know the store's ordering. A
+// finished helper is still part of the parent's history; only the sessions
+// table knows that, because a GUI may never have been attached to it.
+func (r *miniRun) agentRows(parentID string) []ui.AgentSummary {
+	if parentID == "" || r.Store == nil {
+		return nil
+	}
+	rows, err := r.Store.Children(parentID)
+	if err != nil {
+		slog.Warn("session store: could not list subagents for the Agents pane", "err", err)
+		return nil
+	}
+	out := make([]ui.AgentSummary, 0, len(rows))
+	for i := len(rows) - 1; i >= 0; i-- {
+		row := rows[i]
+		out = append(out, ui.AgentSummary{ID: row.ID.String(), Title: row.Title, CreatedAt: row.CreatedAt})
+	}
+	return out
 }
 
 // reopenCandidates is what the picker offers: every top-level session in the store,
