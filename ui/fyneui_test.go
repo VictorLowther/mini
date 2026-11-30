@@ -1690,14 +1690,14 @@ func TestGUITranscriptIsAShellSessionNotJSON(t *testing.T) {
 		t.Fatal(err)
 	}
 	scroll := p.transcript()
-	for _, want := range []string{"$ echo one; echo two; exit 3", "  in " + dir, "exit 3", "\none\n", "\ntwo\n"} {
+	for _, want := range []string{"$ echo one; echo two; exit 3", "exit 3", "\none\n", "\ntwo\n"} {
 		if !strings.Contains(scroll, want) {
 			t.Errorf("transcript missing %q:\n%s", want, scroll)
 		}
 	}
-	for _, notWant := range []string{`"returncode"`, `"output"`, `"raw_output"`} {
+	for _, notWant := range []string{`"returncode"`, `"output"`, `"raw_output"`, "  in " + dir} {
 		if strings.Contains(scroll, notWant) {
-			t.Errorf("transcript leaks the model's JSON view (%s):\n%s", notWant, scroll)
+			t.Errorf("transcript shows %q where it adds nothing:\n%s", notWant, scroll)
 		}
 	}
 }

@@ -2103,8 +2103,8 @@ func alignRT(rt *widget.RichText, align fyne.TextAlign) {
 }
 
 // monoBlock renders fixed-width lines as one monospace RichText that scrolls
-// sideways instead of reflowing: the columns of `$ cmd` / `in <cwd>` /
-// `exit N` are the point. The block is deliberately a single widget -
+// sideways instead of reflowing: the columns of `$ cmd` / `exit N` /
+// output are the point. The block is deliberately a single widget -
 // widget.TextGrid materializes a canvas.Text and a rectangle per *cell*, and
 // Fyne walks every object in the tree on every repaint frame (EnsureMinSize
 // + paint), so a screenful of output rendered as a grid measured at roughly
@@ -2113,7 +2113,7 @@ func alignRT(rt *widget.RichText, align fyne.TextAlign) {
 // output never pushes the transcript (or the window) wider than it is.
 func monoBlock(lines []string) fyne.CanvasObject {
 	// Wraps the shared selectable monospace text in a horizontal scroller: the
-	// columns of `$ cmd` / `in <cwd>` / `exit N` are the point, so the text must
+	// columns of `$ cmd` / `exit N` / output are the point, so the text must
 	// not reflow, and the scroller owns the overflow. MinSize reports the widest
 	// real line, which is what keeps a long result from pushing the transcript -
 	// or the window - wider than it is.

@@ -130,3 +130,56 @@ func TestFailedLedgerKeepsItsWholeCard(t *testing.T) {
 		t.Errorf("a failed map write collapsed to %v; the reason must be on the card", got)
 	}
 }
+
+// The working directory is only shown when it tells the reader something the
+// command line does not already say. Bash and absolute-path reads name their
+// location; an agent carries it inline; harness-only tools never touch the
+// project filesystem. A relative read is the remaining case that needs a line.
+func TestTranscriptShowsCWDOnlyWhenItAddsInformation(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		tool       string
+		command    string
+		wantLine   bool
+		wantInline bool
+	}{
+		{"bash", model.ToolBash, "cd /project && echo hi", false, false},
+		{"legacy bash row", "", "cd /project && echo hi", false, false},
+		{"relative read", model.ToolRead, "read data.txt", true, false},
+		{"absolute read", model.ToolRead, "read /project/data.txt", false, false},
+		{"agent", model.ToolAgent, "agent do the thing", false, true},
+		{"agent with no display command", model.ToolAgent, "", true, false},
+		{"jobs", model.ToolJobs, "jobs", false, false},
+		{"job_kill", model.ToolJobKill, "job_kill j1", false, false},
+		{"job_send", model.ToolJobSend, "job_send j1 hi", false, false},
+		{"ledger", model.ToolLedger, "ledger start", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			extra := map[string]any{
+				"returncode": 0,
+				"command":    tc.command,
+				"cwd":        "/project",
+			}
+			if tc.tool != "" {
+				extra["tool"] = tc.tool
+			}
+			o, ok := observationOf(model.Message{"role": "tool", "content": "x", "extra": extra})
+			if !ok {
+				t.Fatal("message is not an observation")
+			}
+			got := strings.Join(o.lines(), "\n")
+			var hasLine bool
+			for _, line := range strings.Split(got, "\n") {
+				if line == "  in /project" {
+					hasLine = true
+				}
+			}
+			if hasLine != tc.wantLine {
+				t.Errorf("separate cwd line present = %v, want %v:\n%s", hasLine, tc.wantLine, got)
+			}
+			if has := strings.Contains(got, "(in /project)"); has != tc.wantInline {
+				t.Errorf("inline cwd present = %v, want %v:\n%s", has, tc.wantInline, got)
+			}
+		})
+	}
+}

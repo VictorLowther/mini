@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -26,8 +27,10 @@ type observation struct {
 	// window (model.ReadCardKey), or the map's progress and current step
 	// (model.LedgerCardKey). Empty for every other tool, and for a call that
 	// never got far enough to produce one.
-	Card      string
-	Command   string
+	Card    string
+	Command string
+	// CWD is where the call ran. lines() decides whether to show it: only a
+	// relative-path read needs a line of its own, and an agent puts it inline.
 	CWD       string
 	Exit      int
 	HasExit   bool
@@ -100,14 +103,19 @@ func (o observation) lines() []string {
 	if o.Command != "" {
 		for i, line := range strings.Split(strings.TrimRight(o.Command, "\n"), "\n") {
 			if i == 0 {
+				// An agent's directory is worth knowing, but not worth a line:
+				// the task it was handed already owns the first one.
+				if o.Tool == model.ToolAgent && o.CWD != "" {
+					line += "  (in " + o.CWD + ")"
+				}
 				out = append(out, "$ "+line)
 			} else {
 				out = append(out, "> "+line)
 			}
 		}
 	}
-	if o.CWD != "" {
-		out = append(out, "  in "+o.CWD)
+	if line := o.cwdLine(); line != "" {
+		out = append(out, line)
 	}
 	switch {
 	case o.HasExit && o.Exit != 0:
@@ -153,6 +161,39 @@ func (o observation) lines() []string {
 //     no summary, so the reason is never hidden behind a progress count.
 //   - `agent` is summarized on the block rather than here, because its short form
 //     tracks a job that is still moving.
+//
+// cwdLine is the separate working-directory line, and empty when there is
+// nothing for it to say. Bash commands begin with a cd to the project id;
+// an absolute-path read names the file outright; an agent carries its cwd on
+// the command line. The harness-only tools - jobs, job_send, job_kill and the
+// ledger - never touch the project filesystem, so a directory there is noise.
+// A relative-path read is the one case that still needs the line: the card
+// names the file the model typed, not the path it resolved to.
+func (o observation) cwdLine() string {
+	if o.CWD == "" {
+		return ""
+	}
+	switch o.Tool {
+	case "", model.ToolBash:
+		return "" // legacy rows are bash
+	case model.ToolAgent:
+		// Inline when there is a command line to carry it; an agent row with
+		// no display command still needs its own line.
+		if o.Command == "" {
+			return "  in " + o.CWD
+		}
+		return ""
+	case model.ToolRead:
+		path := strings.TrimSpace(strings.TrimPrefix(o.Command, model.ToolRead+" "))
+		if filepath.IsAbs(path) {
+			return ""
+		}
+		return "  in " + o.CWD
+	default:
+		return ""
+	}
+}
+
 func (o observation) summary() []string {
 	switch o.Tool {
 	case model.ToolRead:

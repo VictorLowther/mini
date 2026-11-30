@@ -507,9 +507,10 @@ func TestUnanswerablePromptEndsTheRunInsteadOfLooping(t *testing.T) {
 	}
 }
 
-// TestTranscriptShowsCommandDirAndExit is the human-readable transcript the
-// JSON observation never gave: what ran, where, how it ended, what it printed.
-func TestTranscriptShowsCommandDirAndExit(t *testing.T) {
+// TestTranscriptShowsCommandAndExit is the human-readable transcript the JSON
+// observation never gave: what ran, how it ended, what it printed. The bash
+// command already names its directory, so no `in dir` line is added.
+func TestTranscriptShowsCommandAndExit(t *testing.T) {
 	dir := t.TempDir()
 	c := newConfig("yolo")
 	c.ConfirmExit = false
@@ -519,10 +520,13 @@ func TestTranscriptShowsCommandDirAndExit(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := h.output()
-	for _, want := range []string{"$ printf 'hi\\nthere\\n'; echo err >&2", "  in " + dir, "exit 0", "hi\nthere", "err"} {
+	for _, want := range []string{"$ printf 'hi\\nthere\\n'; echo err >&2", "exit 0", "hi\nthere", "err"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("transcript missing %q:\n%s", want, out)
 		}
+	}
+	if strings.Contains(out, "  in "+dir) {
+		t.Errorf("bash card repeats the directory already in its command:\n%s", out)
 	}
 	// and no JSON wire format leaking into the transcript
 	for _, notWant := range []string{`"returncode"`, `"output"`, `"raw_output"`} {
@@ -532,7 +536,7 @@ func TestTranscriptShowsCommandDirAndExit(t *testing.T) {
 	}
 }
 
-func TestTranscriptShowsFailingCommandAndCWD(t *testing.T) {
+func TestTranscriptShowsFailingCommand(t *testing.T) {
 	dir := t.TempDir()
 	c := newConfig("yolo")
 	c.ConfirmExit = false
@@ -542,10 +546,13 @@ func TestTranscriptShowsFailingCommandAndCWD(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := h.output()
-	for _, want := range []string{"$ cat definitely-missing", "  in " + dir, "exit 1", "No such file or directory"} {
+	for _, want := range []string{"$ cat definitely-missing", "exit 1", "No such file or directory"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("transcript missing %q:\n%s", want, out)
 		}
+	}
+	if strings.Contains(out, "  in "+dir) {
+		t.Errorf("failing bash card repeats the directory already in its command:\n%s", out)
 	}
 }
 
