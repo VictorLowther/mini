@@ -418,8 +418,12 @@ var READ_TOOL = map[string]any{
 			"alternatives: byte_offset (0-based) with byte_count reads a slice " +
 			"of the file, which is what to reach for when one line is too long " +
 			"to fit a window, and passing both kinds of range is refused " +
-			"rather than silently decided. Directories, named pipes, devices " +
-			"and binary files are refused with the reason - use bash for " +
+			"rather than silently decided. Image files - PNG, JPEG, GIF, WebP " +
+			"and BMP - are attached to the conversation when the model accepts " +
+			"images: the observation is a short header and the model sees the " +
+			"pixels themselves. On a model that cannot see images the tool says " +
+			"so and names the alternative. Directories, named pipes, devices " +
+			"and other binary files are refused with the reason - use bash for " +
 			"those, and use grep or find to locate rather than to read. A path " +
 			"the user has placed off limits comes back refused: do not go " +
 			"around it through bash, which is not covered by the same rule " +

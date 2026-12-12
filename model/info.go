@@ -49,6 +49,15 @@ const (
 	ContextFromDefault = "default"
 )
 
+// Where the image-input answer came from. The same two-tier shape as the
+// window: a server that said nothing is not the same as one that said no,
+// and a config override wins in both directions.
+const (
+	InputFromServer = "server"
+	InputFromConfig = "config"
+	InputFromNone   = ""
+)
+
 // A model list is a small document and an optional question, so both its
 // patience and its response size are bounded hard: neither can hold a startup
 // open or make a client read a server's whole database.
@@ -91,6 +100,10 @@ type ModelInfo struct {
 	// how a local server telling several models apart names the one a request
 	// would actually hit.
 	Loaded bool
+	// InputImages reports the entry's own claim that it accepts images. False
+	// is silence or a no; resolution against the configured model happens in
+	// matchImageInput, which is deliberately fail-closed.
+	InputImages bool
 }
 
 // infoTimeout bounds the startup lookup: a server that is slow to answer the
@@ -108,19 +121,28 @@ func (s *Sushi) lookupTimeout() time.Duration {
 // failure to ask at all comes back as an error. Neither case is fatal to a
 // run - see DiscoverContextWindow.
 func (s *Sushi) ServerContextWindow(ctx context.Context) (int, error) {
+	info, err := s.serverModelInfo(ctx)
+	return info.ContextWindow, err
+}
+
+// serverModelInfo asks the one question that answers both startup facts, so
+// the window and the image capability cannot disagree about which server and
+// which model they describe.
+func (s *Sushi) serverModelInfo(ctx context.Context) (ModelInfo, error) {
 	ctx, cancel := context.WithTimeout(ctx, s.lookupTimeout())
 	defer cancel()
 	entries, err := s.listModels(ctx)
 	if err != nil {
-		return 0, err
+		return ModelInfo{}, err
 	}
-	return s.matchModel(entries), nil
+	return ModelInfo{ContextWindow: s.matchModel(entries), InputImages: s.matchImageInput(entries)}, nil
 }
 
 // windowEntry is one (base URL, model) answer in progress or already had.
 type windowEntry struct {
 	done   chan struct{}
 	window int
+	images bool
 	// ok separates "the lookup succeeded and the server said nothing about
 	// this model" from "the lookup failed". Both leave window at zero, but
 	// only the first is an answer a later session may reuse; the second must
@@ -159,6 +181,12 @@ func (s *Sushi) windowKey() string { return s.BaseURL + "\x00" + s.Model }
 // cached as silence, so the next session gets (0, nil) instead of a cancelled
 // error for an answer the server already gave.
 func (s *Sushi) cachedServerContextWindow(ctx context.Context) (int, error) {
+	info, err := s.cachedModelInfo(ctx)
+	return info.ContextWindow, err
+}
+
+// cachedModelInfo is the shared singleflight lookup behind both startup facts.
+func (s *Sushi) cachedModelInfo(ctx context.Context) (ModelInfo, error) {
 	key := s.windowKey()
 
 	windows.mu.Lock()
@@ -167,30 +195,60 @@ func (s *Sushi) cachedServerContextWindow(ctx context.Context) (int, error) {
 		select {
 		case <-e.done:
 			if !e.ok {
-				return 0, context.Canceled // fetcher failed; treated as "no opinion"
+				return ModelInfo{}, context.Canceled // fetcher failed; treated as "no opinion"
 			}
-			return e.window, nil // a successful but silent lookup is still silence
+			return ModelInfo{ContextWindow: e.window, InputImages: e.images}, nil // silence is still an answer
 		case <-ctx.Done():
-			return 0, ctx.Err()
+			return ModelInfo{}, ctx.Err()
 		}
 	}
 	e := &windowEntry{done: make(chan struct{})}
 	windows.m[key] = e
 	windows.mu.Unlock()
 
-	window, err := s.ServerContextWindow(ctx)
+	info, err := s.serverModelInfo(ctx)
 	windows.mu.Lock()
 	if err != nil {
 		// Forget it so a later caller retries, but still close the gate: anyone
 		// already waiting must not hang on a lookup that is finished.
 		delete(windows.m, key)
 	} else {
-		e.window, e.ok = window, true
+		e.window, e.images, e.ok = info.ContextWindow, info.InputImages, true
 	}
 	windows.mu.Unlock()
 	close(e.done)
-	return window, err
+	return info, err
 }
+
+// DiscoverImageInput resolves whether this session may send images: an
+// explicit config list wins in both directions, otherwise the server's answer
+// is taken, and silence is no. It remembers the result on the client for the
+// request builder and the read tool, which share the one predicate
+// SupportsImages.
+func (s *Sushi) DiscoverImageInput(ctx context.Context) (bool, string) {
+	if len(s.InputModalities) > 0 {
+		for _, m := range s.InputModalities {
+			if strings.EqualFold(strings.TrimSpace(m), "image") {
+				s.InputImages, s.InputFrom = true, InputFromConfig
+				return true, InputFromConfig
+			}
+		}
+		s.InputImages, s.InputFrom = false, InputFromConfig
+		return false, InputFromConfig
+	}
+	info, err := s.cachedModelInfo(ctx)
+	if err != nil || !info.InputImages {
+		s.InputImages, s.InputFrom = false, InputFromNone
+		return false, InputFromNone
+	}
+	s.InputImages, s.InputFrom = true, InputFromServer
+	return true, InputFromServer
+}
+
+// SupportsImages is the one predicate the read tool and the request builder
+// both ask. It is a method on the client rather than a field on the loop so a
+// mid-session model switch cannot leave two copies disagreeing.
+func (s *Sushi) SupportsImages() bool { return s.InputImages }
 
 // resetWindowCache empties the startup cache. Test-only; a process wants the
 // answers it already paid for.
@@ -348,9 +406,102 @@ func modelInfos(entries []map[string]any) []ModelInfo {
 			ID:            id,
 			ContextWindow: contextLengthOf(e),
 			Loaded:        entryLoaded(e),
+			InputImages:   imageInputOf(e),
 		})
 	}
 	return out
+}
+
+// imageInputOf reads one model entry's own claim that it takes images. Three
+// vocabularies are in the wild: sushi and mlx-serve publish input_modalities
+// and capabilities, omlx publishes model_type:"vlm", and llama.cpp puts the
+// names under meta.architecture. All absent is silence, which resolution
+// treats as no - a server that cannot say is not a server that said yes.
+func imageInputOf(entry map[string]any) bool {
+	for _, m := range stringsOf(entry["input_modalities"]) {
+		if strings.EqualFold(strings.TrimSpace(m), "image") {
+			return true
+		}
+	}
+	for _, c := range stringsOf(entry["capabilities"]) {
+		switch strings.ToLower(strings.TrimSpace(c)) {
+		case "vision", "image", "multimodal":
+			return true
+		}
+	}
+	if strings.EqualFold(strings.TrimSpace(stringOf(entry["model_type"])), "vlm") {
+		return true
+	}
+	for _, key := range contextLengthContainers {
+		sub, ok := entry[key].(map[string]any)
+		if !ok {
+			continue
+		}
+		for _, m := range stringsOf(sub["input_modalities"]) {
+			if strings.EqualFold(strings.TrimSpace(m), "image") {
+				return true
+			}
+		}
+		if arch, ok := sub["architecture"].(map[string]any); ok {
+			for _, m := range stringsOf(arch["input_modalities"]) {
+				if strings.EqualFold(strings.TrimSpace(m), "image") {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func stringsOf(v any) []string {
+	switch x := v.(type) {
+	case []string:
+		return x
+	case []any:
+		out := make([]string, 0, len(x))
+		for _, one := range x {
+			if s, ok := one.(string); ok {
+				out = append(out, s)
+			}
+		}
+		return out
+	case string:
+		return strings.Fields(x)
+	}
+	return nil
+}
+
+// matchImageInput resolves the capability against the configured model. It is
+// deliberately stricter than matchModel: an educated window guess costs a
+// compaction trigger, while an educated media guess costs a 400 on every
+// request. A named-but-silent entry is therefore a no, not a guess from a
+// sibling id.
+func (s *Sushi) matchImageInput(entries []ModelInfo) bool {
+	if len(entries) == 0 {
+		return false
+	}
+	want := strings.ToLower(strings.TrimSpace(s.Model))
+	if want != "" {
+		named := filterModelInfos(entries, func(m ModelInfo) bool {
+			return m.ID == s.Model || namesEqual(m, want)
+		})
+		if len(named) > 0 {
+			for _, m := range named {
+				if m.InputImages {
+					return true
+				}
+			}
+			return false
+		}
+	}
+	if len(entries) == 1 {
+		return entries[0].InputImages
+	}
+	loaded := filterModelInfos(entries, func(m ModelInfo) bool { return m.Loaded })
+	if len(loaded) == 1 {
+		return loaded[0].InputImages
+	}
+	return false
 }
 
 // contextLengthOf reads the window out of one model entry, whatever spelling

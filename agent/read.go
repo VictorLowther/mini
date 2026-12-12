@@ -48,6 +48,19 @@ func (l *Loop) readObservation(action model.Action) env.Result {
 		return readFailure(fmt.Errorf("%s; do not try to reach the same file through bash, which is not covered by this rule yet", why))
 	}
 
+	// Images are a third outcome for read, beside text and refusal. They are
+	// checked before model.ReadFile's binary sniff because that sniff would
+	// refuse a JPEG as binary; byte ranges still reach it untouched, since a
+	// byte read makes no claim about what the bytes decode to.
+	if !req.ByteMode {
+		// A probe failure is not the answer: model.ReadFile owns the canonical
+		// "no file at"/"stat" wording the model has already learned, so let it
+		// report any error the probe met.
+		if mime, size, err := model.ProbeImage(path); err == nil && mime != "" {
+			return l.imageObservation(path, mime, size)
+		}
+	}
+
 	// A file in a skill location gets the relaxed window. The decision is made
 	// here, on the resolved path, and not inside model: model does not know where
 	// skills live, and the field must not be reachable from anything the model
@@ -75,6 +88,56 @@ func (l *Loop) readObservation(action model.Action) env.Result {
 		ReturnCode: 0,
 		View:       view + l.repeatsOf(path, view),
 		Extra:      map[string]any{model.ReadCardKey: res.CardLine(action.Command)},
+	}
+}
+
+// supportsImages is the optional capability seam: a model client that can say
+// whether it takes pixels is asked, and one that cannot says no. The read tool
+// and the request builder therefore read the same value off the same client.
+func (l *Loop) supportsImages() bool {
+	if c, ok := l.Model.(interface{ SupportsImages() bool }); ok {
+		return c.SupportsImages()
+	}
+	return false
+}
+
+// imageObservation answers a read of an image. A text-only model gets a result
+// that names the remedy rather than an error, because an error ends the turn
+// and teaches the model nothing. A successful attach leaves the bytes under
+// the session's tcr directory and puts only a reference in extra: the content
+// stays a string, so the store cannot turn this turn into an empty row.
+func (l *Loop) imageObservation(path, mime string, size int64) env.Result {
+	header := fmt.Sprintf("image %s (%s, %d bytes)\n", path, mime, size)
+	card := fmt.Sprintf("read %s, image %s", path, mime)
+	if !l.supportsImages() {
+		return env.Result{
+			ReturnCode: 0,
+			View:       header + model.MediaOmitted,
+			Extra:      map[string]any{model.ReadCardKey: card},
+		}
+	}
+	if size > model.MaxImageBytes {
+		return env.Result{
+			ReturnCode: 0,
+			View:       header + fmt.Sprintf("[image is %d bytes; the attach limit is %d. Read it with byte_offset/byte_count if you need the bytes]\n", size, model.MaxImageBytes),
+			Extra:      map[string]any{model.ReadCardKey: card},
+		}
+	}
+	ref := model.Media{Path: path, Mime: mime, Bytes: size}
+	if l.Sess != nil {
+		var err error
+		ref, err = l.Sess.StoreMedia(path, mime, size)
+		if err != nil {
+			return readFailure(err)
+		}
+	}
+	return env.Result{
+		ReturnCode: 0,
+		View:       header + model.MediaObservation(path, ref) + "\n",
+		Extra: map[string]any{
+			model.ReadCardKey:  card,
+			model.MediaRefsKey: []model.Media{ref},
+		},
 	}
 }
 

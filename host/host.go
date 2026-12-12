@@ -398,6 +398,10 @@ func (p *Process) Open(spec Spec) (*Session, error) {
 		// its own client has no model list to read, so the configured window
 		// stands.
 		agentCfg.ContextWindow, _ = sushi.DiscoverContextWindow(p.processCtx(), agentCfg.ContextWindow)
+		// The image answer rides the same cached model list, so a subagent
+		// costs no second request. Callers that brought their own client keep
+		// whatever capability that client declares.
+		sushi.DiscoverImageInput(p.processCtx())
 	}
 
 	sess, err := p.row(spec, modelCfg)

@@ -2814,6 +2814,14 @@ func (c *chatInput) TypedShortcut(s fyne.Shortcut) {
 		case cs.KeyName == fyne.KeyT && cs.Modifier == thinkingMods():
 			v.toggleThinking()
 			return
+		case cs.KeyName == fyne.KeyV && cs.Modifier == fyne.KeyModifierShortcutDefault|fyne.KeyModifierShift:
+			// Fyne's clipboard carries text, so a pasted image means an image
+			// path on the clipboard. Plain paste still edits text as usual.
+			path := strings.TrimSpace(v.gui.sh.window.Clipboard().Content())
+			if path != "" {
+				v.gui.attachImages([]string{path})
+			}
+			return
 		case (cs.KeyName == fyne.KeyReturn || cs.KeyName == fyne.KeyEnter) && cs.Modifier == fyne.KeyModifierShortcutDefault:
 			c.Entry.TypedKey(&fyne.KeyEvent{Name: fyne.KeyReturn}) // native newline
 			return

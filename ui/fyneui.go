@@ -823,6 +823,34 @@ func (g *GUI) queueSteering(text string) {
 	})
 }
 
+// attachImages is the human-facing half of image input. The bytes go through
+// Loop.AttachImages, which uses the same store and limits as `read`; the refs
+// ride a user turn marked as the human's own, so a resumed transcript does not
+// mistake an attachment for harness scaffolding.
+func (g *GUI) attachImages(paths []string) {
+	if g.loop == nil || len(paths) == 0 {
+		return
+	}
+	refs, err := g.loop.AttachImages(paths)
+	if err != nil {
+		g.v.noteLocal(err.Error())
+		return
+	}
+	if len(refs) == 0 {
+		g.v.noteLocal("no images found in the dropped or pasted paths")
+		return
+	}
+	g.loop.QueueMessage(model.Message{
+		"role":    "user",
+		"content": fmt.Sprintf("attached %d image(s)", len(refs)),
+		"extra": map[string]any{
+			model.UserTypedKey: true,
+			"interrupt_type":   model.KindUserNewTask,
+			model.MediaRefsKey: refs,
+		},
+	})
+}
+
 // MessageQueued implements the queueObserver half of UI: the loop has taken a
 // message it will deliver at the next step boundary, so it joins the waiting
 // region below the cards that are actually in flight.

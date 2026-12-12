@@ -242,6 +242,22 @@ func newShell(o GUIOptions) *shell {
 		reveal:         revealFile,
 	}
 	sh.window = a.NewWindow("mini")
+	// Dropping an image file on the window is the GUI's user-driven input. The
+	// callback stays on the shell because the window belongs to it, while the
+	// receiving session is whoever is selected when the drop lands.
+	sh.window.SetOnDropped(func(_ fyne.Position, items []fyne.URI) {
+		g := sh.selected()
+		if g == nil || len(items) == 0 {
+			return
+		}
+		paths := make([]string, 0, len(items))
+		for _, item := range items {
+			if item != nil {
+				paths = append(paths, item.Path())
+			}
+		}
+		g.attachImages(paths)
+	})
 	sh.tabs = container.NewDocTabs()
 	sh.tabs.SetTabLocation(container.TabLocationTop)
 	// CloseIntercept is a refusal, not a teardown: DocTabs puts an × on every tab

@@ -218,6 +218,10 @@ func EstimateMessageTokens(m Message) int {
 	if r, _ := m["reasoning_content"].(string); r != "" {
 		t += EstimateTextTokens(r)
 	}
+	// The wire expands a reference into pixels, not into the path's text. A
+	// conservative flat cost beats the eight tokens a part array used to
+	// contribute, which let a screenshot blow the real window.
+	t += MediaTokens * len(MediaOf(m))
 	if tc, ok := m["tool_calls"]; ok && tc != nil {
 		if b, err := json.Marshal(tc); err == nil {
 			t += EstimateTextTokens(string(b))

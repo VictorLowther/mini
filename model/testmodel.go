@@ -27,6 +27,9 @@ type Deterministic struct {
 	CostPerCall float64
 	ObsTemplate string
 	ErrTemplate string
+	// InputImages lets a test drive the image branch without a server. Zero
+	// means no images, which is the fail-closed default every real client has.
+	InputImages bool
 
 	// Summaries are the canned replies to the compaction side-query,
 	// consumed in order by Summarize; running out is an error the same way
@@ -44,6 +47,10 @@ type Deterministic struct {
 	current        int
 	summaryCurrent int
 }
+
+// SupportsImages implements the optional image capability seam that the read
+// tool and the request builder ask through.
+func (d *Deterministic) SupportsImages() bool { return d.InputImages }
 
 // NewDeterministic builds a replay model from (content, commands) pairs, the
 // shape the Python test helpers use.

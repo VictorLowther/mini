@@ -465,6 +465,13 @@ model:
   # not answering. Counted per call, so a long turn with several requests gets
   # the budget each time.
   retry_stop_after_attempt: 10
+  # Which input modalities the model accepts, as a list. Empty means ask the
+  # server: mini reads input_modalities and capabilities from GET /v1/models
+  # (plus llama.cpp's meta.architecture and omlx's model_type) and treats
+  # silence as no, because an image part can 400 the whole request. Set an
+  # explicit list only to overrule a server that does not advertise, or to
+  # turn image input off; ["text", "image"] enables it and ["text"] disables it.
+  input_modalities: []
   # How many chat completions may be in flight at once, process-wide, because the
   # resource behind them is one GPU and a bound a subagent can step around by
   # building its own client is not a bound. This entry exists even though a stored

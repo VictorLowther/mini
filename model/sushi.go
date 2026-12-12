@@ -94,6 +94,18 @@ type Sushi struct {
 	// discovery has run - the loop reads its own copy off agent.Config.
 	ContextWindow       int
 	ContextWindowSource string
+	// InputImages is whether the model this client queries accepts image
+	// content, resolved once at startup beside the context window. It gates
+	// both the read tool's answer and the request builder's parts, so a model
+	// that cannot see pixels never receives them.
+	InputImages bool
+	// InputFrom names where that answer came from (InputFromServer/Config),
+	// the same vocabulary ContextWindowSource uses for the window.
+	InputFrom string
+	// InputModalities is the operator's override from config. Empty means ask
+	// the server; a nonempty list decides in both directions, which matters
+	// for servers that advertise nothing at all.
+	InputModalities []string
 
 	// backoff converts a zero-based attempt index into a wait. Exponential
 	// with min 4s and cap 60s by default; replaceable so tests stay fast.
@@ -139,6 +151,7 @@ func NewSushi(cfg map[string]any) *Sushi {
 		RetryMax:        config.Int(cfg, "retry_stop_after_attempt", 0),
 		ObsTemplate:     config.String(cfg, "observation_template", ""),
 		ErrTemplate:     config.String(cfg, "format_error_template", "{{.error}}"),
+		InputModalities: config.StringSlice(cfg, "input_modalities"),
 	}
 	if _, ok := cfg["temperature"]; ok {
 		f := config.Float(cfg, "temperature", 0)
@@ -350,7 +363,7 @@ func (s *Sushi) retryStream(ctx context.Context, payload []byte, h *Handler, max
 
 func (s *Sushi) requestBody(msgs []Message) map[string]any {
 	prepared := make([]Message, 0, len(msgs))
-	for _, m := range ProjectContext(msgs) {
+	for _, m := range projectMedia(ProjectContext(msgs), s.InputImages) {
 		// ProjectContext has already dropped exit rows (transcript
 		// bookkeeping, no server accepts role "exit") and turned any
 		// compaction rows into their synthesized summaries.
