@@ -92,7 +92,12 @@ what was checked and the two slips found are in §9.
    line** (`f78baed0`, *"drastically reduce tool call description lengths"*). `goose`
    deleted its checklist template and its "immediately update your todo" nag and flipped
    `default_enabled: true → false` in one commit (`f9c01e905`). Both converged on mini's
-   own bar (`help/topics.go:235-241`): prompt text is read on every turn of every session.
+   own bar (`help/topics.go:235-241`): keep the prompt text short. Not because it is
+   re-read at full price each turn — tool descriptions are byte-static in the cached
+   prefix (`docs/skills-memory-survey.md` §1.4 and §7.1 constraint 1; `model/sushi.go:cost`
+   prices only uncached tokens) — but because a long description competes for the model's
+   attention when it picks a tool and is more prose to keep in sync with the code.
+   Corrected 2026-12-12: this item used to give per-turn prompt cost as the reason.
 10. **Budget: 150–200 lines, and that is the real finding.** `crush` 135, `codex`
     112 + 58 + 29, `zero` 200, `goose` 172 (riding plumbing that already existed). The
     two that are not small — `qwen-code` 696, `omp` 1,279 before its UI — bought

@@ -690,9 +690,23 @@ more than they rule in.
 1. **`ToolSet` is one value with three renderings** (`model/tools.go:9-30`;
    `schemas()`, `accepts()`, `Listing()` at `:100-156`). The governing rule, from
    `docs/parallel-sessions.md` §5.6: *a capability is not hidden until neither the
-   array nor the instructions mention it.* So **every tool added is prompt cost on
-   every turn of every session**, and adding a 6th tool to a 5-tool harness is not
-   a rounding error. mini ships `bash`, `jobs`, `job_kill`, `agent`, `job_send`.
+   array nor the instructions mention it.* A tool is **one prefill, not a per-turn
+   cost**: `model/sushi.go:requestBody` sends the same `tools` array on every call,
+   byte-static for the life of the session, so the server serves it from the KV cache.
+   `model/compaction.go:UncachedPromptTokens` measures the difference — 249 to 300
+   tokens per step on a live 36k-token prompt while that prompt grows every turn —
+   and `model/sushi.go:cost` prices only that count, because cached tokens are not
+   paid twice. §1.4 records the same property in qwen-code's byte-static tools block.
+   What a tool *does* cost is a larger prefix to re-prefill after an eviction or a
+   model reload, more KV-cache occupancy, and more schema, parser, listing and help
+   prose that has to agree (`ToolSet`'s one-value rule). Tool-selection ambiguity is
+   a judgment cost, not a token cost. mini ships `bash`, `read`, `jobs`, `job_kill`,
+   `agent`, `job_send`, `ledger`.
+
+   **Corrected 2026-12-12:** an earlier version of this constraint said a tool is
+   "prompt cost on every turn of every session" and that a 6th tool is not a
+   rounding error. That ignored server-side KV caching, and `memory/memory.go`
+   repeated it as the reason for having no memory tool.
 2. **The system prompt is rendered once, at `Run()`** (`agent/agent.go:1572-1584`),
    and a **resumed session replays the stored system prompt verbatim** — "the
    stored system prompt wins even when the config changed under it, because the
@@ -1158,9 +1172,10 @@ So the shape that satisfies all three notes at once is:
 **Recommendation:** no `skill` tool. Do not build skill loading as a capability —
 build `read` as a disk-and-window optimization for its own sake, and let skills be a
 consumer of it, exactly as they consume `view` in crush and `read` in oh-my-pi.
-That keeps mini at 6 tools for a reason that has nothing to do with skills, and it
-means the skills subsystem stays prompt-plus-scanner: ~215 lines, no tool, no schema,
-no per-turn prompt tax beyond the catalog itself. If `read` does not land, the
+That keeps mini from adding a second reader tool for a reason that has nothing to
+do with skills, and it means the skills subsystem stays prompt-plus-scanner: ~215
+lines, no tool, no schema, and no token cost beyond the one-time prefill of the
+catalog in the cached prefix (§1.4, §7.1 constraint 1). If `read` does not land, the
 fallback is `bash cat` and §7.3.3's paging sentence, which works and is what codex
 expects from its own model. The one thing that should *not* happen is a `skill` tool
 alongside a later `read`, which would be two tools doing one job.

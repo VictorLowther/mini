@@ -15,8 +15,12 @@
 // and this harness gets it from how prompts are built at all (§9.1).
 //
 // Two absences are also deliberate. There is no new tool: memory is read and written with
-// `bash` like every other file, so §7.1 constraint 1 - a tool is prompt cost on every turn
-// of every session - is not paid. And there is no per-entry forget, because the file *is*
+// `bash` like every other file, so a dedicated reader would add no capability, and the
+// block belongs in the rendered prompt, where it is a zero-hop cache resident rather than
+// a hop the model must choose to take (§7.8). That is not a per-turn token argument: tool
+// schemas are byte-static in the cached prefix (§1.4, §7.1 constraint 1). This comment
+// used to cite that constraint for a per-turn cost; the claim was wrong. And there is no
+// per-entry forget, because the file *is*
 // the interface: /memory in an editor deletes a line, and so can the model (§7.8, "fix the
 // hole rather than copy it"). The consequence is stated in the block itself, because
 // pretending otherwise would be a fence only the honest model obeys.
