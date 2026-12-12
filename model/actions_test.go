@@ -355,3 +355,28 @@ func TestNeedsConfirmationCoversDelegation(t *testing.T) {
 		t.Error("an unlabelled action escaped the gate")
 	}
 }
+
+// TestParseEmptyLedgerCallIsTheResetGesture: an empty object is the one
+// items-less ledger call that is allowed. Any other partial call would erase
+// the route by forgetting a key, which is still refused.
+func TestParseEmptyLedgerCallIsTheResetGesture(t *testing.T) {
+	parse := func(arguments string) (Action, error) {
+		actions, err := parseToolCallActions(
+			[]map[string]any{{"id": "c1", "function": map[string]any{
+				"name": ToolLedger, "arguments": arguments,
+			}}},
+			"{{ .error }}", TopLevelTools(), map[string]any{"finish_reason": "tool_calls"})
+		if err != nil || len(actions) == 0 {
+			return Action{}, err
+		}
+		return actions[0], nil
+	}
+	if _, err := parse(`{}`); err != nil {
+		t.Fatalf("an empty ledger call must parse as a reset: %v", err)
+	}
+	if _, err := parse(`{"floor":"none"}`); err == nil {
+		t.Error("a ledger call with only floor was accepted without the whole route")
+	} else if !strings.Contains(rejectionText(t, err), "needs an 'items' array") {
+		t.Errorf("rejection text = %q", rejectionText(t, err))
+	}
+}

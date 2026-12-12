@@ -116,6 +116,16 @@ Rulings, each one a peer finding rather than an invention:
    `sessions/goal.go:10`, codex `protocol.rs:4587`, oh-my-pi inherited it) - and `Coerce` no
    longer cuts an objective either, which was this section warning against zero's
    inconsistency while shipping the same one.
+
+**Amended 2026-12-11.** An empty-object `ledger` call resets the whole map,
+including a destination the human set. That is a fresh start, not an amendment:
+leaving the old destination behind would carry a withdrawn goal into the next
+compaction, which is the exact failure this section was written to prevent. The
+loop clears its cached `Goal` in the same successful write, so the next run's
+`loadLedger` cannot re-seed what was just reset. `items: []` still clears only
+the route; a call that forgets `items` remains refused, so a reset has to be
+said rather than implied.
+
 6. **`condition` is the target the look-back check is aimed at, which is why it exists.**
    No peer stores an unknown/data/condition triple; the nearest are oh-my-pi's interview
    demanding *"Binary/deterministic success criteria — evaluator-verifiable without

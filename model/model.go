@@ -557,7 +557,11 @@ var LEDGER_TOOL = map[string]any{
 	"function": map[string]any{
 		"name": ToolLedger,
 		"description": "Record the session's map: the route and whose move it is. Send the WHOLE route " +
-			"each call - it replaces what is stored, so include every line worth keeping. Items are " +
+			"each call - it replaces what is stored, so include every line worth keeping. Send an empty " +
+			"object `{}` to reset the map completely: destination, route, condition, floor and the " +
+			"look-back record are cleared. Use it when the old task is finished and its destination would " +
+			"mislead the next one - it is the only way to clear a destination. `items: []` clears only " +
+			"the route, and a call that forgets `items` is refused. Items are " +
 			"{content, status, note?}; status is pending, active, done or abandoned, and only one item " +
 			"may be active (an earlier one is closed for you and the change is reported). `abandoned` " +
 			"means the approach was tried and failed; the note says why, which is the one line that " +
@@ -576,7 +580,7 @@ var LEDGER_TOOL = map[string]any{
 			"properties": map[string]any{
 				"objective": map[string]any{
 					"type":        "string",
-					"description": "The destination this session is working toward, in a line or two. Accepted ONLY on the call that creates the map: the field is refused with a note once the map holds an objective, and only the human can change or clear it after that, so say it once you have something actionable and never to revise it. Omit it entirely while the destination is still unclear - a top-level opening message is a starting point, not a goal, and it may take a round or two with the human to know what the deliverable is; refine `condition`, which is yours and amendable, until then. A goal the human named with --goal or Session > Set goal already occupies the field, and outranks your reading of the task.",
+					"description": "The destination this session is working toward, in a line or two. Accepted ONLY on the call that creates the map: the field is refused with a note once the map holds an objective, and only the human can change it or an explicit `{}` reset clear it after that, so say it once you have something actionable and never to revise it. Omit it entirely while the destination is still unclear - a top-level opening message is a starting point, not a goal, and it may take a round or two with the human to know what the deliverable is; refine `condition`, which is yours and amendable, until then. A goal the human named with --goal or Session > Set goal already occupies the field, and outranks your reading of the task.",
 				},
 				"items": map[string]any{
 					"type":        "array",
@@ -607,7 +611,6 @@ var LEDGER_TOOL = map[string]any{
 					"description": "Who must move next: the human, running work, or nobody.",
 				},
 			},
-			"required": []string{"items"},
 		},
 	},
 }

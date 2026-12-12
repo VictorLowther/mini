@@ -464,6 +464,11 @@ func nextPendingIndex(items []LedgerItem) int {
 // the one departure from full-replace in this design, and it is the part of it
 // that protects §12.2's "clarification only".
 type LedgerArgs struct {
+	// Reset is set by an empty argument object and by nothing else. It clears
+	// the whole map, including the fields a normal write cannot reach: the
+	// destination, the look-back flag and the floor. A partial call that merely
+	// forgot its keys must never look like this.
+	Reset bool
 	// Objective is writable but not amendable: Apply takes it only while the
 	// map holds none, so HasObjective means "this call is trying to name the
 	// destination", which is a different act from every other field here.
@@ -481,6 +486,7 @@ type LedgerArgs struct {
 // arguments.
 func LedgerArgsOf(args map[string]any) LedgerArgs {
 	var out LedgerArgs
+	out.Reset = len(args) == 0
 	if raw, ok := args["objective"]; ok {
 		out.HasObjective = true
 		if s, ok := raw.(string); ok {
@@ -510,6 +516,9 @@ func LedgerArgsOf(args map[string]any) LedgerArgs {
 // It is built from the arguments and not from the stored map, because the row is
 // written when the call is issued, before anything is merged.
 func (a LedgerArgs) Line() string {
+	if a.Reset {
+		return "map reset"
+	}
 	parts := []string{fmt.Sprintf("%d items", len(a.Items))}
 	if a.HasObjective {
 		if strings.TrimSpace(a.Objective) == "" {
@@ -566,6 +575,13 @@ func ledgerItemsOf(raw any) []LedgerItem {
 // map - `objective` is advertised on every call, and Apply is the only place that
 // knows whether the slot is still free.
 func (l Ledger) Apply(a LedgerArgs) (Ledger, []string) {
+	if a.Reset {
+		// A reset is a fresh start, not an amendment: it clears what the
+		// one-shot rule protects and what the harness owns, so the next
+		// compaction cannot carry a withdrawn destination forward. Saying so
+		// in the observation is what keeps it from being an accident.
+		return Ledger{}, []string{"the map was reset: destination, route, condition, floor and look-back cleared"}
+	}
 	next := l
 	var notes []string
 	next.Items = append([]LedgerItem(nil), l.Items...)

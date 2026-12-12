@@ -119,7 +119,8 @@ func (l *Loop) ledgerObservation(action model.Action) env.Result {
 		}
 	}
 
-	next, notes := stored.Apply(model.LedgerArgsOf(action.Args))
+	args := model.LedgerArgsOf(action.Args)
+	next, notes := stored.Apply(args)
 	raw, err := next.Bytes()
 	if err != nil {
 		return env.Result{ReturnCode: 1, View: "the map could not be stored: " + err.Error() + "\n",
@@ -138,6 +139,12 @@ func (l *Loop) ledgerObservation(action model.Action) env.Result {
 		}
 	}
 	l.ledger, l.ledgerStats = next, stats
+	if args.Reset {
+		// The loop holds the human's goal as well as the map. Left behind, it
+		// would be re-seeded at the next run's load and the reset would last
+		// exactly one observation. Clear it only after the write succeeded.
+		l.Goal = ""
+	}
 	notes = append(notes, next.WarnSize(raw)...)
 
 	// The repairs and the size warnings go under the map, not above it: the map

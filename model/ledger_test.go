@@ -536,3 +536,54 @@ func TestSummaryWhenDropsTheStaleFloor(t *testing.T) {
 		}
 	}
 }
+
+// TestLedgerSchemaAdvertisesTheReset is the one-home rule for the reset: the
+// parser accepts {} and Apply clears the map, so the schema cannot keep
+// demanding items or leave the gesture undocumented.
+func TestLedgerSchemaAdvertisesTheReset(t *testing.T) {
+	fn, _ := LEDGER_TOOL["function"].(map[string]any)
+	desc, _ := fn["description"].(string)
+	if !strings.Contains(desc, "{}") || !strings.Contains(desc, "reset") {
+		t.Errorf("the ledger description never names the empty-object reset: %s", desc)
+	}
+	params, _ := fn["parameters"].(map[string]any)
+	if req, ok := params["required"].([]string); ok {
+		for _, name := range req {
+			if name == "items" {
+				t.Error("the schema still requires items on every call, so {} cannot be sent")
+			}
+		}
+	}
+}
+
+// TestResetIsOnlyTheEmptyObject pins the gesture at the argument boundary:
+// a call that merely omits keys is not a reset, and a reset clears the fields
+// that a normal write cannot reach.
+func TestResetIsOnlyTheEmptyObject(t *testing.T) {
+	if !LedgerArgsOf(map[string]any{}).Reset {
+		t.Error("an empty argument object did not ask for a reset")
+	}
+	for _, args := range []map[string]any{
+		{"items": []any{}},
+		{"condition": ""},
+		{"floor": FloorNone},
+		{"objective": "a destination"},
+	} {
+		if LedgerArgsOf(args).Reset {
+			t.Errorf("%v was read as a reset", args)
+		}
+	}
+	full := Ledger{
+		Objective: "the old destination", SetBy: SetByHuman, Condition: "the old condition",
+		Items: []LedgerItem{{Content: "old step", Status: LedgerDone}},
+		Floor: FloorHuman, Looked: true,
+	}
+	got, notes := full.Apply(LedgerArgs{Reset: true})
+	if !got.Empty() || got.Objective != "" || got.SetBy != "" || got.Condition != "" ||
+		got.Floor != "" || got.Looked {
+		t.Errorf("reset left fields behind: %+v", got)
+	}
+	if !strings.Contains(strings.Join(notes, " "), "reset") {
+		t.Errorf("the reset was not reported: %v", notes)
+	}
+}

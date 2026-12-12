@@ -143,11 +143,14 @@ func parseToolCallActions(toolCalls []map[string]any, errTemplate string, allowe
 			// The map is full-replace, so an `items`-less call is not a no-op:
 			// treated as an empty route it would silently erase the map the
 			// session is standing on. Requiring the key is the one hard rule
-			// here; every *value* inside it is coerced instead (see
+			// here, with one deliberate exception: an empty object is the
+			// reset gesture, said rather than implied by a forgotten key.
+			// Every *value* inside a real call is coerced instead (see
 			// Ledger.Coerce), because a bad status is not worth losing the
 			// route over.
-			if _, ok := args["items"]; !ok {
-				errMsgs = append(errMsgs, "ledger needs an 'items' array holding the whole route, every call.")
+			if _, ok := args["items"]; !ok && len(args) != 0 {
+				errMsgs = append(errMsgs,
+					"ledger needs an 'items' array holding the whole route, every call; send {} to reset the map.")
 			}
 		}
 		if len(errMsgs) > 0 {

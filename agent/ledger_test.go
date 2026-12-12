@@ -1230,3 +1230,70 @@ func TestResumedSessionPrimesTheView(t *testing.T) {
 		t.Error("a second prime changed the map; Run's loadLedger is the authoritative read")
 	}
 }
+
+// TestEmptyLedgerCallResetsTheStoredMap is the whole gesture: one call with an
+// empty argument object clears the destination the human set, the route, the
+// condition, the floor and the look-back flag. items:[] only clears the route,
+// so this is the one way a long session can start over without the objective
+// one-shot rule turning into a trap.
+func TestEmptyLedgerCallResetsTheStoredMap(t *testing.T) {
+	l, sess := ledgerLoop(t, "")
+	if err := l.SetGoal("the old destination"); err != nil {
+		t.Fatal(err)
+	}
+	write := l.ledgerObservation(ledgerAction(map[string]any{
+		"condition": "the old condition",
+		"items": []any{
+			map[string]any{"content": "the old step", "status": "done"},
+		},
+		"floor": "human",
+	}))
+	if write.ReturnCode != 0 {
+		t.Fatalf("seed the map: %s %s", write.View, write.ExceptionInfo)
+	}
+
+	reset := l.ledgerObservation(ledgerAction(map[string]any{}))
+	if reset.ReturnCode != 0 {
+		t.Fatalf("empty ledger call: %s %s", reset.View, reset.ExceptionInfo)
+	}
+	if !strings.Contains(reset.View, "reset") {
+		t.Errorf("the reset was not reported:\n%s", reset.View)
+	}
+	back, err := sess.GetLedger()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !back.Empty() || back.Objective != "" || back.SetBy != "" ||
+		back.Condition != "" || back.Floor != "" || back.Looked {
+		t.Errorf("the stored map survived the reset: %+v", back)
+	}
+	if l.LedgerFloor() != "" {
+		t.Errorf("the loop's cached floor survived: %q", l.LedgerFloor())
+	}
+	// The loop also caches the human's goal. If that survived, the next run's
+	// load would re-seed the destination and the reset would last one turn.
+	l.loadLedger()
+	back, err = sess.GetLedger()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if back.Objective != "" {
+		t.Errorf("the old destination was re-seeded on the next load: %+v", back)
+	}
+	// And the reason for the reset: a finished task's destination no longer
+	// occupies the one-shot slot, so the next task can name its own.
+	fresh := l.ledgerObservation(ledgerAction(map[string]any{
+		"objective": "the new destination",
+		"items":     []any{map[string]any{"content": "the new step", "status": "pending"}},
+	}))
+	if fresh.ReturnCode != 0 {
+		t.Fatalf("name the new destination: %s %s", fresh.View, fresh.ExceptionInfo)
+	}
+	back, err = sess.GetLedger()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if back.Objective != "the new destination" || back.SetBy != model.SetByModel {
+		t.Errorf("the new destination was not accepted: %+v", back)
+	}
+}

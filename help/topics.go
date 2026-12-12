@@ -286,6 +286,13 @@ through --goal or Session > Set goal, or the model in the call that creates the
 route. A child's prompt tells it to name its own, since its opening prompt is its
 task.
 
+A call with an empty object ({}) resets the map completely - destination, route,
+condition, floor and the look-back record. That is how a session starts over when
+the finished task's objective would mislead the next one: the one-shot rule stops
+the model amending a destination, not discarding a map that is no longer true.
+An empty items array clears only the route, and a call that forgets items is
+refused.
+
 Setting a goal from the window is also what tells the model one exists. The live context
 carries no map block - re-showing it every turn would break the prompt cache the
 append-only history is built to preserve - so a destination written while a session runs
