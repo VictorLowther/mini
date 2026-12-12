@@ -148,7 +148,11 @@ func (s *Session) Spawn(ctx context.Context, req agent.SpawnRequest) (agent.Spaw
 		_ = child.Close()
 		return agent.SpawnReply{}, err
 	}
-	s.proc.registerAgentJob(s.ID.String(), run.ID(), child)
+	if err := s.proc.registerAgentJob(s.ID.String(), run.ID(), child); err != nil {
+		_ = run.Kill()
+		_ = child.Close()
+		return agent.SpawnReply{}, err
+	}
 	return agent.SpawnReply{JobID: run.ID(), OutputPath: run.OutputPath(), Name: req.Name}, nil
 }
 
@@ -297,7 +301,9 @@ func (s *Session) childRunner(child *Session, prompt string) func(context.Contex
 		var lastInfo map[string]any
 
 		for {
+			child.setAgentWrapped(true)
 			info, err := child.runChildTurn(ctx, task)
+			child.setAgentWrapped(false)
 			lastInfo = info
 			task = "" // a re-drive adds no new user message; the queue does that
 
@@ -472,8 +478,7 @@ func (s *Session) revive(child *Session, label string) error {
 	if err != nil {
 		return err
 	}
-	s.proc.registerAgentJob(s.ID.String(), run.ID(), child)
-	return nil
+	return s.proc.registerAgentJob(s.ID.String(), run.ID(), child)
 }
 
 // notify nudges the wrapper that something has arrived. Non-blocking: a full
@@ -507,6 +512,93 @@ func reportOf(report string) string {
 		return "reported nothing"
 	}
 	return r
+}
+
+// reportToParent turns a directly-driven child's final turn into the report its
+// parent's agent job owes. The wrapper path does this itself when it owns the
+// run, so that case is skipped here; every other path - above all a front end
+// that reopened the child's tab after a restart - reaches the parent through
+// this one seam.
+//
+// The parent's job row is settled in the store rather than through a live job
+// handle: after a restart there is no handle, and the startup sweep has left
+// the row orphaned. The firing is written in the same transaction, so the
+// parent's next boundary sees the report whether or not its tab is open yet.
+func (s *Session) reportToParent(info map[string]any, err error) {
+	if s.Parent == uuid.Nil() || s.wrappedTurn() {
+		return
+	}
+	parentID, jobID, lookupErr := s.proc.Store.ChildAgentJob(s.ID.String())
+	if lookupErr != nil {
+		s.log.Warn("child could not resolve its parent's agent job", "err", lookupErr)
+		return
+	}
+	if jobID == "" {
+		return // no delegated job is waiting for this session's report
+	}
+	pid, parseErr := uuid.Parse(parentID)
+	if parseErr != nil {
+		return
+	}
+	parent, parentErr := s.proc.Store.Get(pid)
+	if parentErr != nil {
+		s.log.Warn("child's parent session is gone", "id", parentID, "err", parentErr)
+		return
+	}
+	row, rowErr := parent.GetJob(jobID)
+	if rowErr != nil || row.Kind != session.KindSubagent {
+		return // no agent job to report through
+	}
+	report := submissionOf(info)
+	if strings.TrimSpace(report) == "" {
+		// A run that errored returns no info; the error is the report, named
+		// the same way the wrapper names it. A run that submitted nothing but
+		// did not error still gets endingOf's cost and transcript location.
+		if err != nil {
+			report = fmt.Sprintf("subagent %s ended: %v", s.Name, err)
+		} else {
+			report = endingOf(s, info)
+		}
+	}
+	// The wake names a file and its size, so the report has to be in the file
+	// before the firing that points at it. Append, never rewrite: the first
+	// pass's report is still part of this job's history.
+	if f, openErr := os.OpenFile(row.OutputPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644); openErr == nil {
+		_, writeErr := fmt.Fprint(f, report)
+		_ = f.Close()
+		if writeErr != nil {
+			s.log.Warn("could not write the child's report", "path", row.OutputPath, "err", writeErr)
+			return
+		}
+	} else {
+		s.log.Warn("could not open the child's report file", "path", row.OutputPath, "err", openErr)
+		return
+	}
+	var settled bool
+	var finishErr error
+	if row.State == session.JobRunning || row.State == session.JobOrphaned {
+		_, settled, finishErr = parent.FinishAgentReport(jobID, reportOf(report))
+	} else {
+		// A continuation with no parent-started row of its own. The row naming
+		// this child is where its reports already live, so the new one joins
+		// them there rather than vanishing between two conversations.
+		var added *session.JobRow
+		added, finishErr = parent.AddAgentReport(jobID, reportOf(report))
+		settled = added != nil
+	}
+	if finishErr != nil {
+		s.log.Warn("could not settle the child's parent job", "job", jobID, "err", finishErr)
+		return
+	}
+	if !settled {
+		return // two writers, one result; the other one won
+	}
+	// The store has the firing. The live loop, if this process has one, needs a
+	// nudge to leave a prompt or a parked wait and take the delivery step.
+	if live, ok := s.proc.Get(pid); ok {
+		live.Loop.NotifyWork()
+		live.notify()
+	}
 }
 
 // endingOf is the report for a child that stopped without submitting: which

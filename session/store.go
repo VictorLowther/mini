@@ -271,6 +271,22 @@ CREATE TABLE IF NOT EXISTS job_events (
 );
 CREATE INDEX IF NOT EXISTS idx_job_events_pending ON job_events (session_id, delivered_at, id);
 
+-- The durable edge from a parent's agent job to the child session that runs
+-- it. host used to keep this only in Process.agentJobs, so a restart left both
+-- transcripts in the store and nothing able to route a follow-up or a child's
+-- final report between them. Both directions are answered here: the parent's
+-- job row knows its child, and a child knows which job of its parent owes it a
+-- report. A bash job has no row, so nothing about its shape changes.
+CREATE TABLE IF NOT EXISTS agent_jobs (
+	parent_id TEXT NOT NULL,
+	job_id    TEXT NOT NULL,
+	child_id  TEXT NOT NULL,
+	PRIMARY KEY (parent_id, job_id),
+	FOREIGN KEY (parent_id, job_id) REFERENCES jobs (session_id, id) ON DELETE CASCADE,
+	FOREIGN KEY (child_id) REFERENCES sessions (id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_agent_jobs_child ON agent_jobs (child_id);
+
 -- The messages the loop has been given and has not taken yet: steering typed
 -- during a turn in flight, a parent's message to a running child, and the notice
 -- that the human just changed the destination. They are the same object as a job

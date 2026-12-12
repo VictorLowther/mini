@@ -333,6 +333,12 @@ type Loop struct {
 	// and a prompt that cannot say who is waiting is how a human approves a
 	// subagent's command believing it was their own (§5.5).
 	Origin string
+	// OnRunEnd, when set, is called once with exactly what Run returns. It is the
+	// owner's seam, not a front end's: a delegated session can be driven by a
+	// parent's job wrapper or by a front end that reopened its tab, and the loop
+	// is the only path both take. Hooks cannot carry it - they are a front end's
+	// questions, and a restored child may have none at all.
+	OnRunEnd func(info map[string]any, err error)
 	// Goal is the destination as the human stated it, from --goal. It is the one
 	// write the map takes before the model has acted, and it lands over anything
 	// already there: one-shot constrains the tool and not the author, so a goal
@@ -2232,7 +2238,7 @@ func (l *Loop) taskMessage(task string) model.Message {
 // Run executes the task: render the prompts, then loop step() until an exit
 // message lands at the end of the history. It returns the last message's extra
 // (exit_status, submission), or the error that ended the run.
-func (l *Loop) Run(ctx context.Context, task string, kwargs ...map[string]any) (map[string]any, error) {
+func (l *Loop) Run(ctx context.Context, task string, kwargs ...map[string]any) (info map[string]any, err error) {
 	// Single-flight, and it refuses rather than queues. Running() has always
 	// been advisory - the front ends use it to grey out a button - but a Loop
 	// owns one history, one cost ledger and one cancel slot, so a second
@@ -2250,6 +2256,14 @@ func (l *Loop) Run(ctx context.Context, task string, kwargs ...map[string]any) (
 	if !l.beginRun() {
 		return nil, ErrRunInProgress
 	}
+	// Named results make this one defer cover every exit below, including the
+	// render and model failures that return before the step loop starts. A
+	// caller that ends a run needs no extra call to tell the loop's owner.
+	defer func() {
+		if l.OnRunEnd != nil {
+			l.OnRunEnd(info, err)
+		}
+	}()
 	l.setRunCtx(ctx)
 	defer func() {
 		l.mu.Lock()

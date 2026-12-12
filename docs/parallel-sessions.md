@@ -7,6 +7,15 @@ from a `confirm`-mode parent refuse rather than over-grant, §5.5). §8 is the
 record of what landed and where. §3.7 and decision 13 settle the last structural
 seam - how a session asks a person something when it is not in a position to use
 
+> **Superseded 2026-12-11:** §8.12 says the parent→child edge is in-memory
+> only, so a child from an earlier process cannot report its live numbers or
+> its final turn. The edge now lives in `agent_jobs` in the session store:
+> `host.Process.ChildOfJob` falls back to it for a restored child with an open
+> handle, and a child run from its own tab turns its final submission into a
+> report and firing on the parent's agent job (`Loop.OnRunEnd` →
+> `host.Session.reportToParent`). A wrapper-driven run still owns its own
+> report; the revived-as-a-new-row ruling in §9.3 is unchanged for `job_send`.
+>
 > **Superseded 2026-11-29:** §9's "in the same directory" is no longer the whole
 > rule. The `agent` tool now takes an optional `workdir`: the child's commands run
 > there instead, relative paths resolve against the parent's directory, and the

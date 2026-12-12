@@ -96,8 +96,9 @@ func (j jobCards) card(row session.JobRow) ui.JobCard {
 	if row.Kind == session.KindSubagent && j.proc != nil {
 		// The child's live numbers come from the session, not its job row: the
 		// row knows the run is going, the loop knows how far it has got. A child
-		// from an earlier process is not in the in-memory edge, and the card then
-		// says nothing about steps rather than guessing from the row.
+		// from an earlier process is found through the durable binding once its
+		// tab is open; with no handle in this process the card says nothing
+		// about steps rather than guessing from the row.
 		if child, ok := j.proc.ChildOfJob(row.SessionID, id); ok {
 			snap := child.Loop.Snapshot()
 			card.Kind = row.Kind

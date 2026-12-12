@@ -74,6 +74,13 @@ type Session struct {
 	closed       bool
 	born         time.Time
 
+	// agentWrapped says the run in flight is being driven by its parent's
+	// childRunner, which owns the report for that run. A restored child can
+	// also be run directly from its own front end; that path needs a different
+	// owner, or its final turn has nowhere to go. Guarded by mu because a
+	// wrapper parked in waitQuiet and a front end can race to be the next run.
+	agentWrapped bool
+
 	// parked says a wrapper for this session is waiting in waitQuiet, so a send
 	// can tell "somebody will re-drive this" from "nobody is left to". Cleared
 	// before the wrapper acts on a wake, so a send that arrives during a live
@@ -82,6 +89,22 @@ type Session struct {
 }
 
 func (s *Session) Logger() *slog.Logger { return s.log }
+
+// setAgentWrapped brackets one wrapper-driven turn. It is a per-turn bracket
+// rather than a flag for the wrapper's whole life: a wrapper parked in waitQuiet
+// is not running the loop, and a human typing into the child's tab at that
+// moment has started a run the wrapper does not own.
+func (s *Session) setAgentWrapped(on bool) {
+	s.mu.Lock()
+	s.agentWrapped = on
+	s.mu.Unlock()
+}
+
+func (s *Session) wrappedTurn() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.agentWrapped
+}
 
 // ParentID is the session that opened this one, or "" for a top-level one.
 // Process is the owner this session was opened by. A front end needs it for the one

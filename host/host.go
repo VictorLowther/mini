@@ -569,6 +569,12 @@ func (p *Process) Open(spec Spec) (*Session, error) {
 			s.Parent = pid
 		}
 	}
+	// A child's final turn reaches its parent through this seam whether the run
+	// came from a job wrapper or from a front end that restored the child's tab.
+	// The wrapper suppresses it for turns it owns; everything else needs it.
+	if sess.ParentID != "" {
+		l.OnRunEnd = s.reportToParent
+	}
 
 	// A job's result reaching the queue is the moment this session owes a step,
 	// and the session may be standing in that step already with nobody watching:
@@ -847,33 +853,56 @@ func (p *Process) forget(id uuid.UUID) {
 }
 
 // registerAgentJob records the child behind one of a parent's agent rows.
-func (p *Process) registerAgentJob(parentID, jobID string, child *Session) {
+//
+// The map is only a handle cache. The binding is written to the store first,
+// because a process restart drops every handle and the parent must still be
+// able to find the child its job was running. Failing the write fails the
+// spawn: an agent job nobody can route to after a restart is the bug this
+// table exists to remove, so it is not a warning to log and carry on from.
+func (p *Process) registerAgentJob(parentID, jobID string, child *Session) error {
+	if err := p.Store.BindAgentJob(parentID, jobID, child.ID.String()); err != nil {
+		return err
+	}
 	p.mu.Lock()
 	if p.agentJobs == nil {
 		p.agentJobs = map[string]*Session{}
 	}
 	p.agentJobs[parentID+"/"+jobID] = child
 	p.mu.Unlock()
+	return nil
 }
 
 // childOfJob finds the session behind an agent row, scoped to the asking parent.
 // The scope is a security property, not a nicety: job ids are unique per session,
 // so an unscoped lookup would let one session send to another's subagent by
 // guessing an id - and a send is a user message into somebody's conversation.
-// ChildOfJob is the in-memory edge from a parent's agent-job row to the session
-// running it, for a front end that has the job id and wants the child's live
-// numbers - the steps it has taken, the tokens it has spent - which its own job row
-// does not carry. The map cannot survive a restart, so a child from an earlier
-// process is simply not found, and the card says nothing rather than guessing.
+// ChildOfJob is the edge from a parent's agent-job row to the session running
+// it, for a front end that has the job id and wants the child's live numbers -
+// the steps it has taken, the tokens it has spent - which its own job row does
+// not carry. The durable binding is read when the handle cache misses, so a
+// child restored by a later process is found once its tab is open. A child
+// whose handle is not in this process is still not found, and the card says
+// nothing rather than guessing at numbers it cannot prove.
 func (p *Process) ChildOfJob(parentID, jobID string) (*Session, bool) {
 	return p.childOfJob(parentID, jobID)
 }
 
 func (p *Process) childOfJob(parentID, jobID string) (*Session, bool) {
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	c, ok := p.agentJobs[parentID+"/"+jobID]
-	return c, ok
+	p.mu.Unlock()
+	if ok && c != nil {
+		return c, true
+	}
+	childID, err := p.Store.AgentJobChildFor(parentID, jobID)
+	if err != nil || childID == "" {
+		return nil, false
+	}
+	id, err := uuid.Parse(childID)
+	if err != nil {
+		return nil, false
+	}
+	return p.Get(id)
 }
 
 func (p *Process) processCtx() context.Context {
