@@ -330,6 +330,8 @@ func (h *Interactive) OnSubmit(ctx context.Context, exitMsg model.Message) error
 	title := newTaskTitle
 	if model.Extra(exitMsg)["exit_status"] == model.KindRepeatedFormatErr {
 		title = stuckTitle
+	} else if h.Loop != nil && h.Loop.Jobs != nil && h.Loop.Jobs.StillRunning() > 0 {
+		title = waitingJobsTitle
 	}
 	for {
 		ans, woke, err := h.askWaking(ctx, Question{Kind: AskNewTask, Title: title, Cfg: h.Cfg})

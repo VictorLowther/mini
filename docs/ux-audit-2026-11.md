@@ -415,6 +415,9 @@ UX pass:
   mitigation slower than the problem it mitigates."
 - **Any limit/budget dialog, including rewording "Agent is ready"** - decision 14
   and §9.10 withdrew four drafted label changes.
+  Superseded 2026-12-14: one label was asked back for a different case, a top-level
+  run parked with background jobs. `Interactive.OnSubmit` now uses
+  `waitingJobsTitle` there; the other three withdrawals stand.
 - **Auto-killing or auto-waiting a child's leftover jobs** - visibility plus a
   human `End` control is the ruling (decision 10).
 - **Remembering window placement** - API gap, §5.9.

@@ -25,6 +25,7 @@ import (
 type parkedUI struct {
 	mu       sync.Mutex
 	asked    []string
+	titles   []string
 	out      io.Writer
 	terminal bool
 }
@@ -37,9 +38,16 @@ func (u *parkedUI) Interactive() bool     { return u.terminal }
 func (u *parkedUI) Ask(ctx context.Context, q Question) (Answer, error) {
 	u.mu.Lock()
 	u.asked = append(u.asked, q.Kind)
+	u.titles = append(u.titles, q.Title)
 	u.mu.Unlock()
 	<-ctx.Done()
 	return Answer{}, ctx.Err()
+}
+
+func (u *parkedUI) titleAt(i int) string {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.titles[i]
 }
 
 func (u *parkedUI) askedCount() int {
@@ -146,6 +154,9 @@ func TestIdleReadyPromptWakesForAJobFiring(t *testing.T) {
 	go func() { _, err := l.Run(ctx, "task"); done <- err }()
 
 	waitUntil(t, "the ready prompt to be asked", func() bool { return u.askedCount() >= 1 })
+	if got := u.titleAt(0); got != waitingJobsTitle {
+		t.Errorf("the prompt with a job running said %q, want %q", got, waitingJobsTitle)
+	}
 	callsBefore := l.Snapshot().Calls
 
 	close(release) // the job ends; only its firing can move this session now

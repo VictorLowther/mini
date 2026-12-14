@@ -4494,6 +4494,10 @@ what step 6 contains. The items keep their full reasoning below.
       `-p` mode, what `--exit-immediately` means, and rewording "Agent is ready"
       - are withdrawn with it, because all four were changes to the human's
       session wearing a subagent's clothes.
+      Superseded 2026-12-14: the maintainer asked for one label back, but for a
+      different case - a top-level run parked with jobs still running, where typed
+      text steers a live agent rather than starting a task. `Interactive.OnSubmit`
+      now uses `waitingJobsTitle` there; the no-job wording is unchanged.
     - **Quiescence is a property of the agent row, tested by the job wrapper.**
       When the child's run returns, the wrapper asks the child's registry for its
       live job count: if it is zero, the child was quiescent, and this run's

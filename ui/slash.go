@@ -98,6 +98,11 @@ func confirmationTitle(n int, why, hint string) string {
 
 const newTaskTitle = "Agent is ready. Type a new task."
 
+// waitingJobsTitle is the same prompt while jobs are still running: text typed
+// there steers a live agent rather than starting a new task, so calling it a
+// new task would misdescribe what the keystroke does.
+const waitingJobsTitle = "Agent is waiting on background jobs."
+
 // stuckTitle is the same AskNewTask prompt worded for the one case where the
 // agent is not ready but stalled: its tool calls kept failing, and the harness
 // stopped asking the model and started asking the human.

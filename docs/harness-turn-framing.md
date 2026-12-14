@@ -162,6 +162,10 @@ follows this note:
 `"Agent is ready. Type a new task."` (`ui/slash.go:70`) - prompt wording with its
 own test and README surface, not a turn-structure question.
 
+Superseded 2026-12-14 for one case: with jobs still running the prompt says
+`waitingJobsTitle`, because text typed there steers rather than starts a task
+(`ui/interactive.go:OnSubmit`). The no-job copy is unchanged.
+
 Worth noting how the decisions land: mini's `instance_template` was a bare
 `{{.task}}`, so a **fresh** run already sent the human's words verbatim with no
 framing, and the narrated wrappers only ever applied to the turns that came after -
