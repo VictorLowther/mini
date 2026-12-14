@@ -2585,7 +2585,7 @@ func (v *guiView) showRunDone() {
 		// A subagent's tab ending must not close the tab its human is reading,
 		// which is the one place its report was just written.
 		if v.gui.sh.liveSessions() <= 1 {
-			v.gui.sh.app.Quit()
+			v.gui.sh.quit()
 		}
 	}
 	v.refreshStatus()

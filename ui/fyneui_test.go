@@ -623,7 +623,7 @@ func TestGUIRepeatedFailuresHandToTheUser(t *testing.T) {
 		t.Fatalf("the run ended instead of handing over\nmessages:\n%s", contentsOf(l.Messages()))
 	default:
 	}
-	if p.sh.quitting {
+	if p.sh.quitting.Load() {
 		t.Fatal("repeated tool call failures started to quit the program")
 	}
 	if title := p.PendingQuestion().Title; !strings.Contains(title, "repeated tool call failures") {

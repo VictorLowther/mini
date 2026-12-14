@@ -626,6 +626,28 @@ func TestGUIPausedSessionIsIdleOnlyOnceTheTurnEnds(t *testing.T) {
 	}
 }
 
+// TestQuitStopsPostingDuringShutdown is the race behind the exit crash: after
+// app.Quit drains Fyne's queue, fyne.Do runs a closure inline on the goroutine
+// that posted it. Every cancelled session posts its Ask cleanup at once, and
+// Fyne's Darwin scroller subscriber map has no lock. Nothing painted then
+// reaches the screen.
+func TestQuitStopsPostingDuringShutdown(t *testing.T) {
+	a := test.NewApp()
+	defer a.Quit()
+	sh := newShell(GUIOptions{App: a})
+
+	calls := 0
+	sh.post(func() { calls++ })
+	if calls != 1 {
+		t.Fatalf("post before quit was dropped: %d calls", calls)
+	}
+	sh.quitting.Store(true)
+	sh.post(func() { calls++ })
+	if calls != 1 {
+		t.Fatalf("post after quit ran %d times; it must not touch the canvas", calls)
+	}
+}
+
 // TestGUIQuitLeavesAnIdleWindowInOnePress is the consequence the maintainer asked
 // for: an idle session - run ended, or parked waiting for input - is at a clean
 // termination point, so quitting must not ask.
@@ -636,7 +658,7 @@ func TestGUIQuitLeavesAnIdleWindowInOnePress(t *testing.T) {
 		t.Fatal("setup: these sessions have nothing in flight")
 	}
 	a.sh.quit()
-	if !a.sh.quitting {
+	if !a.sh.quitting.Load() {
 		t.Error("quitting an idle window asked for a second press")
 	}
 }
@@ -650,7 +672,7 @@ func TestGUIQuitGuardsWorkInFlight(t *testing.T) {
 	b := openWithOptions(t, a, GUIOptions{TabLabel: "busy", Jobs: &busyJobs{live: 2}})
 
 	a.sh.quit()
-	if a.sh.quitting {
+	if a.sh.quitting.Load() {
 		t.Fatal("the window quit on the first press with a session working")
 	}
 	if len(a.sh.sessions) != 2 {
@@ -665,7 +687,7 @@ func TestGUIQuitGuardsWorkInFlight(t *testing.T) {
 	}
 
 	a.sh.quit()
-	if !a.sh.quitting {
+	if !a.sh.quitting.Load() {
 		t.Error("the second press did not leave")
 	}
 }

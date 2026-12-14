@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"fyne.io/fyne/v2"
@@ -197,7 +198,11 @@ type shell struct {
 
 	mu       sync.Mutex
 	thinking bool
-	quitting bool
+	// quitting is set before app.Quit, so the cleanups cancelled runs post are
+	// dropped instead of running inline on their own goroutines once Fyne has
+	// drained its dispatch queue (fyne's glfw runOnMainWithWait). Nothing painted
+	// after that reaches the screen.
+	quitting atomic.Bool
 }
 
 // newShell builds the window and its strip. The first session's GUI is added by
@@ -240,6 +245,15 @@ func newShell(o GUIOptions) *shell {
 		settingsForm:   o.SettingsSections,
 		resolveProject: o.ResolveProject,
 		reveal:         revealFile,
+	}
+	if o.Post == nil {
+		base := post
+		sh.post = func(fn func()) {
+			if sh.quitting.Load() {
+				return
+			}
+			base(fn)
+		}
 	}
 	sh.window = a.NewWindow("mini")
 	// Dropping an image file on the window is the GUI's user-driven input. The
@@ -956,11 +970,11 @@ func (sh *shell) quit() {
 		return
 	}
 	sh.mu.Lock()
-	if sh.quitting {
+	if sh.quitting.Load() {
 		sh.mu.Unlock()
 		return
 	}
-	sh.quitting = true
+	sh.quitting.Store(true)
 	sessions := append([]*GUI(nil), sh.sessions...)
 	sh.mu.Unlock()
 
