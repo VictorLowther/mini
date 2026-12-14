@@ -1245,6 +1245,45 @@ func (d *displayRecorder) get(id string) (int, bool) {
 	return v, ok
 }
 
+// TestGUITabOrderAndArrowsFollowTheVisibleStrip is the restart complaint: a
+// revealed child is appended to the strip but keeps its attach position, so a
+// write from sessions and arrow keys that walk sessions both disagree with the
+// tabs on screen.
+func TestGUITabOrderAndArrowsFollowTheVisibleStrip(t *testing.T) {
+	d := &displayRecorder{}
+	a := newTestWindow(t, "yolo", "alpha")
+	a.sh.display = d
+	a.sessionID = "sess-primary"
+	b := openWithOptions(t, a, GUIOptions{Kind: "subagent", TabLabel: "beta", SessionID: "sess-beta"})
+	c := openWithOptions(t, a, GUIOptions{Kind: "subagent", TabLabel: "gamma", SessionID: "sess-gamma"})
+	if got := len(a.sh.tabs.Items); got != 1 {
+		t.Fatalf("setup: %d tabs before reveal, want only the parent", got)
+	}
+	// Reveal in the reverse of attach order: the strip becomes alpha, gamma, beta.
+	a.sh.showAgentTab(c)
+	a.sh.showAgentTab(b)
+	a.sh.flushDisplayed()
+	for id, want := range map[string]int{"sess-primary": 1, "sess-gamma": 2, "sess-beta": 3} {
+		if got, ok := d.get(id); !ok || got != want {
+			t.Errorf("%s shown_order = %v (%v), want strip position %d", id, got, ok, want)
+		}
+	}
+
+	a.sh.selectTab(c)
+	a.sh.selectOffset(1)
+	if a.sh.selected() != b {
+		t.Errorf("+1 from gamma selected %v, want the tab to its right", a.sh.selected().label())
+	}
+	a.sh.selectOffset(1)
+	if a.sh.selected() != a {
+		t.Errorf("+1 from the last tab selected %v, want a wrap to alpha", a.sh.selected().label())
+	}
+	a.sh.selectOffset(-1)
+	if a.sh.selected() != b {
+		t.Errorf("-1 from alpha selected %v, want the last tab", a.sh.selected().label())
+	}
+}
+
 func TestGUITabStateIsRecordedAndCleared(t *testing.T) {
 	d := &displayRecorder{}
 	a := newTestWindow(t, "yolo", "alpha")

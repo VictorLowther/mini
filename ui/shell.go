@@ -618,15 +618,18 @@ func (sh *shell) forgetDisplayed(g *GUI) {
 }
 
 // placesNow is the strip as a write, taken on the canvas, where only the canvas may
-// read the tab order.
+// read the tab order. It walks the strip, not sessions: a revealed child is
+// appended to the strip while its attach order stays put, so writing the latter
+// would give the next launch a different order from the one just on screen.
 func (sh *shell) placesNow() []shownPlace {
-	places := make([]shownPlace, 0, len(sh.sessions))
+	places := make([]shownPlace, 0, len(sh.tabs.Items))
 	order := 0
-	for _, g := range sh.sessions {
-		// A hidden subagent is an open session but not a tab: putting it in the
-		// stored strip would give it a tab on the next launch, against the rule
-		// that children start behind the Agents tree.
-		if g.sessionID == "" || !g.shown {
+	for _, item := range sh.tabs.Items {
+		g := sh.sessionOf(item)
+		// A pane has no session, and a hidden subagent has no tab. Neither belongs
+		// in the stored strip: giving a child a position would open a tab for it
+		// on the next launch, against the rule that children start in Agents.
+		if g == nil || g.sessionID == "" || !g.shown {
 			continue
 		}
 		order++
@@ -2085,18 +2088,27 @@ func (sh *shell) reportRestore(name string, err error) {
 	})
 }
 
-// selectOffset moves the strip by d tabs and wraps, so ⌥→ and ⌥← cycle instead of
-// dead-ending at the last tab.
+// selectOffset steps through the visible tabs by d and wraps, so ⌥→ and ⌥← cycle
+// instead of dead-ending. It walks the strip, not sessions: a child revealed later
+// sits at the end of sessions but not of the strip, and navigating attach order
+// makes the keys disagree with what is on screen.
 func (sh *shell) selectOffset(d int) {
-	n := len(sh.sessions)
+	items := sh.tabs.Items
+	n := len(items)
 	if n < 2 {
 		return
 	}
-	i := slices.Index(sh.sessions, sh.selected())
+	i := slices.Index(items, sh.tabs.Selected())
 	if i < 0 {
 		i = 0
 	}
-	sh.selectTab(sh.sessions[(i+d+n)%n])
+	for range n {
+		i = (i + d + n) % n
+		if g := sh.sessionOf(items[i]); g != nil && g.shown {
+			sh.selectTab(g)
+			return
+		}
+	}
 }
 
 // modeMenu is the menu face of agent's three modes, in the order they appear and
