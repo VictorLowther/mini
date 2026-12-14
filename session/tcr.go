@@ -17,9 +17,13 @@ import (
 // extra["tcr_path"]).
 func (s *Session) tcrDir() string { return filepath.Join(s.store.tcrBase, s.ID.String()) }
 
-func (s *Session) tcrPath(tcno int) string {
-	return filepath.Join(s.tcrDir(), fmt.Sprintf("%d.log", tcno))
+// tcrPathFor is the one spelling of a result-file path, shared by a session's
+// own calls and by history hits that name another session's call.
+func (s *Store) tcrPathFor(sessionID string, tcno int64) string {
+	return filepath.Join(s.tcrBase, sessionID, fmt.Sprintf("%d.log", tcno))
 }
+
+func (s *Session) tcrPath(tcno int) string { return s.store.tcrPathFor(s.ID.String(), int64(tcno)) }
 
 // StoreMedia records an image that is already on disk and returns the reference
 // the message's extra map carries. It symlinks rather than copies: the file a

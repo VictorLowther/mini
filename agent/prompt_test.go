@@ -277,18 +277,20 @@ func TestPromptListingFollowsTheToolSet(t *testing.T) {
 	if strings.Contains(top, "<no value>") || strings.Contains(top, "{{") {
 		t.Error("template debris leaked into the rendered prompt")
 	}
-	for _, want := range []string{"`agent`", "`job_send`", "`read`"} {
+	for _, want := range []string{"`agent`", "`job_send`", "`read`", "`history`"} {
 		if !strings.Contains(top, want) {
 			t.Errorf("the top-level prompt does not list %s, which it was given", want)
 		}
 	}
-	// `agent` is the ONLY tool withheld from a subagent (docs/read-tool-survey.md
-	// §8, item 4), so it is the only name the subagent's prose must not carry.
+	// `agent` and `history` are the two stated exceptions to a subagent's tool
+	// set: spawning children, and reading a parent's in-progress transcript.
 	// `job_send` used to be withheld with it, on the argument that a subagent can
 	// create no agent-kind job; that is the ruling the general exception replaces,
 	// and the assertion pins the replacement so the pair cannot drift back.
-	if strings.Contains(sub, "`agent`") {
-		t.Error("the subagent prompt names `agent`, the one tool it is not given")
+	for _, withheld := range []string{"`agent`", "`history`"} {
+		if strings.Contains(sub, withheld) {
+			t.Errorf("the subagent prompt names %s, which it is not given", withheld)
+		}
 	}
 	for _, want := range []string{"`job_send`", "`read`", "`bash`"} {
 		if !strings.Contains(sub, want) {

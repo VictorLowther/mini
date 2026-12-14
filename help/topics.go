@@ -246,6 +246,7 @@ mini gives the model these, and no file-editing verbs:
   agent       delegate one task to a subagent, then wait for its report
   job_send    deliver a message to a running or finished job, to steer it
   ledger      keep the session's map: the route, what was ruled out, whose move it is
+  history     search past sessions, or read a verbatim window of turns from one
 
 The count is not written down on purpose: this list is checked word by word against
 the advertised set by a test, and a number that was true when it was typed is the

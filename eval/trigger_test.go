@@ -24,7 +24,8 @@ import (
 	"testing"
 
 	"github.com/VictorLowther/mini/session"
-	_ "github.com/ncruces/go-sqlite3/driver" // registers the "sqlite3" dialect
+	"github.com/ncruces/go-sqlite3/driver" // registers the "sqlite3" dialect
+	"github.com/ncruces/go-sqlite3/ext/fts5"
 	"uuid"
 )
 
@@ -57,7 +58,7 @@ func newHarness(t *testing.T) *harness {
 	if err != nil {
 		t.Fatalf("session.Open: %v", err)
 	}
-	db, err := sql.Open("sqlite3", filepath.Join(dir, "sessions.db"))
+	db, err := driver.Open(filepath.Join(dir, "sessions.db"), fts5.Register)
 	if err != nil {
 		t.Fatalf("sql.Open: %v", err)
 	}

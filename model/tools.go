@@ -59,11 +59,14 @@ func TopLevelTools() ToolSet {
 		Tool{Name: ToolAgent, Brief: "delegate one task to a subagent, then wait for its report", Schema: AGENT_TOOL},
 		Tool{Name: ToolJobSend, Brief: "send text to one of your jobs, running or finished, to steer it", Schema: JOB_SEND_TOOL},
 		Tool{Name: ToolLedger, Brief: "keep the session's map: the route to the goal, what was ruled out, whose move it is", Schema: LEDGER_TOOL, SelfContained: true},
+		Tool{Name: ToolHistory, Brief: "search past sessions, or read a verbatim window of turns from one", Schema: HISTORY_TOOL, SelfContained: true},
 	}
 }
 
 // SubagentTools is what a session spawned by another session is offered: every
-// tool a top-level session has except the one that lets it have children.
+// tool a top-level session has except the two stated here: `agent`, which
+// lets it have children, and `history`, which would let it read its parent's
+// in-progress transcript. Both exceptions are stated, not inferred.
 //
 // Dropping the spawn tool is the ruling (§5.6) - a subagent that cannot see the
 // capability cannot reach for it, and there is no refusal for it to retry past.
@@ -90,7 +93,7 @@ func TopLevelTools() ToolSet {
 func SubagentTools() ToolSet {
 	set := ToolSet{}
 	for _, t := range TopLevelTools() {
-		if t.Name == ToolAgent {
+		if t.Name == ToolAgent || t.Name == ToolHistory {
 			continue
 		}
 		set = append(set, t)

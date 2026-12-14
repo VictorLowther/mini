@@ -11,6 +11,7 @@
 package session
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -23,7 +24,8 @@ import (
 
 	"uuid"
 
-	_ "github.com/ncruces/go-sqlite3/driver" // registers the "sqlite3" dialect
+	"github.com/ncruces/go-sqlite3/driver" // registers the "sqlite3" dialect
+	"github.com/ncruces/go-sqlite3/ext/fts5"
 )
 
 // Store is one open session database.
@@ -196,7 +198,7 @@ CREATE TABLE IF NOT EXISTS turns (
 	created_at   INTEGER NOT NULL,
 	PRIMARY KEY (session_id, seq),
 	FOREIGN KEY (session_id) REFERENCES sessions (id) ON DELETE CASCADE
-) WITHOUT ROWID;
+);
 
 CREATE TABLE IF NOT EXISTS tool_calls (
 	session_id     TEXT    NOT NULL,
@@ -220,7 +222,7 @@ CREATE TABLE IF NOT EXISTS tool_calls (
 	FOREIGN KEY (session_id) REFERENCES sessions (id) ON DELETE CASCADE,
 	FOREIGN KEY (session_id, turn) REFERENCES turns (session_id, seq) ON DELETE CASCADE,
 	FOREIGN KEY (session_id, result_turn) REFERENCES turns (session_id, seq) ON DELETE CASCADE
-) WITHOUT ROWID;
+);
 
 CREATE TABLE IF NOT EXISTS jobs (
 	id           TEXT    NOT NULL,
@@ -248,7 +250,7 @@ CREATE TABLE IF NOT EXISTS jobs (
 	-- UNIQUE constraint failed on the second session to background anything.
 	PRIMARY KEY (session_id, id),
 	FOREIGN KEY (session_id) REFERENCES sessions (id) ON DELETE CASCADE
-) WITHOUT ROWID;
+);
 CREATE INDEX IF NOT EXISTS idx_jobs_session_started ON jobs (session_id, started_at DESC, id);
 CREATE INDEX IF NOT EXISTS idx_jobs_parent ON jobs (parent_id);
 
@@ -372,7 +374,7 @@ func Open(path, tcrBase string) (*Store, error) {
 			"&_pragma=foreign_keys(1)",
 	}
 	dsn := u.String()
-	db, err := sql.Open("sqlite3", dsn)
+	db, err := driver.Open(dsn, fts5.Register)
 	if err != nil {
 		return nil, fmt.Errorf("session store: open: %w", err)
 	}
@@ -428,8 +430,25 @@ func Open(path, tcrBase string) (*Store, error) {
 	// second ALTER then failed with "duplicate column name". The write lock is
 	// taken before any check, so the second opener sees the first's committed
 	// shape and adds nothing.
-	tx, err := db.Begin()
+	// The rowid rebuild has to switch FK enforcement off on the connection that
+	// owns the migration transaction: PRAGMA foreign_keys is a no-op inside a
+	// transaction, and PRAGMA defer_foreign_keys does not stop the cascade that
+	// DROP TABLE turns would otherwise perform on tool_calls. Pin one connection
+	// for the whole window so the setting and the transaction belong together.
+	ctx := context.Background()
+	conn, err := db.Conn(ctx)
 	if err != nil {
+		db.Close()
+		return nil, fmt.Errorf("session store: pin migration connection: %w", err)
+	}
+	if _, err := conn.ExecContext(ctx, `PRAGMA foreign_keys=OFF`); err != nil {
+		conn.Close()
+		db.Close()
+		return nil, fmt.Errorf("session store: disable foreign keys for migration: %w", err)
+	}
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		conn.Close()
 		db.Close()
 		return nil, fmt.Errorf("session store: begin migration: %w", err)
 	}
@@ -438,13 +457,26 @@ func Open(path, tcrBase string) (*Store, error) {
 	}
 	if err := migrateSchema(tx); err != nil {
 		tx.Rollback()
+		conn.Close()
 		db.Close()
 		return nil, err
 	}
 	if err := tx.Commit(); err != nil {
+		conn.Close()
 		db.Close()
 		return nil, fmt.Errorf("session store: commit migration: %w", err)
 	}
+	if _, err := conn.ExecContext(ctx, `PRAGMA foreign_keys=ON`); err != nil {
+		conn.Close()
+		db.Close()
+		return nil, fmt.Errorf("session store: restore foreign keys: %w", err)
+	}
+	if err := checkForeignKeys(ctx, conn); err != nil {
+		conn.Close()
+		db.Close()
+		return nil, err
+	}
+	conn.Close()
 	// A reader is what makes SQLite map the -shm sidecar, so the mode sweep is not
 	// complete until one has run; counting the settings table is the cheapest read
 	// that touches what every start needs anyway. Without this the database is 0600
@@ -477,6 +509,14 @@ func migrateSchema(db sqlRunner) error {
 	if _, err := db.Exec(schema); err != nil {
 		return fmt.Errorf("session store: migrate: %w", err)
 	}
+	if err := migrateRowIDs(db); err != nil {
+		return err
+	}
+	// Rebuild dropped each table's indexes with the table. The schema const is
+	// idempotent, so running it again restores them from the one spelling.
+	if _, err := db.Exec(schema); err != nil {
+		return fmt.Errorf("session store: migrate: %w", err)
+	}
 	if err := migrateSessionLineage(db); err != nil {
 		return err
 	}
@@ -486,7 +526,10 @@ func migrateSchema(db sqlRunner) error {
 	if err := migrateSessionLedger(db); err != nil {
 		return err
 	}
-	return migrateSessionPromptVersion(db)
+	if err := migrateSessionPromptVersion(db); err != nil {
+		return err
+	}
+	return ensureSearchIndex(db)
 }
 
 // migrateJobKeys rebuilds the job tables when they were created with an

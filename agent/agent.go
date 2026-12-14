@@ -3142,6 +3142,8 @@ func (l *Loop) runCall(ctx context.Context, action model.Action, tc model.ToolCa
 		run.res = l.readObservation(action)
 	case model.ToolLedger:
 		run.res = l.ledgerObservation(action)
+	case model.ToolHistory:
+		run.res = l.historyObservation(action)
 	default:
 		run.res, run.detached, run.err = l.runCommand(ctx, action, tc, sink)
 	}

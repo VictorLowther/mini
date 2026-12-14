@@ -306,12 +306,15 @@ func TestToolSetRenderingsAgree(t *testing.T) {
 		t.Error("a subagent was offered the spawn tool")
 	}
 	for _, tool := range TopLevelTools() {
-		if tool.Name == ToolAgent {
-			continue
+		if tool.Name == ToolAgent || tool.Name == ToolHistory {
+			continue // the two stated exceptions to the one-value rule
 		}
 		if !SubagentTools().Has(tool.Name) {
-			t.Errorf("a subagent is missing %q, which is not the spawn tool", tool.Name)
+			t.Errorf("a subagent is missing %q, which is not a stated exception", tool.Name)
 		}
+	}
+	if SubagentTools().Has(ToolHistory) {
+		t.Error("a subagent was offered history, and could read its parent's live transcript")
 	}
 	// `job_send` is the case the old rule removed, so it is named explicitly:
 	// a subagent is offered it today even though it can create no agent-kind job,
