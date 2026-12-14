@@ -1032,9 +1032,10 @@ func (v *guiView) noteLocalTransient(text string) {
 
 // retireTransient removes the one transient note, if it is still there. Appends
 // only ever add at the end, so the recorded index stays valid until this runs;
-// removing a row from the middle does shift every later index, which is why it
-// goes through rebuildAll rather than a plain repaint, and why the slot is cleared
-// first - a second keystroke must not evict somebody else's card.
+// removing a row from the middle shifts every later index, and the slot is cleared
+// first so a second keystroke cannot evict somebody else's card. The surviving
+// cards keep their measured heights: rebuilding them from estimates would put
+// follow() short of the real tail, which is where a resumed session used to land.
 func (v *guiView) retireTransient() {
 	i := v.transient
 	v.transient = -1
@@ -1055,7 +1056,21 @@ func (v *guiView) retireTransient() {
 			delete(v.expanded, k)
 		}
 	}
-	v.rebuildAll()
+	kept := v.winRows[:0]
+	for _, row := range v.winRows {
+		switch {
+		case row.idx == i:
+			v.body.Remove(row.c)
+		case row.idx > i:
+			row.idx--
+			kept = append(kept, row)
+		default:
+			kept = append(kept, row)
+		}
+	}
+	v.winRows = kept
+	v.winFirst, v.winLast = -1, -1 // defeat setWindow's no-change shortcut
+	v.afterContentChange()
 }
 
 // atBottom reports whether the transcript is showing its newest row.

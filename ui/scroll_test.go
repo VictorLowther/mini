@@ -164,3 +164,43 @@ func TestGUIJobCardTickUpdatesInPlace(t *testing.T) {
 		t.Errorf("the new lines never reached the card:\n%s", got)
 	}
 }
+
+// TestGUIResumeBannerRetirementKeepsTheTailInView is the restart complaint: the
+// first keystroke retires the resume banner, and that must not throw away the
+// measured card heights the tail is positioned by.
+func TestGUIResumeBannerRetirementKeepsTheTailInView(t *testing.T) {
+	a := newTestWindow(t, "yolo", "alpha")
+	v := a.v
+	laidOut(t, a, 420, 320)
+	fillWithCards(t, v, 24)
+	// Real cards are taller than their estimates. Model the measurement pass,
+	// then follow the measured bottom the way a restored session does.
+	for i := range v.blockH {
+		v.blockH[i] += 40
+	}
+	v.afterContentChange()
+	if !v.atBottom() {
+		t.Fatal("setup: not at the measured bottom")
+	}
+	v.noteLocalTransient("resumed session 01hx (24 turns)")
+	v.follow()
+	if !v.atBottom() {
+		t.Fatal("setup: the banner moved the view off the tail")
+	}
+	v.retireTransient()
+	if !v.atBottom() {
+		t.Errorf("retiring the banner left the view at %v of %v (viewport %v)",
+			v.scroll.Offset.Y, v.body.MinSize().Height, v.scroll.Size().Height)
+	}
+
+	// A reader who scrolls back is not dragged to the tail by a later banner.
+	v.noteLocalTransient("second resume note")
+	v.follow()
+	v.scroll.Offset.Y -= 140
+	v.scroll.OnScrolled(v.scroll.Offset)
+	up := v.scroll.Offset.Y
+	v.retireTransient()
+	if v.scroll.Offset.Y != up {
+		t.Errorf("retiring a banner dragged a scrolled-back reader from %v to %v", up, v.scroll.Offset.Y)
+	}
+}
