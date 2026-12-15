@@ -337,9 +337,9 @@ func TestContextTokensReadsIntegerUsage(t *testing.T) {
 	}
 }
 
-// TestUncachedPromptTokens is the single definition now feeding both the price and
+// TestUsageUncachedPrompt is the single definition now feeding both the price and
 // the per-step count on a card, so its edges are worth pinning one at a time.
-func TestUncachedPromptTokens(t *testing.T) {
+func TestUsageUncachedPrompt(t *testing.T) {
 	for _, tt := range []struct {
 		name  string
 		usage map[string]any
@@ -376,8 +376,8 @@ func TestUncachedPromptTokens(t *testing.T) {
 		{"nil usage", nil, 0},
 		{"empty usage", map[string]any{}, 0},
 	} {
-		if got := UncachedPromptTokens(tt.usage); got != tt.want {
-			t.Errorf("%s: UncachedPromptTokens = %d, want %d", tt.name, got, tt.want)
+		if got := UsageFrom(tt.usage).UncachedPrompt(); got != tt.want {
+			t.Errorf("%s: UncachedPrompt = %d, want %d", tt.name, got, tt.want)
 		}
 	}
 }

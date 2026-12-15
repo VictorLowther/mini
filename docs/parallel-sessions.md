@@ -2981,7 +2981,7 @@ new tokens a turn**, and the run's summed new input is 9.7M against 816M of summ
 ("0 when cold"), so a cold call showing its whole prompt is the right answer rather than
 an overcount, and a provider that omits the details block is reporting no known reuse.
 
-`model.UncachedPromptTokens` is now the single definition of that subtraction, used by
+`model.Usage.UncachedPrompt` in `model/usage.go` (formerly `model.UncachedPromptTokens`) is now the single definition of that subtraction, used by
 `Sushi.cost`, by the loop's running total, and by the card - so the `in:` on a card and
 the `in` money beside it are one quantity by construction, which they were not when the
 card counted cached tokens and the price did not. A half the server did not report is
@@ -3060,7 +3060,7 @@ twenty times its context. Print mode reads the same usage object through the sam
 helper, so no front end can show a per-turn input figure that its own bill disagrees
 with. `TestRunStatsTotals` pins the footer's wording, the absence of a
 split when pricing is unknown, and that `money` cannot render a non-zero charge as
-zero. `TestUncachedPromptTokens` pins the subtraction's edges - warm step, cold call,
+zero. `TestUsageUncachedPrompt` pins the subtraction's edges - warm step, cold call,
 missing details block, integer counts, the clamp when cached exceeds prompt, nil usage -
 because three callers now depend on one answer. `TestCardInputIsTheStepsNewTokens`
 asserts a 36k-token request with a 35,751-token cache renders `in: 249`, and that its

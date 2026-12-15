@@ -253,75 +253,16 @@ func ContextTokens(proj []Message) (tokens int, reported bool) {
 		if roleOf(m) != "assistant" {
 			continue
 		}
-		if u := UsageOf(m); u != nil {
-			if tt := num(u["total_tokens"]); tt > 0 {
-				anchor = i
-				tokens = int(tt)
-				reported = true
-			}
+		if u, ok := UsageOf(m); ok && u.TotalTokens > 0 {
+			anchor = i
+			tokens = u.TotalTokens
+			reported = true
 		}
 	}
 	for i := anchor + 1; i < len(proj); i++ {
 		tokens += EstimateMessageTokens(proj[i])
 	}
 	return
-}
-
-// UncachedPromptTokens is the input one request actually required: the prompt it
-// was sent, minus the prefix the server served from KV cache.
-//
-// prompt_tokens is a per-request figure - every call re-sends the whole projected
-// conversation - so it is the size of the context, not the size of the step. The
-// difference between it and cached_tokens is what the call had to read that it had
-// not read before, and that is the number worth showing per step and worth pricing:
-// it is exactly what sushi's own prefill rate divides by (generate.zig
-// prefillTokensPerSec: "the tokens actually pushed through the model (prompt minus
-// the prefix served from KV cache)"), and on a live 36k-token session it runs 249
-// to 300 per step while the prompt grows by the same amount every turn.
-//
-// The clamp is sushi's rule, not defensive padding: a provider may report cached
-// against a differently counted prompt, and a negative step would print as a
-// subtraction nobody could explain. A usage object with no prompt_tokens_details
-// reports the whole prompt, because no reported cache means nothing was known to
-// have been reused - a cold call's input really is its entire context.
-//
-// This is the single definition. The price a turn costs and the number on its card
-// both come through here, so the money and the token count beside it cannot drift
-// apart into two answers to one question.
-func UncachedPromptTokens(usage map[string]any) int {
-	if usage == nil {
-		return 0
-	}
-	prompt := num(usage["prompt_tokens"])
-	cached := 0.0
-	if d, ok := usage["prompt_tokens_details"].(map[string]any); ok {
-		cached = num(d["cached_tokens"])
-	}
-	if cached > prompt {
-		return 0
-	}
-	return int(prompt - cached)
-}
-
-// UsageOf digs the usage object out of a live or replayed assistant turn. It tries
-// the response's own usage first and the folded model_stats second, because a turn
-// that just arrived and a turn read back out of the store do not carry it in the same
-// place -- and any reader that checks only one of the two silently reports zero for
-// the other. The loop's resume seeding is the caller that cares most.
-func UsageOf(m Message) map[string]any {
-	extra, _ := m["extra"].(map[string]any)
-	if extra == nil {
-		return nil
-	}
-	if resp, _ := extra["response"].(map[string]any); resp != nil {
-		if u, _ := resp["usage"].(map[string]any); u != nil {
-			return u
-		}
-	}
-	if u, _ := extra["model_stats"].(map[string]any); u != nil {
-		return u
-	}
-	return nil
 }
 
 // ------------------------------------------------------------ overflow ----

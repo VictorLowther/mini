@@ -239,7 +239,7 @@ func (s *Sushi) Query(ctx context.Context, msgs []Message, h *Handler) (Message,
 	if err != nil {
 		return nil, err
 	}
-	cost, costIn, costOut := s.cost(stream.usage)
+	cost, costIn, costOut := s.cost(UsageFrom(stream.usage))
 	GLOBAL_STATS.Add(cost, stream.totalTokens())
 	msg := stream.assistant()
 	extra := Extra(msg)
@@ -554,15 +554,15 @@ func errorFields(v any) (message, errType, code string) {
 //
 // The total is returned as the sum of the two terms, so the three numbers the
 // footer prints cannot disagree with each other.
-func (s *Sushi) cost(usage map[string]any) (total, inCost, outCost float64) {
-	if s.Pricing == nil || usage == nil {
+func (s *Sushi) cost(u Usage) (total, inCost, outCost float64) {
+	if s.Pricing == nil {
 		return 0, 0, 0
 	}
 	// The input term is priced on the same count the card prints
-	// (UncachedPromptTokens): cached prompt tokens are not paid for twice, and
+	// (Usage.UncachedPrompt): cached prompt tokens are not paid for twice, and
 	// the money the human sees has to be the money the limit sees.
-	inCost = float64(UncachedPromptTokens(usage)) * s.Pricing.InputPerMtok / 1e6
-	outCost = num(usage["completion_tokens"]) * s.Pricing.OutputPerMtok / 1e6
+	inCost = float64(u.UncachedPrompt()) * s.Pricing.InputPerMtok / 1e6
+	outCost = float64(u.CompletionTokens) * s.Pricing.OutputPerMtok / 1e6
 	return inCost + outCost, inCost, outCost
 }
 

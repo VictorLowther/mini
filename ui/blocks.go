@@ -306,9 +306,10 @@ func messageBlock(m model.Message, header string, clearStream func(), jobs JobRe
 			// call reports cached 0, and then every prompt token really was read -
 			// the right answer, not a bug.
 			if u, ok := extra["model_stats"].(map[string]any); ok {
-				b.stats.In = model.UncachedPromptTokens(u)
-				b.stats.Out = asIntDefault(u["completion_tokens"])
-				b.stats.Tokens = asIntDefault(u["total_tokens"])
+				stats := model.UsageFrom(u)
+				b.stats.In = stats.UncachedPrompt()
+				b.stats.Out = stats.CompletionTokens
+				b.stats.Tokens = stats.TotalTokens
 			}
 		}
 	case "tool", "user":
@@ -361,13 +362,13 @@ func messageBlock(m model.Message, header string, clearStream func(), jobs JobRe
 // compactionTitle is the compaction card's header: what it traded, and which
 // model wrote the summary.
 func compactionTitle(extra map[string]any) string {
-	before := asIntDefault(extra["tokens_before"])
-	after := asIntDefault(extra["tokens_after"])
+	before := asIntDefault(extra[model.ExtraTokensBefore])
+	after := asIntDefault(extra[model.ExtraTokensAfter])
 	title := "context compacted"
 	if before > 0 && after > 0 {
 		title = fmt.Sprintf("context compacted · %dk → %dk tok", before/1000, after/1000)
 	}
-	if via, _ := extra["compaction_model"].(string); via != "" {
+	if via, _ := extra[model.ExtraCompactionModel].(string); via != "" {
 		title += " · " + via
 	}
 	return title

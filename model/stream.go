@@ -261,7 +261,7 @@ func (st *stream) totalTokens() int {
 	if st.usage == nil {
 		return 0
 	}
-	return int(num(st.usage["total_tokens"]))
+	return UsageFrom(st.usage).TotalTokens
 }
 
 func nullable(s string) any {

@@ -580,11 +580,11 @@ func (l *Loop) rememberStoredProgress(msgs []model.Message) {
 		// its usage under response, and the live loop folds it from model_stats.
 		// Reading one of the two would make the restored footer quietly zero for
 		// transcripts that do have the numbers.
-		if usage := model.UsageOf(m); usage != nil {
-			l.tokensIn += model.UncachedPromptTokens(usage)
-			l.tokensOut += int(config.Float(usage, "completion_tokens", 0))
-			if prompt := int(config.Float(usage, "prompt_tokens", 0)); prompt > 0 {
-				ctxTokens, ctxReported = prompt, true
+		if usage, ok := model.UsageOf(m); ok {
+			l.tokensIn += usage.UncachedPrompt()
+			l.tokensOut += usage.CompletionTokens
+			if usage.PromptTokens > 0 {
+				ctxTokens, ctxReported = usage.PromptTokens, true
 			}
 		}
 		// The last call's speed is genuinely that call's own, and the newest
@@ -1858,7 +1858,7 @@ type Snapshot struct {
 	CostIn  float64
 	CostOut float64
 	// TokensIn is what the run made the model read: each call's prompt minus the
-	// prefix that call served from KV cache (model.UncachedPromptTokens), summed.
+	// prefix that call served from KV cache (model.Usage.UncachedPrompt), summed.
 	// prompt_tokens itself cannot be summed and called input - every call re-sends
 	// the whole projected context, so across a 40-step loop that total is about
 	// twenty times the ctx figure beside it - but the uncached suffix of each call
@@ -2792,9 +2792,9 @@ func (l *Loop) recordCostSplit(extra map[string]any) {
 	// than its whole prompt, for the reason on Snapshot.TokensIn - and because it
 	// is the same count cost_in is priced from, these two totals always describe one
 	// quantity rather than agreeing by luck.
-	usage, _ := extra["model_stats"].(map[string]any)
-	l.tokensIn += model.UncachedPromptTokens(usage)
-	l.tokensOut += int(config.Float(usage, "completion_tokens", 0))
+	u := model.UsageFrom(extra["model_stats"])
+	l.tokensIn += u.UncachedPrompt()
+	l.tokensOut += u.CompletionTokens
 }
 
 // progressOf lifts the numbers a UI wants out of the run and one model reply, so

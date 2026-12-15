@@ -693,7 +693,7 @@ more than they rule in.
    array nor the instructions mention it.* A tool is **one prefill, not a per-turn
    cost**: `model/sushi.go:requestBody` sends the same `tools` array on every call,
    byte-static for the life of the session, so the server serves it from the KV cache.
-   `model/compaction.go:UncachedPromptTokens` measures the difference — 249 to 300
+   `model/usage.go:Usage.UncachedPrompt` measures the difference — 249 to 300
    tokens per step on a live 36k-token prompt while that prompt grows every turn —
    and `model/sushi.go:cost` prices only that count, because cached tokens are not
    paid twice. §1.4 records the same property in qwen-code's byte-static tools block.
