@@ -152,7 +152,7 @@ one.
 ## 4. The tool
 
 One new tool, `history` (name open for review), declared as `HISTORY_TOOL` in
-`model/model.go` beside `READ_TOOL` and added to `model.TopLevelTools()` in
+`model/tool_history.go` beside `model/tool_read.go` and added to `model.TopLevelTools()` in
 `model/tools.go`. Following the convention there, its description carries the
 parts of the contract a parameter name cannot: that it searches past sessions
 including this one, that queries are FTS5 expressions and identifiers need
@@ -292,9 +292,9 @@ is a change to the "every tool except `agent`" rule in `AGENTS.md`, the comment 
   session tests for the rebuild preserving tool calls, search, window and
   in-place reindex; `eval/trigger_test.go` now registers FTS5 on its own
   connection, because inserting a turn fires the index trigger.
-- `model/model.go` (`HISTORY_TOOL`), `model/tools.go` (`TopLevelTools` and the
+- `model/tool_history.go` (`HISTORY_TOOL`), `model/tools.go` (`TopLevelTools` and the
   stated `SubagentTools` exception).
-- `agent/agent.go` (one dispatch case), new `agent/history.go`;
+- `agent/tools.go` (one registry entry), new `agent/history.go`;
   `agent/prompt_test.go` for listing parity, output bounds and the child tool set.
 - `help/topics.go` for the tool list, in the same commit as the code.
 - `AGENTS.md` for the subagent exception.

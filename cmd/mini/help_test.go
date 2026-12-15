@@ -100,23 +100,23 @@ func TestModesTopicNamesEveryMode(t *testing.T) {
 // syllable can satisfy is not an invariant, and the tools topic is exactly the
 // prose a human trusts. Requiring an indented "<name>  <brief>" line also matches
 // the topic's actual shape, so discussing a tool in prose no longer counts as
-// documenting it.
+// documenting it. The text has to be the exact shipped brief, not just any
+// words after the name: the brief is what the model reads on every turn.
 func TestToolsTopicNamesEveryTool(t *testing.T) {
 	got := help.Body("tools")
 	for _, tl := range model.TopLevelTools() {
-		if !listedTool(got, tl.Name) {
-			t.Errorf("tool %q is advertised to the model but has no entry in the tools topic", tl.Name)
+		if !listedTool(got, tl.Name, tl.Brief) {
+			t.Errorf("tool %q brief %q is not in the tools topic", tl.Name, tl.Brief)
 		}
 	}
 }
 
-// listedTool reports whether body has a listing line that starts with the tool
-// name followed by whitespace and some text -- the shape the tools topic uses for
-// every entry.
-func listedTool(body, name string) bool {
+// listedTool reports whether body has a listing line whose name and brief are
+// exactly the shipped ones.
+func listedTool(body, name, brief string) bool {
 	for _, line := range strings.Split(body, "\n") {
 		field, rest, ok := strings.Cut(strings.TrimLeft(line, " \t"), " ")
-		if !ok || field != name || strings.TrimSpace(rest) == "" {
+		if !ok || field != name || strings.TrimSpace(rest) != brief {
 			continue
 		}
 		return true

@@ -1,8 +1,10 @@
 package agent
 
 import (
+	"context"
 	"fmt"
 	"hash/fnv"
+	"io"
 	"path/filepath"
 	"sync"
 	"time"
@@ -324,4 +326,8 @@ func (l *Loop) noteSkillUse(path string) {
 	if err := su.RecordSkillUse(sk.Dir, sk.Name, sk.Origin, time.Now()); err != nil {
 		l.logger().Warn("could not record the use of a skill", "skill", sk.Name, "err", err)
 	}
+}
+
+func runRead(l *Loop, _ context.Context, action model.Action, _ model.ToolCall, _ io.Writer) callRun {
+	return callRun{res: l.readObservation(action)}
 }

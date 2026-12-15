@@ -147,3 +147,21 @@ func TestAgentToolAdvertisesWorkdir(t *testing.T) {
 		t.Errorf("the agent argument shape %q lacks workdir", shape)
 	}
 }
+
+// A tool's spec is now the only place its name, brief, schema and call-time
+// behaviour are declared. A new tool that fills only three of those would still
+// build and would still be advertised, so the gap needs a test.
+func TestToolSpecsAreComplete(t *testing.T) {
+	for _, spec := range TopLevelTools() {
+		fn, _ := spec.Schema["function"].(map[string]any)
+		if name, _ := fn["name"].(string); name != spec.Name {
+			t.Errorf("tool %q schema names itself %q", spec.Name, name)
+		}
+		if strings.TrimSpace(spec.Brief) == "" {
+			t.Errorf("tool %q has no prompt brief", spec.Name)
+		}
+		if spec.Command == nil {
+			t.Errorf("tool %q has no display spelling", spec.Name)
+		}
+	}
+}

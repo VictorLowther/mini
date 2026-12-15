@@ -112,46 +112,13 @@ func parseToolCallActions(toolCalls []map[string]any, errTemplate string, allowe
 		if !named {
 			name = ToolBash
 		}
-		// Membership in the advertised set rather than a hardcoded list. The
-		// per-tool argument checks below stay keyed on name, because those are
-		// about what a given tool needs, not about what this session was offered.
+		// Membership in the advertised set rather than a hardcoded list.
 		if !allowed.accepts(name) {
 			errMsgs = append(errMsgs, unknownToolHint(allowed, name))
 		}
-		if name == ToolBash {
-			if _, ok := args["command"]; !ok {
-				// The unnamed case says so rather than accusing the model of
-				// misusing a tool it never picked. The default to bash stays
-				// exactly where it was: this is about the sentence, not the
-				// ruling.
-				msg := "Missing 'command' argument in bash tool call."
-				if !named {
-					msg = "The tool call carried no function name, and the bash default needs a 'command'."
-				}
-				errMsgs = append(errMsgs, msg)
-			}
-		}
-		if name == ToolJobKill {
-			// "kill it" with no target is not a request the harness can guess
-			// at: all: true ends every job in the session, so it has to be the
-			// model's own word, and an id it actually read from jobs.
-			if id, _ := args["id"].(string); strings.TrimSpace(id) == "" && !optionalBool(args["all"]) {
-				errMsgs = append(errMsgs, "job_kill needs an 'id' (from the jobs tool) or all: true.")
-			}
-		}
-		if name == ToolLedger {
-			// The map is full-replace, so an `items`-less call is not a no-op:
-			// treated as an empty route it would silently erase the map the
-			// session is standing on. Requiring the key is the one hard rule
-			// here, with one deliberate exception: an empty object is the
-			// reset gesture, said rather than implied by a forgotten key.
-			// Every *value* inside a real call is coerced instead (see
-			// Ledger.Coerce), because a bad status is not worth losing the
-			// route over.
-			if _, ok := args["items"]; !ok && len(args) != 0 {
-				errMsgs = append(errMsgs,
-					"ledger needs an 'items' array holding the whole route, every call; send {} to reset the map.")
-			}
+		// The checks live with each tool's schema in its tool_*.go file.
+		if spec, ok := specFor(name); ok && spec.Validate != nil {
+			errMsgs = append(errMsgs, spec.Validate(args, named)...)
 		}
 		if len(errMsgs) > 0 {
 			// One shape per rejected call, not one per complaint: a call with
@@ -164,41 +131,20 @@ func parseToolCallActions(toolCalls []map[string]any, errTemplate string, allowe
 			return nil, formatError(errTemplate, strings.Join(errMsgs, " "), true, ctx)
 		}
 		action := Action{Tool: name, ToolCallID: id, Args: args}
-		switch name {
-		case ToolBash:
-			// A non-string command survives as its JSON spelling, like Python
-			// passing the value straight through.
-			command, ok := args["command"].(string)
-			if !ok {
-				b, _ := json.Marshal(args["command"])
-				command = string(b)
-			}
-			action.Command = command
-			// Both optional parameters are permissive on purpose, matching the
-			// rule in docs/jobs-research.md §4 that a job which failed to start
-			// is worse than one missing a knob: a value that is not a number
-			// falls back to "no opinion" rather than failing the call.
-			action.TimeoutS = optionalSeconds(args["timeout_s"])
-			action.Background = optionalBool(args["background"])
-			action.Description = action.Str("description")
-		case ToolRead:
-			// A read is addressed by path, so the path is what the ledger's
-			// command column and every confirmation panel should show - the
-			// same reasoning as the job tools below, one argument named.
-			path, _ := args["path"].(string)
-			if strings.TrimSpace(path) == "" {
-				return nil, formatError(errTemplate, "Missing 'path' argument in read tool call.", true, ctx)
-			}
-			action.Command = path
-		case ToolLedger:
-			// A map write has no single argument to name, so the ledger row
-			// carries the summary of the call instead: what the model asked to
-			// be true, in the column the panels already read.
-			action.Command = LedgerArgsOf(args).Line()
-		default:
-			// The job tools carry one addressing argument, and Command is where
-			// the ledger and the panels already know to look.
-			action.Command = action.Str("id")
+		// Both optional parameters are permissive on purpose, matching the
+		// rule in docs/jobs-research.md §4 that a job which failed to start
+		// is worse than one missing a knob: a value that is not a number
+		// falls back to "no opinion" rather than failing the call.
+		action.TimeoutS = optionalSeconds(args["timeout_s"])
+		action.Background = optionalBool(args["background"])
+		action.Description = action.Str("description")
+		spec, _ := specFor(name)
+		if spec.Command != nil {
+			action.Command = spec.Command(args)
+		} else {
+			// A hand-built ToolSet may carry only a name and schema; the
+			// addressed tools' old spelling keeps those callers working.
+			action.Command = stringArg(args, "id")
 		}
 		actions = append(actions, action)
 	}
@@ -349,4 +295,19 @@ func formatObservations(actions []Action, results []env.Result, obsTemplate stri
 		out = append(out, msg)
 	}
 	return out
+}
+
+// stringArg is an argument spelled as text: a string as written, a JSON value
+// otherwise, and empty when absent. Action.Str delegates here so the parser's
+// display code and the tools' spec code cannot disagree about the spelling.
+func stringArg(args map[string]any, key string) string {
+	switch v := args[key].(type) {
+	case string:
+		return strings.TrimSpace(v)
+	case nil:
+		return ""
+	default:
+		b, _ := json.Marshal(v)
+		return strings.TrimSpace(string(b))
+	}
 }

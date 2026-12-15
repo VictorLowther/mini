@@ -240,14 +240,13 @@ the database still holds every word.`,
 
 mini gives the model these, and no file-editing verbs:
 
-  bash        run a command; long work moves to the background rather than being killed
-  read        read a file by line or byte range; 100 lines by default, 5000
-              inside a skill location, so a skill is read whole rather than paged
+  bash        run a bash command; long work moves to the background instead of being killed
+  read        read a file by line or byte range; 100 lines by default, 5000 inside a skill location
   jobs        list this session's jobs and where their output is accumulating
   job_kill    end a job, or all of them
   agent       delegate one task to a subagent, then wait for its report
-  job_send    deliver a message to a running or finished job, to steer it
-  ledger      keep the session's map: the route, what was ruled out, whose move it is
+  job_send    send text to one of your jobs, running or finished, to steer it
+  ledger      keep the session's map: the route to the goal, what was ruled out, whose move it is
   history     search past sessions, or read a verbatim window of turns from one
 
 The count is not written down on purpose: this list is checked word by word against

@@ -1316,7 +1316,7 @@ new tool and a new rule kind, and `PathPolicy` gains a sibling rather than a fie
 
 1. `model/read.go` + table-driven engine tests, no wiring — the range and boundary
    semantics are the risky half and they need no harness to prove.
-2. `ToolRead` in the ToolSet, `READ_TOOL`, the parse case, `readObservation`, the
+2. `ToolRead` in the ToolSet, `READ_TOOL`, its validation case, `readObservation`, the
    template and prompt edits. Reads still write a file here; nothing else changes.
 3. The file-less call (§6.4). Test with a count of files under the session's tcr
    directory before and after a read — that assertion is the requirement.
@@ -1477,7 +1477,7 @@ gate.
 | piece | file | notes |
 |---|---|---|
 | engine | `model/read.go` | `ReadRequest`/`ReadResult`/`ReadFile`, `Header`, `Observation`, `Action.ReadRequestOf` |
-| schema + advertisement | `model/model.go` (`ToolRead`, `READ_TOOL`), `model/tools.go` | sixth tool; `SelfContained` bit on `Tool` |
+| schema + advertisement | `model/tool_read.go` (`ToolRead`, `READ_TOOL`), `model/tools.go` | sixth tool; `SelfContained` bit on `Tool` |
 | parsing | `model/actions.go` | `path` required, becomes `Action.Command` |
 | dispatch + policy | `agent/read.go` | `readObservation`, `Loop.ResolvePath`, deny enforced here |
 | no result file | `session/calls.go`, `agent/agent.go` | row without a file; settle loop keeps the tool's own view |

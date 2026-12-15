@@ -1,8 +1,10 @@
 package agent
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"io"
 	"strconv"
 	"strings"
 
@@ -472,4 +474,8 @@ func (l *Loop) ClearHumanFloor() {
 	}
 	doc.Floor = model.FloorNone
 	l.saveLedgerLocked(doc)
+}
+
+func runLedger(l *Loop, _ context.Context, action model.Action, _ model.ToolCall, _ io.Writer) callRun {
+	return callRun{res: l.ledgerObservation(action)}
 }

@@ -1,7 +1,9 @@
 package agent
 
 import (
+	"context"
 	"fmt"
+	"io"
 	"strings"
 	"time"
 
@@ -110,4 +112,8 @@ func scentText(s string) string {
 		return "(untitled)"
 	}
 	return string(runes)
+}
+
+func runHistory(l *Loop, _ context.Context, action model.Action, _ model.ToolCall, _ io.Writer) callRun {
+	return callRun{res: l.historyObservation(action)}
 }

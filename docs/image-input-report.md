@@ -305,7 +305,7 @@ will shell out and waste a turn.
 | Area | Change | Obligation |
 |---|---|---|
 | `model/info.go` | `InputImages`, `InputFrom`; union reader; `/props` fallback | config key + `config/configs/mini.yaml` comment + settings guide |
-| `model/model.go` | `MediaRef`, `MediaRefsKey`, `ImageInfo`; update `READ_TOOL` description | prose matches code; help tests |
+| `model/tool_read.go` | `READ_TOOL` description; `model/model.go` holds `MediaRef`, `MediaRefsKey`, `ImageInfo` | prose matches code; help tests |
 | `model/read.go` | image branch before binary refusal; size/MIME sniff | unit tests: magic vs extension, cap, byte mode still works |
 | `agent/read.go` | session media writer, path policy, text-only result | tests for deny, refuse, and success shapes |
 | `env/env.go` | no new tool; media travels in `Result.Extra` | keep `AsMap` text-only |
