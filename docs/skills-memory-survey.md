@@ -1347,6 +1347,16 @@ onto disk):
 query and GC all key on — `docs/config-inventory.md` §11.5). Use a short hash suffix,
 not omp's dash-fold, which is not injective (§9.4).
 
+**Shipped (2026-12): a second margin.** `<state>/memory/` holds the same two files for
+lessons that hold in every project — interaction preferences, idioms, corrections about
+how the reader works rather than where. `memory.GlobalRoot` and `memory.LoadGlobal`
+mirror the project path and loader; `host.Process.Open` creates it and the loop renders
+the global block before the project one, so a preference reaches a session with no
+project at all. `/remember global`, `/memory global` and the corresponding GUI items
+write and report the common margin, and consolidation adopts through the same
+fail-closed writer. There is still no global *project* key: the common margin is not a
+checkout with a special name.
+
 **Availability — one producer, like omp.** A `memory_block` template variable beside
 `skill_list`, rendered into the system prompt as a late section, **empty when there is
 nothing**, with the summary whole and `learned.md` whole under it, and omp's remainder
@@ -1576,6 +1586,16 @@ is the best text of the three and it is short:
 > *"If you cannot write a reliable procedure (too many unknowns), do not create a skill"*
 > · and omp's isolation line: *"Isolation: managed skills ONLY writable skills. NEVER
 > edit user-authored skills."*
+
+**Shipped (2026-12):** these timing lines now live in the Skills section of
+`config/configs/mini.yaml:agent.system_template`; the roots are interpolated from
+`agent.Loop.LearnedRoots` rather than inferred from catalog `<location>` entries,
+which do not exist until a learned skill does. `memory.Memory.CaptureBlock` adds the
+memory side, so a project with nothing remembered still teaches where a lesson goes.
+`host.Process.Open` creates both learned roots and the project memory root before the
+scan, because the model writes into them with `bash` and a shell redirect cannot make a
+missing parent; the archive siblings stay uncreated until the disuse sweep first needs
+one.
 
 **And the honest caveat, same shape as §7.6.** The rule "the agent writes only in the
 learned roots" is **conventional in mini today, not enforced** — a model with `bash` can

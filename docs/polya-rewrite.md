@@ -23,6 +23,13 @@ editable, and re-readable at a glance*; a territory is none of those. It is also
 checklist tool is the wrong object: a checklist records intentions, a map records
 position.
 
+**Amended 2026-12.** The same image now names the durable layers above a session: a
+trail is a session's verbatim path in the territory, scent is the cheap cue that leads
+back to it, an annotation is a lesson on the map carrying a trail coordinate, and a
+route is a learned skill worth walking again. The ledger remains the *live* map of one
+expedition; annotations and routes are the durable ones and are loaded at session start.
+Nothing here makes the ledger a cross-session memory store.
+
 ---
 
 ## 1. Scope of the MVP

@@ -27,8 +27,11 @@ const helpText = `/y to switch to yolo mode (execute LM commands without confirm
 /m to enter multiline comment
 /t to show or hide the model's thinking text
 /remember <text> to add one lesson to this project's learned.md
+/remember global <text> to add one lesson to the common margin, true in every project
 /memory to show the memory files and how to edit one
+/memory global to show the common margin's files
 /memory consolidate to rewrite summary.md from them, using a subagent
+/memory global consolidate to rewrite the common margin's summary
 /quit to leave when the agent is ready (empty enter re-asks, never quits)`
 
 // promptLine is the "> " input marker.
@@ -157,10 +160,21 @@ func firstLine(s string) string {
 // eviction, a dedupe or a shortening reaches the human who typed the command, and §9.4's
 // "count, don't drop" is a rule about reporting, not about files.
 func rememberLine(l *agent.Loop, text string) string {
+	global := false
+	if text == "global" {
+		return "usage: /remember global <one line> - what should the next session know in every project?"
+	}
+	if strings.HasPrefix(text, "global ") {
+		global = true
+		text = strings.TrimSpace(strings.TrimPrefix(text, "global "))
+	}
 	if strings.TrimSpace(text) == "" {
+		if global {
+			return "usage: /remember global <one line> - what should the next session know in every project?"
+		}
 		return "usage: /remember <one line> - what should the next session know about this project?"
 	}
-	msg, err := rememberLesson(l, text)
+	msg, err := rememberLesson(l, text, global)
 	if err != nil {
 		return "could not remember that: " + err.Error()
 	}
@@ -176,16 +190,35 @@ func rememberLine(l *agent.Loop, text string) string {
 // binding and the careful one does not. mini inverts that, and a `/memory clear` added
 // here later would put the mistake back with a friendlier name on it.
 func memoryLine(ctx context.Context, l *agent.Loop, sub string, out io.Writer) string {
+	global := false
+	if sub == "global" || strings.HasPrefix(sub, "global ") {
+		global = true
+		sub = strings.TrimSpace(strings.TrimPrefix(sub, "global"))
+	}
+	m := (*memory.Memory)(nil)
+	if l != nil {
+		m = l.Memory
+		if global {
+			m = l.GlobalMemory
+		}
+	}
 	root := ""
-	if l != nil && l.Memory != nil {
-		root = l.Memory.Root()
+	if m != nil {
+		root = m.Root()
 	}
 	if root == "" {
+		if global {
+			return errNoGlobalMemory.Error()
+		}
 		return errNoMemoryRoot.Error()
+	}
+	label := "memory"
+	if global {
+		label = "global memory"
 	}
 	switch sub {
 	case "":
-		text, err := memoryReport(root)
+		text, err := memoryReport(root, label)
 		if err != nil {
 			return "could not read the memory files: " + err.Error()
 		}
@@ -195,7 +228,13 @@ func memoryLine(ctx context.Context, l *agent.Loop, sub string, out io.Writer) s
 		// that sits still for thirty seconds looks like a terminal that ignored the
 		// command, and the tempting move is to press enter again.
 		fmt.Fprintf(out, "consolidating: a subagent is reading both files and rewriting %s.\n", memory.SummaryFile)
-		msg, err := l.ConsolidateMemory(ctx)
+		var msg string
+		var err error
+		if global {
+			msg, err = l.ConsolidateGlobalMemory(ctx)
+		} else {
+			msg, err = l.ConsolidateMemory(ctx)
+		}
 		if err != nil {
 			// §9.4's other rule: never report a consolidation that has not happened.
 			// This line is the difference between "the summary is being rebuilt" and
@@ -204,6 +243,6 @@ func memoryLine(ctx context.Context, l *agent.Loop, sub string, out io.Writer) s
 		}
 		return msg
 	default:
-		return fmt.Sprintf("/memory %s is not a command. The only subcommand is `consolidate`; to forget one lesson, delete its line in %s.", sub, memory.LearnedFile)
+		return fmt.Sprintf("/memory %s is not a command. The subcommands are `consolidate` and `global [consolidate]`; to forget one lesson, delete its line in %s.", sub, memory.LearnedFile)
 	}
 }

@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"uuid"
+
 	"github.com/VictorLowther/mini/agent"
 	"github.com/VictorLowther/mini/config"
 	"github.com/VictorLowther/mini/job"
@@ -1824,5 +1826,42 @@ func TestSpawnWorkdirDefaultsOrNamesAnotherDirectory(t *testing.T) {
 				t.Errorf("child command cwd = %q, want %q", child.Env.CWD, tt.wantDir)
 			}
 		})
+	}
+}
+
+// Opening a process must never collect history. Transcripts are the store the
+// `history` tool reads, so an unattended sweep would delete, without being
+// asked, the thing the store exists to keep. An aggressive stored policy is the
+// point: with the old startup pass these four old trees lost three of theirs.
+func TestNewDoesNotCollectIdleSessions(t *testing.T) {
+	base := t.TempDir()
+	t.Setenv("MINI_STATE_DIR", base)
+	st, err := session.Open(filepath.Join(base, "sessions.db"), filepath.Join(base, "tcr"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	if err := st.SetGCConfig(session.GCConfig{Keep: 1, IdleDays: 1}); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-60 * 24 * time.Hour).UnixMilli()
+	var ids []uuid.UUID
+	for i := 0; i < 4; i++ {
+		id := uuid.NewV7()
+		if _, err := st.Create(session.Row{
+			ID: id, Workdir: base, Project: base, ModelName: "test",
+			CreatedAt: old - 1, UpdatedAt: old,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, id)
+	}
+
+	p := New(st, context.Background())
+	t.Cleanup(func() { _ = p.Close() })
+	for _, id := range ids {
+		if _, err := st.Get(id); err != nil {
+			t.Errorf("New collected %s on startup: %v", id, err)
+		}
 	}
 }

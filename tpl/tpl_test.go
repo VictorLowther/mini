@@ -123,6 +123,13 @@ func TestShippedTemplatesRender(t *testing.T) {
 		// skills.NoSkillsLine so the section can be unconditional - so a
 		// `<no value>` here would mean the template grew a key nothing sets.
 		"skill_list": "No skills loaded.",
+		// The capture guidance and the two learned roots are interpolated into the
+		// skills section. tpl cannot import skills or memory, so these are literals;
+		// agent.TemplateVars and agent/skills_test.go keep the real values honest.
+		"learned_roots_line":   "`/skills` (this repo) and `/skills-learned` (any repo)",
+		"capture_block":        "## Capturing what you learn for this project",
+		"global_memory_block":  "# Global memory",
+		"global_capture_block": "## Capturing what you learn in every project",
 	}
 	for _, spec := range []string{"mini"} {
 		m, err := config.Embedded(spec)

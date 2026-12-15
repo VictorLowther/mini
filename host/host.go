@@ -78,10 +78,6 @@ type Process struct {
 	// belongs to rather than joining an undifferentiated stream
 	// (docs/parallel-sessions.md §7 step 2).
 	Logger *slog.Logger
-	// GC is the result of the collection pass New ran on the way up. Zero means
-	// the pass failed or found nothing to say.
-	GC GCReport
-
 	// OnChild is a spawned session's chance to get a front end *before it runs*,
 	// and the seam step 7.4 of docs/parallel-sessions.md exists for: the GUI opens
 	// a tab for the child and installs the hooks that gate it. It fires on the
@@ -119,7 +115,7 @@ type Process struct {
 	agentJobs map[string]*Session
 }
 
-// New returns a Process over an already-opened store, and collects what no
+// New returns a Process over an already-opened store, and repairs what no
 // session can reach any more.
 //
 // The sweeps run here rather than being left to the caller because the failure
@@ -163,69 +159,7 @@ func New(store *session.Store, ctx context.Context) *Process {
 			p.logger().Warn("builtin skills: " + w)
 		}
 	}
-	// Session collection runs at the same moment as the other two sweeps, and for
-	// the same reason: process start is when the previous run's state is known to
-	// be stale, and a tool you invoke by opening it has no daemon to hold a
-	// timer. The policy - keep the N most recent trees per project, sweep the
-	// rest past D days idle, subagents going with their parent - and its two
-	// knobs live in the store's settings table, so they can be changed without a
-	// rebuild and are read fresh here.
-	//
-	// ProcessAlive is handed in rather than consulted inside the store: a tree
-	// with a row opened by a live pid is protected, which is what keeps
-	// collection from deleting the session another window is still looking at.
-	// This process's own pid passes that check too, so the session that is
-	// starting up right now is never a candidate.
-	if report, err := p.CollectGarbage(); err != nil {
-		p.logger().Warn("session collection failed", "err", err)
-	} else {
-		p.GC = report
-		if report.Swept > 0 {
-			p.logger().Info("collected idle session trees",
-				"trees", report.Swept, "sessions", report.Sessions,
-				"bytes", report.Bytes, "idle_days", report.Config.IdleDays,
-				"keep_per_project", report.Config.Keep)
-		}
-	}
 	return p
-}
-
-// GCReport is what one collection pass did, kept on the Process so a front end
-// can tell the human that history was reclaimed rather than doing it silently.
-type GCReport struct {
-	Config   session.GCConfig
-	Swept    int
-	Sessions int
-	Bytes    int64
-	// Kept and Busy are the exempt counts, reported so the numbers can be
-	// checked against expectation instead of inferred from what vanished.
-	Kept  int
-	Busy  int
-	Fresh int
-}
-
-// CollectGarbage runs one pass of the session policy against this process's
-// store and returns what it removed. It is exported for `mini sessions gc` and
-// for a front end that wants to offer collection without restarting; New calls
-// it on the way up.
-func (p *Process) CollectGarbage() (GCReport, error) {
-	cfg, err := p.Store.GCConfigFor()
-	if err != nil {
-		return GCReport{Config: cfg}, err
-	}
-	plan, err := p.Store.RunGC(cfg, ProcessAlive)
-	if err != nil {
-		return GCReport{Config: cfg}, err
-	}
-	return GCReport{
-		Config:   cfg,
-		Swept:    len(plan.Sweep),
-		Sessions: plan.Sessions(),
-		Bytes:    plan.Bytes(),
-		Kept:     len(plan.Kept),
-		Busy:     len(plan.Busy),
-		Fresh:    plan.Fresh,
-	}, nil
 }
 
 // warnIf folds a (warnings, error) sweep into the one shape both callers want.
@@ -461,10 +395,35 @@ func (p *Process) Open(spec Spec) (*Session, error) {
 	// shipped default has no code behind it.
 	agentSection := config.Sub(spec.Config, "agent")
 	home, _ := os.UserHomeDir()
-	learned := skills.Learned{StateDir: config.StateDir(), Project: sess.Project}
+	stateDir := config.StateDir()
+	learned := skills.Learned{StateDir: stateDir, Project: sess.Project}
 	l.LearnedRoots = learned
+
+	// The system prompt tells the model to save skills and lessons into these roots
+	// with plain bash, which cannot create a missing parent (docs/skills-memory-survey.md
+	// §7.8, §7.10). Make them before the scan and the memory load so a fresh state
+	// directory is writable from the first turn. A failure is a warning, not a start
+	// error: unusable preference state must not refuse a conversation (§7.3.3).
+	memRoot := memory.Root(stateDir, sess.Project)
+	for _, root := range []struct {
+		dir  string
+		mode os.FileMode
+	}{
+		{learned.Root(), 0o755},
+		{learned.ProjectRoot(), 0o755},
+		{memRoot, 0o700},
+		{memory.GlobalRoot(stateDir), 0o700},
+	} {
+		if root.dir == "" {
+			continue
+		}
+		if err := os.MkdirAll(root.dir, root.mode); err != nil {
+			log.Warn("agent root: could not create", "dir", root.dir, "err", err)
+		}
+	}
+
 	set := skills.Discover(skills.Roots(
-		e.CWD, sess.Project, config.StateDir(), home,
+		e.CWD, sess.Project, stateDir, home,
 		config.StringSlice(agentSection, "skill_dirs")))
 
 	// Age out what this session has stopped using before it advertises anything,
@@ -512,11 +471,20 @@ func (p *Process) Open(spec Spec) (*Session, error) {
 	// catalog and the instruction files: its contents come back inside the system
 	// prompt, so the protection is at the render boundary and the cadence is a
 	// documented staleness rather than a bug.
-	mem := memory.Load(memory.Root(config.StateDir(), sess.Project))
+	mem := memory.Load(memory.Root(stateDir, sess.Project))
 	for _, w := range mem.Warnings() {
 		log.Warn("memory: " + w)
 	}
 	l.Memory = mem
+
+	// The common margin is not project-keyed: a preference or idiom has to reach a
+	// session in every checkout, including one with no project at all. Nil-safe like
+	// l.Memory, so a hand-built Loop renders neither section.
+	global := memory.LoadGlobal(stateDir)
+	for _, w := range global.Warnings() {
+		log.Warn("global memory: " + w)
+	}
+	l.GlobalMemory = global
 
 	// The read path policy, compiled once per session. It is built after the
 	// skill scan because the roots a session may read for free are exactly the
@@ -921,10 +889,10 @@ func (p *Process) processCtx() context.Context {
 // presence in its own order and reports it its own way; the rules live here so a
 // session assembled by any caller is assembled the same way.
 
-// ClaimResumeTarget reserves a session before startup GC runs. host.New sweeps
-// idle trees, and an idle tree is exactly what `mini -r` is about to open; the
-// claim makes the target busy before that sweep. Claim is idempotent for our
-// own pid, so host.Open can claim the same row again without conflict.
+// ClaimResumeTarget reserves a session for a process that is about to resume
+// it. The owner stamp makes the row busy for a manual `mini sessions gc` run:
+// an idle tree outside Keep is exactly what `mini -r` opens. Claim is idempotent
+// for our own pid, so host.Open can claim the same row again without conflict.
 func ClaimResumeTarget(store *session.Store, id string) error {
 	holder, err := store.Owner(id)
 	if err != nil {

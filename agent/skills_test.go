@@ -116,6 +116,32 @@ func TestCatalogReachesSystemPrompt(t *testing.T) {
 	}
 }
 
+func TestSkillsPromptShipsTimingRulesAndRealRoots(t *testing.T) {
+	l := promptLoop(t)
+	state := t.TempDir()
+	l.LearnedRoots = skills.Learned{StateDir: state, Project: filepath.Join(state, "checkout")}
+	sys, err := l.render("system_template", l.Cfg.SystemTemplate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The roots come from Config, not from catalog entries: until the first learned
+	// skill exists there are no <location> lines to point at.
+	for _, want := range []string{
+		l.LearnedRoots.ProjectRoot(), l.LearnedRoots.Root(),
+		"procedure repeats (more than once)", "merge duplicates aggressively",
+		"one-off trivia", "too many unknowns", "Capturing what you learn below",
+	} {
+		if !strings.Contains(sys, want) {
+			t.Errorf("shipped prompt missing %q", want)
+		}
+	}
+	for _, gone := range []string{"two roots named in their `<location>` entries above"} {
+		if strings.Contains(sys, gone) {
+			t.Errorf("prompt still points at catalog locations that may not exist: %q", gone)
+		}
+	}
+}
+
 // TestNoticeAppendsOnceOnAdd pins the update path: a skill that appears after the
 // prompt was rendered is announced once, at a step boundary, as harness-authored
 // text — never by rewriting the system prompt.

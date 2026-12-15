@@ -47,17 +47,31 @@ const nextSessionLine = "learned.md is on disk now; it reaches the model from th
 // answered with a nil dereference.
 var errNoMemoryRoot = errors.New("this session has no project memory to write to")
 
+// errNoGlobalMemory is the same answer for the common margin. A hand-built Loop can
+// lack either root; the two messages have to say which one the human asked for.
+var errNoGlobalMemory = errors.New("this session has no global memory to write to")
+
 // rememberLesson writes one lesson and returns the sentence to show the human.
 //
 // context is empty because /remember captures one line of what the human typed. The
 // _(context: ...)_ half is for writes that have a separate reason to carry, and those come
 // from the model through bash - there is no remember tool (§7.8, "Writing: no new tool"),
 // so a two-argument form here would be a field with no producer.
-func rememberLesson(l *agent.Loop, text string) (string, error) {
-	if l == nil || l.Memory == nil || l.Memory.Root() == "" {
+func rememberLesson(l *agent.Loop, text string, global bool) (string, error) {
+	if l == nil {
 		return "", errNoMemoryRoot
 	}
-	w, err := l.Memory.Remember(text, "")
+	m := l.Memory
+	if global {
+		m = l.GlobalMemory
+	}
+	if m == nil || m.Root() == "" {
+		if global {
+			return "", errNoGlobalMemory
+		}
+		return "", errNoMemoryRoot
+	}
+	w, err := m.Remember(text, "")
 	if err != nil {
 		return "", err
 	}
@@ -111,14 +125,14 @@ func sizeOf(path string) int64 {
 // mini's whole answer to oh-my-pi having no per-entry forget (§9.2: the user's only lever
 // there is a command that rm's the entire root), so a report that named neither the file
 // nor a way to open it would answer the question nobody asked.
-func memoryReport(root string) (string, error) {
+func memoryReport(root, label string) (string, error) {
 	if root == "" {
 		return "", errNoMemoryRoot
 	}
 	m := memory.Load(root)
 	files := memoryFiles(m)
 	var b strings.Builder
-	fmt.Fprintf(&b, "memory root: %s\n", root)
+	fmt.Fprintf(&b, "%s root: %s\n", label, root)
 	for _, f := range files {
 		fmt.Fprintf(&b, "  %s - %s\n", f.Path, f.What)
 		if f.Size < 0 {
@@ -259,21 +273,32 @@ func (sh *shell) memoryItems() []*fyne.MenuItem {
 	return []*fyne.MenuItem{
 		disabledItem(fmt.Sprintf("%d lessons in this session's prompt (cap %d)", lessons, memory.MaxLessons)),
 		fyne.NewMenuItemSeparator(),
-		fyne.NewMenuItem("Remember something\u2026", sh.rememberPane),
-		fyne.NewMenuItem("Memory files\u2026", sh.memoryPane),
-		fyne.NewMenuItem("Consolidate the summary now", func() { sh.consolidateMemory() }),
+		fyne.NewMenuItem("Remember something\u2026", func() { sh.rememberPane(false) }),
+		fyne.NewMenuItem("Memory files\u2026", func() { sh.memoryPane(false) }),
+		fyne.NewMenuItem("Consolidate the summary now", func() { sh.consolidateMemory(false) }),
+		fyne.NewMenuItemSeparator(),
+		fyne.NewMenuItem("Remember something in every project\u2026", func() { sh.rememberPane(true) }),
+		fyne.NewMenuItem("Common margin files\u2026", func() { sh.memoryPane(true) }),
+		fyne.NewMenuItem("Consolidate the common margin now", func() { sh.consolidateMemory(true) }),
 	}
 }
 
 // memoryRoot is the selected session's memory directory, or "" when there is nothing to
 // offer. Both the menu and the panes ask it, so the three doors cannot disagree about
 // whether this session has a memory at all.
-func (sh *shell) memoryRoot() string {
+func (sh *shell) memoryRoot(global bool) string {
 	g := sh.selected()
-	if g == nil || g.loop == nil || g.loop.Memory == nil {
+	if g == nil || g.loop == nil {
 		return ""
 	}
-	return g.loop.Memory.Root()
+	m := g.loop.Memory
+	if global {
+		m = g.loop.GlobalMemory
+	}
+	if m == nil {
+		return ""
+	}
+	return m.Root()
 }
 
 // rememberPane is Session ▸ Memory ▸ Remember something…, the window's capture door.
@@ -283,7 +308,7 @@ func (sh *shell) memoryRoot() string {
 // because the storage format is one bullet - neutralise drops control characters, so a
 // multi-line box would silently join its lines and the entry has to look like what it
 // becomes.
-func (sh *shell) rememberPane() {
+func (sh *shell) rememberPane(global bool) {
 	g := sh.selected()
 	if g == nil || g.loop == nil {
 		if g != nil {
@@ -291,22 +316,32 @@ func (sh *shell) rememberPane() {
 		}
 		return
 	}
-	if sh.memoryRoot() == "" {
-		g.v.noteLocal(errNoMemoryRoot.Error())
+	if sh.memoryRoot(global) == "" {
+		if global {
+			g.v.noteLocal(errNoGlobalMemory.Error())
+		} else {
+			g.v.noteLocal(errNoMemoryRoot.Error())
+		}
 		return
 	}
 	if open := sh.pane(rememberKind); open != nil {
 		sh.raisePane(open)
 		return
 	}
-	sh.showPane(newPane(rememberKind, sh.rememberForm(g)))
+	sh.showPane(newPane(rememberKind, sh.rememberForm(g, global)))
 }
 
 // rememberForm is the one-field capture form.
-func (sh *shell) rememberForm(g *GUI) fyne.CanvasObject {
+func (sh *shell) rememberForm(g *GUI, global bool) fyne.CanvasObject {
 	entry := widget.NewEntry()
-	entry.SetPlaceHolder("one line: what should the next session know about this project?")
-	commit := func(text string) { go sh.applyRemember(g, text) }
+	place := "one line: what should the next session know about this project?"
+	margin := "this project"
+	if global {
+		place = "one line: what should the next session know in every project?"
+		margin = "the common margin"
+	}
+	entry.SetPlaceHolder(place)
+	commit := func(text string) { go sh.applyRemember(g, text, global) }
 	set := func() { commit(entry.Text) }
 	entry.OnSubmitted = func(string) { set() }
 	buttons := container.NewHBox(
@@ -314,7 +349,7 @@ func (sh *shell) rememberForm(g *GUI) fyne.CanvasObject {
 		widget.NewButtonWithIcon("Cancel", theme.CancelIcon(), sh.closePicker),
 	)
 	return container.NewBorder(nil, buttons, nil, nil, container.NewVBox(
-		widget.NewLabel("Appended to learned.md as one bullet, newest first. Nothing in this "+
+		widget.NewLabel("Appended to learned.md in "+margin+" as one bullet, newest first. Nothing in this "+
 			"conversation changes: the current prompt already went out with the old memory in it."),
 		entry))
 }
@@ -323,8 +358,8 @@ func (sh *shell) rememberForm(g *GUI) fyne.CanvasObject {
 // verbatim. The message is the whole point of the reply: it is where a dedupe, a
 // shortening or a cap eviction is announced (§9.4), and a pane that answered "saved"
 // would hide exactly the case the human needs to see.
-func (sh *shell) applyRemember(g *GUI, text string) {
-	msg, err := rememberLesson(g.loop, text)
+func (sh *shell) applyRemember(g *GUI, text string, global bool) {
+	msg, err := rememberLesson(g.loop, text, global)
 	sh.post(func() {
 		sh.restoreFocus()
 		if err != nil {
@@ -348,7 +383,7 @@ func (sh *shell) applyRemember(g *GUI, text string) {
 // human has to retype is a path they will not use, so the button puts it on the clipboard
 // and says so in the transcript - which is also what makes the press observable, since
 // Fyne's test clipboard discards what it is given.
-func (sh *shell) memoryPane() {
+func (sh *shell) memoryPane(global bool) {
 	g := sh.selected()
 	if g == nil || g.loop == nil {
 		if g != nil {
@@ -356,9 +391,13 @@ func (sh *shell) memoryPane() {
 		}
 		return
 	}
-	root := sh.memoryRoot()
+	root := sh.memoryRoot(global)
 	if root == "" {
-		g.v.noteLocal(errNoMemoryRoot.Error())
+		if global {
+			g.v.noteLocal(errNoGlobalMemory.Error())
+		} else {
+			g.v.noteLocal(errNoMemoryRoot.Error())
+		}
 		return
 	}
 	if open := sh.pane(memoryKind); open != nil {
@@ -419,7 +458,7 @@ func (sh *shell) openMemoryFile(g *GUI, path string) {
 // protect itself with a flag - the spawn refuses a second child of the same name while
 // the first is working (host.nameAvailable), so the second press gets that refusal as a
 // note instead of a second consolidator.
-func (sh *shell) consolidateMemory() {
+func (sh *shell) consolidateMemory(global bool) {
 	g := sh.selected()
 	if g == nil || g.loop == nil {
 		if g != nil {
@@ -428,11 +467,17 @@ func (sh *shell) consolidateMemory() {
 		return
 	}
 	g.v.noteLocal("consolidating: a subagent is reading both memory files and rewriting " + memory.SummaryFile + ". This takes a model run.")
-	go sh.applyConsolidate(g)
+	go sh.applyConsolidate(g, global)
 }
 
-func (sh *shell) applyConsolidate(g *GUI) {
-	msg, err := g.loop.ConsolidateMemory(context.Background())
+func (sh *shell) applyConsolidate(g *GUI, global bool) {
+	var msg string
+	var err error
+	if global {
+		msg, err = g.loop.ConsolidateGlobalMemory(context.Background())
+	} else {
+		msg, err = g.loop.ConsolidateMemory(context.Background())
+	}
 	sh.post(func() {
 		if err != nil {
 			g.v.noteLocal("consolidation wrote nothing: " + err.Error())

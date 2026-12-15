@@ -27,6 +27,9 @@ func TestHistoryObservation(t *testing.T) {
 	if !strings.Contains(search.View, "search result(s)") || !strings.Contains(search.View, "seq 1") {
 		t.Errorf("search observation lacks coordinates:\n%s", search.View)
 	}
+	if !strings.Contains(search.View, "episode:") || !strings.Contains(search.View, "hits)") {
+		t.Errorf("search observation dropped the episode scent:\n%s", search.View)
+	}
 
 	window := l.historyObservation(model.Action{Tool: model.ToolHistory, Args: map[string]any{
 		"from_seq": 1, "to_seq": 1,
@@ -101,5 +104,46 @@ func TestSubagentHistoryIsScopedToItsOwnSession(t *testing.T) {
 	}})
 	if !strings.Contains(top.View, "zephyrseven") {
 		t.Errorf("the parent's own history was hidden from a top-level loop: %s", top.View)
+	}
+}
+
+// A UUIDv7's first segment is mostly its timestamp, so every session opened
+// inside the same minute renders as the same eight characters. The observation
+// has to show a prefix the model can paste back into `session:` to reach one
+// session, not a prefix that silently merges several.
+func TestHistoryObservationDisambiguatesSessionIDs(t *testing.T) {
+	dir := t.TempDir()
+	st, err := session.Open(filepath.Join(dir, "sessions.db"), filepath.Join(dir, "tcr"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	a, err := st.Create(session.Row{
+		ID:      uuid.MustParse("01a276ae-d352-7000-8000-000000000001"),
+		Workdir: dir, Project: dir, ModelName: "test",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := st.Create(session.Row{
+		ID:      uuid.MustParse("01a276ae-d355-7000-8000-000000000002"),
+		Workdir: dir, Project: dir, ModelName: "test",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []*session.Session{a, b} {
+		if _, err := s.RecordMessage(model.Message{"role": "user", "content": "sharedmarker note"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	view := (&Loop{Sess: a}).historyObservation(model.Action{
+		Tool: model.ToolHistory, Args: map[string]any{"query": "sharedmarker"},
+	}).View
+	for _, id := range []string{"01a276ae-d352", "01a276ae-d355"} {
+		if !strings.Contains(view, "\n"+id+" seq 1 [") {
+			t.Errorf("history observation does not disambiguate %s:\n%s", id, view)
+		}
 	}
 }

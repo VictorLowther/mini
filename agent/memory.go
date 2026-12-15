@@ -52,7 +52,11 @@ const consolidateName = "memory consolidation"
 // spell a delimiter the harness then interprets as its own.
 func consolidateTask(m *memory.Memory) string {
 	var b strings.Builder
-	b.WriteString("You are consolidating one project's remembered context. Below are both memory documents as they stand right now.\n\n")
+	scope := "one project's remembered context"
+	if m.Label() == "Global memory" {
+		scope = "the common margin, lessons true in every project"
+	}
+	fmt.Fprintf(&b, "You are consolidating %s. Below are both memory documents as they stand right now.\n\n", scope)
 	fmt.Fprintf(&b, "Your task: write the new `%s`. It is the compressed restatement of everything still worth knowing, under %d tokens. Drop what the repository contradicts.\n\n",
 		memory.SummaryFile, memory.DefaultLimitTokens)
 
@@ -107,8 +111,19 @@ func lessonsText(lessons []memory.Lesson) string {
 // memory's package comment). A consolidation that reported "updated" while the current
 // conversation kept showing the old summary would be §9.4's `/memory sync` lie again.
 func (l *Loop) ConsolidateMemory(ctx context.Context) (string, error) {
-	if l == nil || l.Memory == nil || l.Memory.Root() == "" {
-		return "", errors.New("this session has no project memory to consolidate")
+	return l.consolidate(ctx, l.Memory, consolidateName, "project memory")
+}
+
+// ConsolidateGlobalMemory is the same operation on the common margin. It gets its own
+// child name because nameAvailable refuses a second live child with the same name:
+// consolidating both margins is two model runs and two writes, not one lock.
+func (l *Loop) ConsolidateGlobalMemory(ctx context.Context) (string, error) {
+	return l.consolidate(ctx, l.GlobalMemory, "global memory consolidation", "global memory")
+}
+
+func (l *Loop) consolidate(ctx context.Context, m *memory.Memory, name, what string) (string, error) {
+	if l == nil || m == nil || m.Root() == "" {
+		return "", fmt.Errorf("this session has no %s to consolidate", what)
 	}
 	if l.Spawner == nil {
 		return "", errors.New("this session cannot start a subagent, so it cannot consolidate memory")
@@ -121,7 +136,7 @@ func (l *Loop) ConsolidateMemory(ctx context.Context) (string, error) {
 	// has been editing it with `bash` all session, so the loaded value is the session-start
 	// snapshot. Consolidating that would quietly drop everything learned since the prompt was
 	// built, which is a forgetting mechanism nobody asked for.
-	fresh := memory.Load(l.Memory.Root())
+	fresh := memory.Load(m.Root())
 	if len(fresh.Lessons()) == 0 && strings.TrimSpace(fresh.Summary()) == "" {
 		// Refusing here is not the fail-closed rule doing work - WriteSummary would also
 		// refuse the result - it is not spending a model call to discover that there is
@@ -130,7 +145,7 @@ func (l *Loop) ConsolidateMemory(ctx context.Context) (string, error) {
 			memory.LearnedFile, memory.SummaryFile, fresh.Root())
 	}
 
-	reply, err := l.Spawner.Spawn(ctx, SpawnRequest{Name: consolidateName, Prompt: consolidateTask(fresh)})
+	reply, err := l.Spawner.Spawn(ctx, SpawnRequest{Name: name, Prompt: consolidateTask(fresh)})
 	if err != nil {
 		return "", err
 	}
@@ -152,7 +167,7 @@ func (l *Loop) ConsolidateMemory(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("reading the consolidator's report: %w", err)
 	}
-	w, err := l.Memory.WriteSummary(string(out))
+	w, err := m.WriteSummary(string(out))
 	if err != nil {
 		// ErrNothingToConsolidate is the designed outcome of a bad pass, not an accident:
 		// generation fails closed, so summary.md still holds what it held before (§9.4).

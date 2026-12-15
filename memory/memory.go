@@ -4,7 +4,8 @@
 // no extraction pipeline, no rollout summaries, no consolidation job table. What is
 // ported is the part the survey found worth having, which turns out to be almost nothing
 // but files - two markdown documents under ~/.mini/projects/<slug>/memory/, read once per
-// session and rendered into the system prompt as a late section. §7.8 is the design and
+// session and rendered into the system prompt as a late section, and the same pair under
+// ~/.mini/memory/ for lessons that hold in every project. §7.8 is the design and
 // §9 the source behaviour; this file's comments cite both.
 //
 // The availability contract is deliberately the same one mini already has for skills
@@ -114,7 +115,26 @@ func Root(stateDir, project string) string {
 	if stateDir == "" || project == "" {
 		return ""
 	}
-	p := filepath.Join(stateDir, "projects", skills.ProjectSlug(project), "memory")
+	return absolute(filepath.Join(stateDir, "projects", skills.ProjectSlug(project), "memory"))
+}
+
+// GlobalRoot is the common margin: the memory directory for lessons that hold in
+// every project - how the human likes to work, idioms that generalise, corrections
+// that were about the reader rather than the checkout. It shares the state dir with
+// the project trees but sits outside them, so deleting a project's subtree cannot
+// take the common margin with it.
+//
+// Empty for a state-dir-less run, the same answer Root gives for a project-less one.
+// The model's capture prose is nil-safe on that root, so a hand-built Loop with no
+// state simply teaches neither write path.
+func GlobalRoot(stateDir string) string {
+	if stateDir == "" {
+		return ""
+	}
+	return absolute(filepath.Join(stateDir, "memory"))
+}
+
+func absolute(p string) string {
 	if abs, err := filepath.Abs(p); err == nil {
 		return abs
 	}
@@ -150,7 +170,14 @@ func (l Lesson) render() string {
 // It is a plain value like skills.Set, not a watcher: Load reads once and Block renders
 // what was read. Re-Load is how anything sees a change, and nothing here caches across it.
 type Memory struct {
-	root     string
+	root string
+	// label is the block's heading and role is the phrase CaptureBlock uses to say
+	// where a lesson belongs. They travel with the loaded value instead of being
+	// re-derived at render time, so the common margin and a project's margin cannot
+	// end up describing themselves with the same words.
+	label    string
+	role     string
+	when     string
 	summary  string
 	lessons  []Lesson
 	warnings []string
@@ -167,12 +194,24 @@ type Memory struct {
 // directory is the normal case for a new project and produces no warning at all.
 func Load(root string) *Memory { return LoadWith(root, DefaultLimitTokens) }
 
+// LoadGlobal reads the common margin. Both scopes use the same scrub, bounds and
+// soft-failure rules; only the words that tell the model what the file is change.
+func LoadGlobal(stateDir string) *Memory {
+	return load(GlobalRoot(stateDir), DefaultLimitTokens, "Global memory", "in every project",
+		"when the lesson holds in every project - a working preference, an idiom, or a correction about how you work rather than about this checkout")
+}
+
 // LoadWith is Load with an explicit block budget in tokens, for callers that configure it
 // and for tests that want to reach the budget without writing 20 KB of summary. A limit of
 // zero or less means lessons get nothing, which is a legitimate reading of the remainder
 // rule rather than a bug, so it is not clamped.
 func LoadWith(root string, limitTokens int) *Memory {
-	m := &Memory{root: root, limitTokens: limitTokens}
+	return load(root, limitTokens, "Memory", "for this project",
+		"when a non-obvious fact about this project will matter in a later session")
+}
+
+func load(root string, limitTokens int, label, role, when string) *Memory {
+	m := &Memory{root: root, label: label, role: role, when: when, limitTokens: limitTokens}
 	if root == "" {
 		return m
 	}
@@ -397,7 +436,7 @@ func (m *Memory) Block() string {
 	// voice of the tool. context does the same thing to its file labels for the same
 	// reason; here the pipeline is already one file away, so this is the one string in
 	// the block that was skipping it.
-	fmt.Fprintf(&b, "# Memory\n\nRoot: %s\n\n", neutralise(m.root))
+	fmt.Fprintf(&b, "# %s\n\nRoot: %s\n\n", neutralise(m.label), neutralise(m.root))
 	b.WriteString("Two markdown files sit there. Both are ordinary files - read one the way you would read any file, and edit one the way you would edit any file.\n")
 	b.WriteString("- `" + SummaryFile + "` is generated and disposable - the compressed corpus.\n")
 	b.WriteString("- `" + LearnedFile + "` is kept by the human and by you, newest first, and is never regenerated.\n\n")
@@ -513,6 +552,22 @@ func (m *Memory) Block() string {
 	return strings.TrimRight(b.String(), "\n")
 }
 
+// CaptureBlock is the zero-hop instruction for writing a lesson, supplied even when
+// nothing has been remembered yet. Block() is deliberately empty until a file exists -
+// /memory and its tests depend on that - but an empty memory was also invisible: a
+// fresh project was never told the root, or that a lesson could be written there at
+// all. This section owns where and when; Block still owns what was remembered.
+func (m *Memory) CaptureBlock() string {
+	if m == nil || m.root == "" {
+		return ""
+	}
+	return "## Capturing what you learn " + m.role + "\n\n" +
+		"A lesson " + m.role + " goes in `" + neutralise(m.LearnedPath()) + "`, one newest-first bullet per line, written with the shell like any other file. " +
+		"Add one when a human corrects you, when you have had to re-derive a decision, or " + m.when + ". " +
+		"Read the file before appending so a line is not duplicated or overwritten. " +
+		"A repeatable procedure belongs in a learned skill instead (see Skills above); one-off trivia belongs nowhere.\n"
+}
+
 // boundMiddle cuts a whole document to max runes keeping both ends, omp's head 60% / tail
 // 40% join (§9.1), and reports whether it cut.
 //
@@ -532,6 +587,11 @@ func boundMiddle(s string, max int) (string, bool) {
 	tail := room - head
 	return string(runes[:head]) + Marker + string(runes[len(runes)-tail:]), true
 }
+
+// Label names the margin in a task or report: "Memory" for a project's, "Global memory"
+// for the common one. It is never interpolated into the prompt by itself - Block has its
+// own heading - but a consolidation subagent must be told which corpus it is compressing.
+func (m *Memory) Label() string { return m.label }
 
 // Root is the directory these came from, for the /memory command and for diagnostics. It is
 // the absolute path the block prints, so the two cannot disagree.

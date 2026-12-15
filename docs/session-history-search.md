@@ -1,7 +1,9 @@
 # Session history search
 
-**Status: proposed. No code has landed.** This is the design to review before
-implementation. It is argued against the tree as it stands, and it cites files and
+**Status: the index and the `history` tool shipped; this is the design argument that
+produced them.** An earlier status line said "proposed. No code has landed", which stayed
+true only until `session/search.go` and the FTS5 migration landed. Later sections keep
+their retrospective notes where a decision was superseded; citations are to files and
 symbols rather than line numbers. The external argument is
 [The bitter lesson for agent memory](https://hatchery.build/blog/the-bitter-lesson-for-agent-memory),
 which reports that agentic SQL/full-text search over an immutable event log beats
@@ -10,6 +12,15 @@ tests, with the lead growing as models get better at writing queries. Its design
 lesson is to defer compression until query time and to let the model drive search
 over a lossless log, with a scent-rich index above it and a small hot cache above
 that.
+
+**Vocabulary amendment (2026-12).** The ledger's map/territory image and this document's
+scent image are one hierarchy. The **territory** is the verbatim record of work; a
+**trail** is one session's path through it, addressed by session and seq; **scent** is
+what `history` returns first and is a cue for where to dig, never a verdict. An
+**annotation** is a lesson on the map with a coordinate back to its trail (L0), a
+**route** is a learned skill whose description carries its own scent (L1), and the
+ledger is the live map of the session in progress, not a durable store. This is a naming
+amendment only: §5's refusal to rank or inject retrieval results stands.
 
 ## 1. What mini already has, and what it does not
 
@@ -268,10 +279,10 @@ is a change to the "every tool except `agent`" rule in `AGENTS.md`, the comment 
 - **Rollback.** Drop the tool, its dispatch case, the FTS table and its
   triggers. The rowid shape of the three rebuilt tables is harmless to keep, so
   removal needs no second rebuild and loses no data.
-- **Load.** The store is already bounded by `session/gc.go` (three trees per
-  project, fifteen days idle), so the index grows with retained transcripts, not
-  forever. No new budget knob: adding one would contradict the rule that
-  `agent.Config` carries no budgets.
+- **Load.** Collection is manual (`session/gc.go`: three trees per project, fifteen
+  days idle, only via `mini sessions gc`), so the index has no automatic bound and
+  grows with every transcript anyone keeps. No new budget knob: adding one would
+  contradict the rule that `agent.Config` carries no budgets.
 
 ## 8. Where the change must reach
 

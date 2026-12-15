@@ -80,8 +80,8 @@ func TestNoMemoryRendersTheEmptyString(t *testing.T) {
 	// §7.8: "empty when there is nothing". A project that has never used memory pays no
 	// tokens for the capability, and the caller's section must be able to vanish entirely.
 	// This is the byte-identical-prompt case zero pins for skills, and the reason there is
-	// no "no memory loaded" line: unlike a skill list, an empty memory block carries no
-	// instruction the model needs in advance.
+	// no "no memory loaded" line. The write path is not lost: CaptureBlock owns that in
+	// its own section, which renders even when there is nothing to read.
 	if got := Load(write(t, "", "")).Block(); got != "" {
 		t.Errorf("empty dir rendered %q", got)
 	}
@@ -99,6 +99,39 @@ func TestNoMemoryRendersTheEmptyString(t *testing.T) {
 	// project, and the warning channel is only worth reading if it means something.
 	if w := Load(filepath.Join(t.TempDir(), "absent")).Warnings(); len(w) != 0 {
 		t.Errorf("missing memory warned: %v", w)
+	}
+}
+
+func TestCaptureBlockTeachesTheWritePathWhenNothingIsRemembered(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "projects", "p", "memory")
+	m := Load(dir)
+	if !m.Empty() {
+		t.Fatal("a fresh root loaded something, so this test would prove nothing")
+	}
+	b := m.CaptureBlock()
+	for _, want := range []string{
+		"## Capturing what you learn", m.LearnedPath(),
+		"one newest-first bullet per line", "human corrects you",
+		"re-derive a decision", "learned skill instead",
+	} {
+		if !strings.Contains(b, want) {
+			t.Errorf("capture block missing %q:\n%s", want, b)
+		}
+	}
+	var nilm *Memory
+	if nilm.CaptureBlock() != "" || Load("").CaptureBlock() != "" {
+		t.Error("a session with no memory root must state nothing, not a path it cannot open")
+	}
+	// The section is about where and when, not what was found: arriving lessons must
+	// not move the instructions the model already read.
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, LearnedFile), []byte("- a lesson\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := Load(dir).CaptureBlock(); got != b {
+		t.Errorf("capture block changed when a lesson arrived:\nbefore %s\nafter  %s", b, got)
 	}
 }
 
@@ -694,6 +727,9 @@ func TestRootPathCannotForgeAHeading(t *testing.T) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(filepath.Join(dir, LearnedFile), []byte("- a lesson\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -709,5 +745,67 @@ func TestRootPathCannotForgeAHeading(t *testing.T) {
 	// newline-prefixed copy of it.
 	if n := strings.Count(block, "# Memory\n"); n != 1 {
 		t.Errorf("the block has %d Memory headers, want 1:\n%s", n, block)
+	}
+}
+
+// The common margin is a second root, not a project with a special name: it has to
+// sit outside projects/<slug>/ so deleting one project's subtree cannot remove the
+// lessons that hold in every project.
+func TestGlobalRootIsOutsideTheProjectTrees(t *testing.T) {
+	want := filepath.Join("/state", "memory")
+	if got := GlobalRoot("/state"); got != want {
+		t.Errorf("GlobalRoot: got %q want %q", got, want)
+	}
+	if !filepath.IsAbs(GlobalRoot("relative/state")) {
+		t.Error("GlobalRoot must be absolute: it is printed as the locator")
+	}
+	if got := GlobalRoot(""); got != "" {
+		t.Errorf("GlobalRoot with no state dir = %q, want empty", got)
+	}
+	for _, project := range []string{"p", "/home/me/src/mini"} {
+		if GlobalRoot("/state") == Root("/state", project) {
+			t.Errorf("the common margin collided with project %q", project)
+		}
+	}
+}
+
+// A loaded scope must describe itself in its own words. The two margins sit in the
+// same prompt, so two identical "# Memory" headings with the same "for this project"
+// capture line would teach the model to file a preference in the wrong one.
+func TestGlobalScopeNamesItselfInBothSections(t *testing.T) {
+	state := t.TempDir()
+	global := GlobalRoot(state)
+	if err := os.MkdirAll(global, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(global, LearnedFile), []byte("- prefer plain prose\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	g := LoadGlobal(state)
+	if !strings.Contains(g.Block(), "# Global memory") {
+		t.Errorf("global block did not name itself:\n%s", g.Block())
+	}
+	if !strings.Contains(g.CaptureBlock(), "in every project") {
+		t.Errorf("global capture did not say where the lesson belongs:\n%s", g.CaptureBlock())
+	}
+	if strings.Contains(g.CaptureBlock(), "for this project") {
+		t.Errorf("global capture used the project margin's words:\n%s", g.CaptureBlock())
+	}
+	projectRoot := Root(state, "work/repo")
+	if err := os.MkdirAll(projectRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(projectRoot, LearnedFile), []byte("- this repo uses make\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	project := Load(projectRoot)
+	if !strings.Contains(project.Block(), "# Memory\n") {
+		t.Errorf("project block lost its heading:\n%s", project.Block())
+	}
+	if !strings.Contains(project.CaptureBlock(), "for this project") {
+		t.Errorf("project capture lost its scope:\n%s", project.CaptureBlock())
+	}
+	if got := LoadGlobal("").CaptureBlock(); got != "" {
+		t.Errorf("no state dir still taught a write path: %q", got)
 	}
 }

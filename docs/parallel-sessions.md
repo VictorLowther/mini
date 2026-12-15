@@ -3356,13 +3356,15 @@ tabs and is information rather than noise. `ReportRestoreFailure` names the lost
 title, because the failure of a restore is exactly the moment an id nobody can read is the
 wrong thing to show.
 
-**Known boundary, not fixed here.** The startup GC pass runs before the window opens, and
-it protects a tree by a *live* owner stamp, not by `shown_order`. It is aligned with the
-restore in practice - it keeps the most recent sessions per project, and a displayed
-session is by definition recent - but a human who wants a displayed session to survive
-indefinitely is relying on recency, not on a guarantee. Making `shown_order > 0` a GC
-pinch would also mean a crashed process's sessions are never collected, which is a worse
-default; it wants its own decision, with its own numbers.
+**Known boundary, not fixed here.** With collection manual, no pass runs before the
+window opens; the boundary appears when a human runs `mini sessions gc` while a session
+is displayed. The collector protects a tree by a *live* owner stamp, not by `shown_order`.
+It is aligned with the restore in practice - it keeps the most recent sessions per
+project, and a displayed session is by definition recent - but a human who wants a
+displayed session to survive indefinitely is relying on recency and on the window still
+holding the row open, not on a guarantee. Making `shown_order > 0` a GC pinch would also
+mean a crashed process's sessions are never collected, which is a worse default; it wants
+its own decision, with its own numbers.
 
 **Tested.** `session`: `TestShownRoundTripsStripState` (order preserved against creation
 and update order, gaps harmless, closed slots cleared), `TestShownIgnoresHowTheSessionEnded`

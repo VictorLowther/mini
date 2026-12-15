@@ -1188,10 +1188,10 @@ func buildRun(o *options, stdin *os.File, stdout io.Writer, logTarget *ui.LogTar
 	}
 	workdir, project := projectOf(startDir)
 
-	// The resume target is claimed BEFORE host.New, because host.New runs the
-	// startup GC: an idle tree outside Keep is exactly the one `mini -r` names.
-	// A claim by our own pid makes that row busy for the sweep and is idempotent
-	// in host.Open, which claims it a second time through the same compare.
+	// The resume target is claimed BEFORE host.New so it carries this process's
+	// owner stamp from the first moment: a manual `mini sessions gc` in another
+	// process must treat it as busy. The claim is idempotent in host.Open, which
+	// claims the same row again through the same compare.
 	var resumed *session.Session
 	if o.resume.present {
 		found, err := findResumable(store, project, o.resume.value)

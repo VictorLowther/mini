@@ -35,10 +35,10 @@ import (
 // so a dry run and a real run see the identical plan rather than two
 // implementations of the same rule that could drift.
 //
-// Nothing here is scheduled: it runs at process start, beside the lineage and
-// stray-result sweeps in host.New. A tool that is invoked by opening it has no
-// daemon to hold a timer, and startup is already the moment the previous run's
-// files are known-stale.
+// Nothing here is scheduled. Collection is manual: `mini sessions gc` is the
+// only caller. Persisted transcripts are the history the `history` tool reads,
+// so sweeping them at startup would delete, without being asked, the thing the
+// store exists to keep.
 
 // Setting keys and the defaults they fall back to.
 const (

@@ -20,6 +20,24 @@ import (
 	"github.com/VictorLowther/mini/model"
 )
 
+func TestFreshSessionStillTeachesHowToRemember(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "projects", "p", "memory")
+	l := promptLoop(t)
+	l.Memory = memory.Load(root) // nothing on disk, but a real root
+	sys, err := l.render("system_template", l.Cfg.SystemTemplate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"## Capturing what you learn", filepath.Join(root, memory.LearnedFile),
+		"human corrects you", "learned skill instead",
+	} {
+		if !strings.Contains(sys, want) {
+			t.Errorf("a fresh session is not taught how to remember: missing %q", want)
+		}
+	}
+}
+
 func TestMemoryReachesThePromptAndForgedDelimitersDoNot(t *testing.T) {
 	dir := t.TempDir()
 	root := filepath.Join(dir, "projects", "p", "memory")
@@ -72,5 +90,47 @@ func TestMemoryReachesThePromptAndForgedDelimitersDoNot(t *testing.T) {
 	}
 	if !strings.Contains(after, root) {
 		t.Error("the block does not name the real path, so the model cannot open the files it describes")
+	}
+}
+
+// The two margins share one prompt, so the values that distinguish them have to
+// arrive in the right order and with the curation vocabulary intact. A test at the
+// render seam catches a template that drops one root or drops the vocabulary even
+// though memory/ itself is healthy.
+func TestBothMarginsReachThePromptInOrder(t *testing.T) {
+	state := t.TempDir()
+	for root, lesson := range map[string]string{
+		memory.GlobalRoot(state):        "- the human prefers plain prose",
+		memory.Root(state, "work/repo"): "- this repo builds with make",
+	} {
+		if err := os.MkdirAll(root, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, memory.LearnedFile), []byte(lesson+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	l := promptLoop(t)
+	l.GlobalMemory = memory.LoadGlobal(state)
+	l.Memory = memory.Load(memory.Root(state, "work/repo"))
+	sys, err := l.render("system_template", l.Cfg.SystemTemplate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	global := strings.Index(sys, "# Global memory")
+	project := strings.Index(sys, "# Memory")
+	if global < 0 || project < 0 || global > project {
+		t.Errorf("margines out of order: global=%d project=%d", global, project)
+	}
+	for _, want := range []string{
+		"the human prefers plain prose", "this repo builds with make",
+		"## Your memory: ground, trail, scent", "common margin",
+		"_(context: ...)_", "Blaze a route",
+		"## Capturing what you learn in every project",
+		"## Capturing what you learn for this project",
+	} {
+		if !strings.Contains(sys, want) {
+			t.Errorf("the prompt lost %q", want)
+		}
 	}
 }

@@ -218,10 +218,9 @@ func exportSession(store *session.Store, project, prefix, path string) (string, 
 // runSessionsGC is `mini sessions gc [-n] [-keep N] [-idle-days D]`.
 //
 // It talks to the store directly rather than going through host.New, which
-// matters twice over: New runs a collection pass of its own, so a preview
-// invoked as `gc -n` would otherwise delete on the way in, and New would also
-// bring up a job registry and a process context for a command that only reads
-// and prunes rows.
+// would bring up a job registry, a process context and the other startup sweeps
+// for a command that only reads and prunes rows - including a preview that must
+// change nothing.
 func runSessionsGC(args []string, stdout io.Writer) error {
 	if helpRequested(args) {
 		return printHelp(stdout, sessionsHelp)
@@ -295,8 +294,8 @@ func runSessionsGC(args []string, stdout io.Writer) error {
 		fmt.Fprintln(stdout, "Dry run: nothing was deleted.")
 		return nil
 	}
-	// Re-run through the store so the deletion path is the one New uses, and
-	// report what it actually removed rather than what the preview measured.
+	// Run the same store path the preview planned, and report what it actually
+	// removed rather than what the preview measured.
 	done, err := store.RunGC(cfg, host.ProcessAlive)
 	if err != nil {
 		return err

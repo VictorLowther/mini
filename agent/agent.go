@@ -380,10 +380,16 @@ type Loop struct {
 	// one this feature shipped without.
 	Instructions *instructions.Set
 	// Memory is this project's remembered context (§7.8), loaded when the session was
-	// built. Nil is normal: a project with no memory renders no section, and Block is
-	// nil-safe, which is what lets the template variable be supplied unconditionally
-	// under missingkey=error.
+	// built. Nil is normal: no section renders at all, and both Block and CaptureBlock
+	// are nil-safe, which is what lets the template variables be supplied
+	// unconditionally under missingkey=error. A real root with no files renders the
+	// capture section: a fresh project has to be told where a lesson goes.
 	Memory *memory.Memory
+	// GlobalMemory is the common margin: lessons true in every project, loaded from
+	// <state>/memory rather than keyed on this session's checkout. It reaches the
+	// prompt in its own block before the project's, so a preference is visible even
+	// in a session with no project. Nil and empty render nothing.
+	GlobalMemory *memory.Memory
 	// LearnedRoots are the two directories a session may author skills into (§7.10),
 	// handed over by host for the same reason Skills is: knowing where state lives is
 	// a product rule about checkouts and the state tree, which is host's business and
@@ -1201,21 +1207,20 @@ func announcedSkills(v any) map[string]skills.AdvertisedSkill {
 // resumed session replays the system prompt stored on its row, deliberately: the
 // database is the source of truth for a conversation already in progress, so that
 // changing the shipped skill set, or editing a config tier, cannot quietly change what
-// an ongoing session believes it is doing. That is right for configuration and
-// fatal for a methodology change, because the sessions that most need a new habit
-// are the long ones already carrying an old prompt, and a rollout that reaches only
-// conversations nobody has started yet is not a rollout.
+// an ongoing session believes it is doing. That is right for configuration: a
+// session keeps the prompt it started with, however old the text has become.
 //
-// So the two are separated by a number a human increments. Same revision means keep
-// the stored prompt, and an A/B arm stays the arm it was born as; different revision
-// means the shipped loop text moved and the session is told the new text once.
+// So the two are separated by a number a human increments. The revision is a record
+// of which shipped text a session began under, not a trigger to rewrite that
+// conversation: step 13's re-injection was removed, and prompt_version_test.go
+// asserts a resumed session keeps its system prompt forever.
 //
 // The bump is enforced rather than remembered. agent/prompt_version_test.go pins a digest of
 // the shipped template beside this constant and fails when the template moves without
 // the constant moving with it, which is the same lesson extraction already learned the
 // hard way: a fingerprint over content alone stays current for the wrong reason, and
 // every install made by the old build keeps its old result forever.
-const PromptVersion = 9
+const PromptVersion = 11
 
 // instructionSteer is the short note that re-issues, on a resumed session, the guidance
 // its system prompt already carries: go read the repository's instruction files yourself.
@@ -2110,8 +2115,15 @@ func (l *Loop) TemplateVars(kwargs ...map[string]any) map[string]any {
 			"skill_list": skills.Listing(l.skillsCatalog()),
 			// Supplied unconditionally, empty when there is nothing: the template renders under
 			// missingkey=error, so an absent key fails the whole prompt at startup.
-			"instruction_files": l.Instructions.List(),
-			"memory_block":      l.Memory.Block(),
+			"instruction_files":   l.Instructions.List(),
+			"global_memory_block": l.GlobalMemory.Block(),
+			"memory_block":        l.Memory.Block(),
+			// An empty memory still teaches the write path. CaptureBlock is nil-safe
+			// and empty when there is no root, the same stated-absence contract as
+			// skill_list; a fresh session is not left guessing where a lesson goes.
+			"global_capture_block": l.GlobalMemory.CaptureBlock(),
+			"capture_block":        l.Memory.CaptureBlock(),
+			"learned_roots_line":   learnedRootsLine(l.LearnedRoots),
 			// No has_jobs gate: `bash` promotes a command that outlives its
 			// timeout into a job, so the job tools are a consequence of the shell
 			// rather than an optional capability a session might lack. Gating the
@@ -2127,6 +2139,23 @@ func (l *Loop) TemplateVars(kwargs ...map[string]any) map[string]any {
 		vars = config.Merge(vars, kw)
 	}
 	return vars
+}
+
+// learnedRootsLine names the two directories a session may write skills into. The
+// host supplies them on the Loop, so the prompt cannot disagree with the scan; a
+// hand-built loop gets a prose fallback rather than empty backticks.
+func learnedRootsLine(roots skills.Learned) string {
+	var parts []string
+	if roots.StateDir != "" {
+		if p := roots.ProjectRoot(); p != "" {
+			parts = append(parts, "`"+p+"` (this repo)")
+		}
+		parts = append(parts, "`"+roots.Root()+"` (any repo)")
+	}
+	if len(parts) == 0 {
+		return "the two agent-written roots described by the capturing-lessons skill"
+	}
+	return strings.Join(parts, " and ")
 }
 
 func (l *Loop) render(name, template string) (string, error) {

@@ -7,6 +7,7 @@ The retention policy, its knobs, and the boundaries it will not cross.
 | | |
 |---|---|
 | Unit of collection | a session **tree**: a root session plus its subagents |
+| Trigger | manual only — `mini sessions gc`; no startup pass |
 | Grouping | by **project** - the git root when there is one, else the working directory (`projectOf`) |
 | Exempt | the `keep` most recently used trees per project, always |
 | Collected | anything else after `idle_days` without activity |
@@ -14,8 +15,9 @@ The retention policy, its knobs, and the boundaries it will not cross.
 | Knobs | global, in the sqlite `settings` table |
 | Defaults | `keep = 3`, `idle_days = 15` |
 
-Implemented in `session/gc.go` (`PlanGC` / `RunGC`), wired into `host.New` beside
-the lineage and stray-result sweeps, and exposed as `mini sessions gc`.
+Implemented in `session/gc.go` (`PlanGC` / `RunGC`) and exposed only as `mini sessions gc`.
+Nothing calls it at startup: the transcripts are now the history the `history` tool
+searches, so sweeping them unattended would delete what the store exists to keep.
 
 ## Why a tree and not a row
 
@@ -49,14 +51,14 @@ non-positive values outright rather than storing a landmine.
 A tree is skipped if any member row carries a non-zero `opened_by` whose pid is
 **alive** (`host.ProcessAlive`, signal 0, EPERM counted as alive). That reuses the
 same owner stamp A-6 added, and covers three cases at once: another window's
-session, another process's resumed session, and the session that is running right
-now - this process's own pid is alive, so a collection pass cannot eat its own
-transcript. A crashed process's stale stamp reports dead and does not preserve a
-tree forever.
+session, another process's resumed session, and a session claimed by a process about
+to resume it. The collector runs in the CLI's own process, so its pid protects nothing;
+what saves a tree is the pid that actually has it open. A crashed process's stale
+stamp reports dead and does not preserve a tree forever.
 
-The CLI deliberately uses the store directly instead of `host.New`, because `New`
-runs a collection pass: `mini sessions gc -n` would otherwise delete on the way in
-to show you the plan.
+The CLI deliberately uses the store directly instead of `host.New`, which runs the
+lineage and stray-result sweeps and installs builtin skills: a preview command should
+touch nothing but the plan.
 
 ## Preview first
 

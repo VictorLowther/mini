@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/VictorLowther/mini/config"
+	"github.com/VictorLowther/mini/memory"
 	"github.com/VictorLowther/mini/skills"
 )
 
@@ -162,5 +163,54 @@ func TestNewExtractsShippedSkills(t *testing.T) {
 	}
 	if !scanned {
 		t.Errorf("session does not scan %v", s.Loop.Skills.Roots())
+	}
+}
+
+// TestOpenCreatesTheAgentWritableRoots pins a hole in the prompt-driven write path:
+// the system prompt tells the model to save skills and lessons with plain bash into
+// these directories, but a shell redirect cannot create a missing parent. A fresh
+// state dir therefore has to acquire the roots before the first turn, and Open is
+// the one funnel every front end and subagent goes through.
+func TestOpenCreatesTheAgentWritableRoots(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		project bool
+	}{
+		{name: "with a project", project: true},
+		{name: "without a project", project: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, base := newProcess(t)
+			dir := filepath.Join(base, "repo")
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			project := ""
+			if tc.project {
+				project = dir
+			}
+			if _, err := p.Open(Spec{Config: testConfig(t), Workdir: dir, Project: project}); err != nil {
+				t.Fatalf("open session: %v", err)
+			}
+
+			learned := skills.Learned{StateDir: base, Project: project}
+			want := map[string]bool{learned.Root(): true, memory.GlobalRoot(base): true}
+			if root := learned.ProjectRoot(); root != "" {
+				want[root] = true
+			}
+			if root := memory.Root(base, project); root != "" {
+				want[root] = true
+			}
+			for root := range want {
+				fi, err := os.Stat(root)
+				if err != nil {
+					t.Errorf("Open left the agent root %s missing: %v", root, err)
+					continue
+				}
+				if !fi.IsDir() {
+					t.Errorf("agent root %s is not a directory", root)
+				}
+			}
+		})
 	}
 }

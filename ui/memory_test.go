@@ -376,7 +376,7 @@ func menuLabels(items []*fyne.MenuItem) []string {
 func TestRememberPaneWritesTheLesson(t *testing.T) {
 	l, root := memoryLoop(t, "- what was already there\n", "")
 	p := newGUIForTest(t, l.Cfg, l)
-	p.do(func() { p.sh.rememberPane() })
+	p.do(func() { p.sh.rememberPane(false) })
 
 	pn := p.sh.pane(rememberKind)
 	if pn == nil {
@@ -411,7 +411,7 @@ func TestRememberPaneWritesTheLesson(t *testing.T) {
 func TestRememberPaneWithoutAMemoryRootSaysSo(t *testing.T) {
 	l := &agent.Loop{Cfg: newConfig("confirm"), Model: &model.Deterministic{}, Env: &env.Local{}}
 	p := newGUIForTest(t, l.Cfg, l)
-	p.do(func() { p.sh.rememberPane() })
+	p.do(func() { p.sh.rememberPane(false) })
 	if pn := p.sh.pane(rememberKind); pn != nil {
 		t.Error("a pane opened for a session with no memory root")
 	}
@@ -453,7 +453,7 @@ func TestMemoryMenuCountsWhatThisSessionIsReading(t *testing.T) {
 func TestMemoryPaneOffersCopyAndOpenOnEachFile(t *testing.T) {
 	l, root := memoryLoop(t, "- one\n", "a summary\n")
 	p := newGUIForTest(t, l.Cfg, l)
-	p.do(func() { p.sh.memoryPane() })
+	p.do(func() { p.sh.memoryPane(false) })
 	pn := p.sh.pane(memoryKind)
 	if pn == nil {
 		t.Fatal("no memory pane opened")
@@ -584,7 +584,7 @@ func TestMemoryPaneOpenAsksForThatFile(t *testing.T) {
 	var opened []string
 	p.sh.reveal = func(path string) error { opened = append(opened, path); return nil }
 
-	p.do(func() { p.sh.memoryPane() })
+	p.do(func() { p.sh.memoryPane(false) })
 	content := p.sh.pane(memoryKind).item.Content
 
 	opens := findButtons(content, "Open")
@@ -605,7 +605,7 @@ func TestMemoryPaneOpenReportsAFailureWithThePath(t *testing.T) {
 	l, root := memoryLoop(t, "- one\n", "")
 	p := newGUIForTest(t, l.Cfg, l)
 	p.sh.reveal = func(string) error { return fmt.Errorf("no desktop open command") }
-	p.do(func() { p.sh.memoryPane() })
+	p.do(func() { p.sh.memoryPane(false) })
 	content := p.sh.pane(memoryKind).item.Content
 	p.do(func() { test.Tap(findButtons(content, "Open")[0]) })
 	settle()
@@ -628,7 +628,7 @@ func TestMemoryReportSurfacesAnUnreadableFile(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(root, memory.LearnedFile), 0o755); err != nil {
 		t.Fatal(err) // a directory where a lesson file belongs
 	}
-	got, err := memoryReport(root)
+	got, err := memoryReport(root, "memory")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -777,5 +777,38 @@ func TestWindowConsolidateReportsNothingHappening(t *testing.T) {
 	}
 	if !strings.Contains(string(b), "the summary that was there") {
 		t.Errorf("an empty pass changed summary.md: %q", b)
+	}
+}
+
+// The common margin is a different file and a different sentence in the report.
+// A scope flag that silently wrote the project's learned.md would be worse than no
+// flag: the lesson would look captured and would never reach another checkout.
+func TestScopedMemoryCommandsAddressTheCommonMargin(t *testing.T) {
+	state := t.TempDir()
+	globalRoot := memory.GlobalRoot(state)
+	if err := os.MkdirAll(globalRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	l, projectRoot := memoryLoop(t, "- a project fact\n", "")
+	l.GlobalMemory = memory.LoadGlobal(state)
+
+	msg := rememberLine(l, "global the human prefers plain prose")
+	if strings.Contains(msg, "could not remember") {
+		t.Fatalf("global remember failed: %s", msg)
+	}
+	if got := learnedOnDisk(t, globalRoot); !strings.Contains(got, "plain prose") {
+		t.Errorf("the lesson missed the common margin: %q", got)
+	}
+	if got := learnedOnDisk(t, projectRoot); strings.Contains(got, "plain prose") {
+		t.Errorf("a global lesson landed in the project margin: %q", got)
+	}
+
+	var out bytes.Buffer
+	report := memoryLine(context.Background(), l, "global", &out)
+	if !strings.Contains(report, "global memory root: "+globalRoot) {
+		t.Errorf("the global report named the wrong root:\n%s", report)
+	}
+	if got := rememberLine(l, "global"); !strings.Contains(got, "usage: /remember global") {
+		t.Errorf("missing text did not say which margin it wanted: %q", got)
 	}
 }

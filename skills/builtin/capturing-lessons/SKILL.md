@@ -16,6 +16,30 @@ finding stayed in a transcript nobody re-reads.
 A skill is the durable form. Write one when a future session would otherwise spend turns
 arriving at the same answer, and only then.
 
+The lighter form is a lesson in one of the two memory margins: a human correction, a decision you had
+to re-derive, or a non-obvious fact about this repo that will matter next session. One
+newest-first bullet in `learned.md` is enough, and the system prompt names the real
+root. Do not turn a single fact into a skill, or a repeatable procedure into a bullet.
+This skill's gate is for the heavier form; a lesson still needs a path or a transcript
+quote as evidence.
+
+## Pick the right surface
+
+The map is small and durable; the territory is what actually happened, kept verbatim in
+past sessions. An annotation goes on the map and carries a coordinate back to its trail
+in the `_(context: ...)_` suffix: a session and seq, a file path, or a command you ran.
+A claim you cannot point at is a guess. Before relying on an annotation, check it
+against current files; when they disagree, edit the annotation.
+
+| Finding | Surface |
+|---|---|
+| A repo fact, decision or correction | This project's `learned.md` |
+| A preference, idiom or correction about how you work, true in any repo | `<state>/memory/learned.md`, the common margin |
+| A repeatable procedure that worked more than once | A learned skill: a project route, or a general one after it survives another repo |
+
+Scent from `history` is a cue for where to dig, never a verdict about what matters.
+Read the verbatim window before turning a hit into an annotation.
+
 ## The gate, before anything else
 
 Three questions, in order. A "no" to the first two kills it; a "no" to the third means

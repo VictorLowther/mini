@@ -3,6 +3,7 @@ package agent
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/VictorLowther/mini/env"
 	"github.com/VictorLowther/mini/model"
@@ -60,9 +61,21 @@ func (l *Loop) historyObservation(action model.Action) env.Result {
 			b.WriteString("…[truncated; narrow the query or window]\n")
 			break
 		}
+		// A UUIDv7's first segment is the high half of its millisecond
+		// timestamp, shared by every session opened in the same minute. Two
+		// segments reach millisecond precision, so the prefix pasted back into
+		// `session:` names one session instead of silently merging several.
 		short := h.SessionID
-		if len(short) > 8 {
-			short = short[:8]
+		if len(short) > 13 {
+			short = short[:13]
+		}
+		// The search already computed episode scent and threw it away. It is a
+		// tool observation, not prompt text, so rendering it here costs no cache
+		// prefix and gives the model the cheap "dig here or refine" cue §5 owes it.
+		if query != "" {
+			fmt.Fprintf(&b, "  episode: %s (%s, %s, %d hits)\n",
+				scentText(h.Title), scentText(h.Project),
+				time.UnixMilli(h.CreatedAt).UTC().Format("2006-01-02"), h.HitsInSession)
 		}
 		fmt.Fprintf(&b, "%s seq %d [%s]: %s\n", short, h.Seq, h.Role, h.Content)
 		if h.TCRPath != "" {
@@ -79,4 +92,22 @@ func historyFailure(msg string) env.Result {
 		ExceptionInfo: msg,
 		Extra:         map[string]any{"exception_type": "HistoryUnavailable"},
 	}
+}
+
+// scentText flattens one cue to a single bounded line. Titles and projects come
+// from turn text a human wrote, so a newline in one must not open a line that
+// looks like harness output; the same care is taken in memory's block.
+func scentText(s string) string {
+	fields := strings.Fields(s)
+	if len(fields) > 12 {
+		fields = fields[:12]
+	}
+	runes := []rune(strings.Join(fields, " "))
+	if len(runes) > 96 {
+		runes = append(runes[:96], '…')
+	}
+	if len(runes) == 0 {
+		return "(untitled)"
+	}
+	return string(runes)
 }

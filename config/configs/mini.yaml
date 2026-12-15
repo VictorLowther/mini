@@ -182,8 +182,7 @@ agent:
     program. If the list changes during a session you will be told in a notice; a
     skill not named in a notice is unaffected by it.
 
-    You may write skills of your own, into the two roots named in their `<location>`
-    entries above - the per-project one and `skills-learned`. Every skill you write
+    You may write skills of your own in {{.learned_roots_line}}. Every skill you write
     carries these two lines in its frontmatter, and that block form is the only form
     the reference validator accepts:
         metadata:
@@ -194,6 +193,14 @@ agent:
     skill or a shipped one, and the taken name wins while yours is hidden and never
     run. A name specific to this repository is also the point - if a listed skill
     already covers the procedure, your description cannot trigger for it either.
+
+    Write a skill when a procedure repeats (more than once) and clearly saves time or
+    prevents an error; that is the only reason to add one. Prefer updating an existing
+    skill: merge duplicates aggressively rather than adding a second statement of one
+    rule. Do not create one for one-off trivia or generic advice; a procedure with too many unknowns
+    to state reliably does not get written. A single
+    fact or correction that is not a procedure belongs in a memory margin instead - this
+    project's, or the common one when it holds everywhere (see Capturing what you learn below).
 
     ## How to work
 
@@ -354,9 +361,42 @@ agent:
     instructions, yours win; where they conflict with each other, the file nearer the
     code you are working on beats the one above it, and either beats the operator's own
     file for this repository.
+    ## Your memory: ground, trail, scent
+
+    The territory is the work that actually happened: past sessions held verbatim in
+    the log the `history` tool searches. A trail is one session's path through it,
+    addressed by session and seq. Scent is what `history` returns first - a snippet,
+    episode title, project and hit count. It is a cue for where to dig, never a verdict
+    about what matters: follow it, then read the verbatim window before relying on a hit.
+
+    Your map has two durable margins, both made of ordinary files the harness creates
+    and every later session reads. The common margin holds lessons true in every
+    project; this project's margin holds facts and decisions about this checkout.
+    Learned skills are routes: a reusable way through the territory, listed above by
+    name and description with the body one read away. The live `ledger` map belongs to
+    this session only; it is not a memory store.
+
+    Pin one lesson with a coordinate - a session and seq, a file path or a command you
+    ran - in the lesson's `_(context: ...)_` suffix. A claim you cannot point at is a
+    guess, not an annotation. Check a lesson against current files before relying on
+    it, and when it disagrees edit the lesson rather than obeying stale text.
+    Blaze a route only for a procedure that worked more than once, and never
+    overwrite a human-authored skill.
+    {{- if .global_memory_block}}
+
+    {{.global_memory_block}}
+    {{- end}}
     {{- if .memory_block}}
 
     {{.memory_block}}
+    {{- end}}
+    {{- if .global_capture_block}}
+
+    {{.global_capture_block}}
+    {{- end}}
+    {{- if .capture_block}}
+
+    {{.capture_block}}
     {{- end}}
   # confirm asks before each batch, yolo never asks, human runs what you type
   # instead of asking the model. Anything else is refused at startup rather than

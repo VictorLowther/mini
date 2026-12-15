@@ -337,13 +337,23 @@ are the thing most likely to have changed while the session slept.`,
 	},
 	{
 		Name:    "memory",
-		Summary: "what mini remembers about this project between sessions",
+		Summary: "what mini remembers between sessions, in this project and in every project",
 		Body: `Memory
 
-A project keeps two markdown files under ~/.mini/projects/<slug>/memory, beside the
-skills it has learned and keyed by the same slug, so one directory holds everything
-mini has come to know about a repository and deleting it forgets all of it. Nothing is
-written inside the checkout.
+There are two margins on the map. A project keeps two markdown files under
+~/.mini/projects/<slug>/memory, beside the skills it has learned and keyed by the same
+slug, so one directory holds everything mini has come to know about a repository and
+deleting it forgets all of it. Lessons true in every project - interaction preferences,
+idioms, corrections about how you work rather than where you work - go in ~/.mini/memory
+instead. Both are state directories, never the checkout.
+
+The vocabulary is the map and the territory. The territory is the work that actually
+happened, held verbatim in past sessions; a trail is one session's path through it and
+scent is what the history tool returns first, a cue for where to dig rather than a
+verdict. A lesson is an annotation on the map, and it should carry a coordinate back
+to the trail it came from in its context suffix. A learned skill is a route: a reusable
+way through the territory, named and described so the model can tell whether to open
+it. The ledger is the live map for this session only, not a memory store.
 
 learned.md is the list of lessons, newest first, written by the human and the model
 alike and never regenerated. summary.md is generated and disposable: the compressed
@@ -355,7 +365,9 @@ it - the prompt is the cache prefix and is never edited mid-session. Neither fil
 rendered when there is nothing in it.
 
 Session ▸ Memory ▸ Remember something... adds one lesson, and /remember does the same
-in print mode. The reply says what happened to the file rather than just confirming:
+in print mode. /remember global ... and Remember something in every project... pin the
+lesson in the common margin instead. The reply says what happened to the file rather
+than just confirming:
 whether the lesson was a duplicate, whether it was shortened, and how many fell off
 the end of the 100-entry cap, because an eviction nobody reports is a memory that
 quietly disappears.
@@ -373,7 +385,8 @@ AGENTS.md was written by someone who decided what belongs in it, so truncating o
 prioritises nothing and merely withholds its tail; memory accretes, and something has to
 make it be re-read.
 
-Session ▸ Memory ▸ Show the memory files names both paths. There is no editor to open:
+Session ▸ Memory ▸ Memory files... names both paths, and Common margin files... names
+the global pair; /memory and /memory global do the same in print mode. There is no editor to open:
 the window is a GUI and this is a desktop, so it gives you the paths and the files stay
 ordinary files, editable by anything you point at them. That is also the per-entry
 delete - edit the line out. It matters because mini cannot make memory a privilege
@@ -382,7 +395,9 @@ declares, and the honest answer is to scrub on the way into the prompt rather th
 build a fence only a well-behaved model obeys.
 
 Session ▸ Memory ▸ Consolidate the summary now starts a subagent that reads both files
-and proposes a shorter summary. Its report is never written straight to disk: the
+and proposes a shorter summary; Consolidate the common margin now does it for the
+global pair, and /memory global consolidate is the print-mode form. Its report is never
+written straight to disk: the
 result is adopted only through the one function that replaces summary.md, and if the
 child wrote nothing, failed, or produced an empty or oversized document, the old
 summary stays exactly where it was and the window says so.`,
@@ -496,7 +511,7 @@ session's recorded commands named it - the file timestamp matters because editin
 skill rewrites the file and leaves the directory's own mtime untouched, so the
 two-term formula this replaced would archive the skill a session had just polished.
 Use is recorded in its own table when a skill is opened, not reconstructed later from
-session history: session records are collected after gc.idle_days, so deriving disuse
+session history: session records can be collected by mini sessions gc after gc.idle_days, so deriving disuse
 from them would archive a skill used three weeks ago as "unused for 90 days", and one
 subsystem's lifecycle would be driven by another's retention policy. A sweep with no
 usage table to consult declines to run at all, because mtime alone condemns exactly the
@@ -672,8 +687,9 @@ a session and its subagents, collected with their parent and never judged on the
 a tree whose child was used today counts as used today. Collection removes the rows and
 the result files together. -n previews the plan and deletes nothing; -keep and
 -idle-days override the numbers for that run, and -save persists them as global
-settings. The same pass also runs by itself whenever mini starts. A tree holding a
-session another live process has open is skipped, so collecting from the command line
+settings. Nothing collects on its own: history lives in the store, so deleting from
+it is deliberate. A tree holding a session another live process has open is skipped,
+so collecting from the command line
 cannot delete what a window is looking at.
 
 Resuming is a flag, not a subcommand: ` + "`mini -r`" + ` takes this project's most recent

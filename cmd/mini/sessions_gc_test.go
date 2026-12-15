@@ -132,10 +132,11 @@ func TestSessionsGCSavesAndCollects(t *testing.T) {
 	}
 }
 
-// A resume target is claimed before host.New runs the startup GC. Without the
-// reorder, an idle session outside Keep is deleted on the way in, and `mini -r`
-// then reports that no session exists.
-func TestClaimedResumeTargetSurvivesStartupGC(t *testing.T) {
+// A claimed resume target survives a manual collection pass: the owner stamp
+// is what keeps `mini -r`'s target alive when another process runs
+// `mini sessions gc`. Without the claim, an idle session outside Keep is swept
+// and `mini -r` then reports that no session exists.
+func TestClaimedResumeTargetSurvivesCollection(t *testing.T) {
 	dir := gcStore(t, []float64{60, 59, 58, 57})
 	t.Setenv("MINI_STATE_DIR", dir)
 	st, err := session.Open(filepath.Join(dir, "sessions.db"), filepath.Join(dir, "tcr"))
@@ -159,7 +160,7 @@ func TestClaimedResumeTargetSurvivesStartupGC(t *testing.T) {
 	}
 	for _, tree := range plan.Sweep {
 		if tree.Root.String() == target {
-			t.Fatal("the startup GC collected the session being resumed")
+			t.Fatal("a collection pass swept the session being resumed")
 		}
 	}
 	if _, err := st.Get(rows[len(rows)-1].ID); err != nil {

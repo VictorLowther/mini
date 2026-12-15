@@ -1342,7 +1342,7 @@ func (s *Session) Claim(expectedOwner int) error {
 }
 
 // ClaimSession is the same compare-and-write without a Session object, so a
-// resume target can be reserved before the process and its startup GC exist.
+// resume target can be reserved before the process itself starts.
 func (s *Store) ClaimSession(id string, expectedOwner int) error {
 	res, err := s.db.Exec(`UPDATE sessions SET opened_by = ?, updated_at = ? WHERE id = ? AND opened_by = ?`,
 		s.pid, time.Now().UnixMilli(), id, expectedOwner)
