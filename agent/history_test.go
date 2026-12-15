@@ -1,12 +1,16 @@
 package agent
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"uuid"
+
 	"github.com/VictorLowther/mini/env"
 	"github.com/VictorLowther/mini/model"
+	"github.com/VictorLowther/mini/session"
 )
 
 func TestHistoryObservation(t *testing.T) {
@@ -34,5 +38,68 @@ func TestHistoryObservation(t *testing.T) {
 	unwired := (&Loop{}).historyObservation(model.Action{Tool: model.ToolHistory, Args: map[string]any{"query": "x"}})
 	if unwired.ReturnCode == 0 || !strings.Contains(unwired.View, "no store") {
 		t.Errorf("a loop without a store must say so: %q", unwired.View)
+	}
+}
+
+// A child gets `history` so it can recall turns an earlier compaction took
+// out of its window, but its parent's transcript is written live and is not
+// its history. Both query modes must ignore a passed session or project and
+// stay on the child's own row; the same arguments still work for a top-level
+// loop, which is what proves the scope is conditional on the session kind.
+func TestSubagentHistoryIsScopedToItsOwnSession(t *testing.T) {
+	dir := t.TempDir()
+	st, err := session.Open(filepath.Join(dir, "sessions.db"), filepath.Join(dir, "tcr"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	parent, err := st.Create(session.Row{ID: uuid.NewV7(), Workdir: dir, Project: dir, ModelName: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	child, err := st.Create(session.Row{
+		ID: uuid.NewV7(), ParentID: parent.ID.String(), Kind: session.KindSubagent,
+		Workdir: dir, Project: dir, ModelName: "test",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := parent.RecordMessage(model.Message{"role": "user", "content": "parentonly zephyrseven"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := child.RecordMessage(model.Message{"role": "user", "content": "childonly marigoldnine"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Window mode with the parent's id: the child sees its own turn, not the
+	// parent's.
+	win := (&Loop{Sess: child}).historyObservation(model.Action{Tool: model.ToolHistory, Args: map[string]any{
+		"session": parent.ID.String(), "from_seq": 1, "to_seq": 50,
+	}})
+	if strings.Contains(win.View, "zephyrseven") || !strings.Contains(win.View, "marigoldnine") {
+		t.Errorf("a child's window reached outside its own session: %s", win.View)
+	}
+
+	// Search mode with both overrides: still the child's own turns only.
+	other := (&Loop{Sess: child}).historyObservation(model.Action{Tool: model.ToolHistory, Args: map[string]any{
+		"query": "zephyrseven", "session": parent.ID.String(), "project": "*",
+	}})
+	if other.ReturnCode != 0 || strings.Contains(other.View, "zephyrseven") {
+		t.Errorf("a child's search reached its parent: %s", other.View)
+	}
+	own := (&Loop{Sess: child}).historyObservation(model.Action{Tool: model.ToolHistory, Args: map[string]any{
+		"query": "marigoldnine", "session": parent.ID.String(), "project": "*",
+	}})
+	if !strings.Contains(own.View, "marigoldnine") {
+		t.Errorf("a child could not recall its own turn: %s", own.View)
+	}
+
+	// The identical search from a top-level session does reach the parent, so
+	// the restriction is the child's session kind and not the query shape.
+	top := (&Loop{Sess: parent}).historyObservation(model.Action{Tool: model.ToolHistory, Args: map[string]any{
+		"query": "zephyrseven", "session": parent.ID.String(),
+	}})
+	if !strings.Contains(top.View, "zephyrseven") {
+		t.Errorf("the parent's own history was hidden from a top-level loop: %s", top.View)
 	}
 }

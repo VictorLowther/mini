@@ -471,6 +471,9 @@ well-formed summary envelope, non-empty after stripping the scratch block.
   is exactly the quadratic re-read this design is trying to avoid; the
   *summary-to-summary* hop is cheap here only because the middle region is
   small, but the UPDATE prompt is still strictly better text).
+* **Superseded (2026-12):** the summary no longer ends with a ledger of result
+  paths. `model.summaryHead` tells the post-compaction model to use `history`
+  instead, and elided turns stay in the store for that tool to recall.
 * **The mini-specific gold in the summary**: a ledger of files touched and
   their **tcr result paths** for the dropped span. mini's raw outputs already
   survive on disk (the `View`/`tcr_path` split), so the post-compaction model

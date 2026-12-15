@@ -26,6 +26,14 @@ func (l *Loop) historyObservation(action model.Action) env.Result {
 	if project == "*" {
 		project = ""
 	}
+	if l.Sess.Row.Kind == session.KindSubagent {
+		// A child may recall turns an earlier compaction elided from its own
+		// window, but its parent's transcript is written live and is not the
+		// child's history. Pin both filters to the child's row so a passed
+		// session id or `project: "*"` cannot widen the reach.
+		prefix = l.Sess.Row.ID.String()
+		project = l.Sess.Row.Project
+	}
 	var hits []session.SearchHit
 	var err error
 	if query != "" {

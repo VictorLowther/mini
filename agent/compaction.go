@@ -2,8 +2,6 @@ package agent
 
 import (
 	"context"
-	"fmt"
-	"strings"
 	"time"
 
 	"github.com/VictorLowther/mini/model"
@@ -16,7 +14,8 @@ import (
 // checkpoint its own conversation, riding the byte-identical live prefix
 // (model.Summarizer), and a single compaction row anchors the new smaller
 // projection. The full transcript, with every raw output in the result
-// files, remains untouched in the store and on disk.
+// files, remains untouched in the store and on disk; the `history` tool is
+// how a later turn recalls what fell out of the window.
 
 // maxCompactFailures is the circuit breaker: that many consecutive failed
 // summarize calls turn automatic compaction off for the rest of the run
@@ -255,9 +254,6 @@ func (l *Loop) compact(ctx context.Context, proj []model.Message, estBefore int,
 	if block := l.ledgerBlock(); block != "" {
 		content += "\n\n" + block
 	}
-	if ledger := outputLedger(proj[head:cut]); ledger != "" {
-		content += "\n\n" + ledger
-	}
 	kept := len(proj) - cut
 	estAfter := estimateRebuild(proj, cut, content)
 
@@ -413,59 +409,6 @@ func estimateRebuild(proj []model.Message, cut int, content string) int {
 		t += model.EstimateMessageTokens(proj[i])
 	}
 	return t
-}
-
-// outputLedger turns the elided span's tool results into the list of disk
-// addresses the summary closes with. mini's raw outputs were never lost -
-// they are the result files - so the ledger hands the post-compaction model
-// its memory back without spending a prompt token on it: this is the same
-// output_path promise the system prompt already makes, kept alive across the
-// compaction boundary.
-func outputLedger(middle []model.Message) string {
-	type entry struct{ command, path string }
-	var kept []entry
-	for _, m := range middle {
-		if !model.IsToolResult(m) {
-			continue
-		}
-		extra, _ := m["extra"].(map[string]any)
-		path, _ := extra["tcr_path"].(string)
-		if path == "" {
-			continue
-		}
-		command, _ := extra["command"].(string)
-		kept = append(kept, entry{briefCommand(command), path})
-	}
-	if len(kept) == 0 {
-		return ""
-	}
-	const maxLedger = 60
-	var b strings.Builder
-	b.WriteString("## Earlier command outputs (complete files on disk)\n")
-	if skip := len(kept) - maxLedger; skip > 0 {
-		fmt.Fprintf(&b, "(%d older outputs elided)\n", skip)
-		kept = kept[skip:]
-	}
-	for _, e := range kept {
-		if e.command == "" {
-			fmt.Fprintf(&b, "- %s\n", e.path)
-			continue
-		}
-		fmt.Fprintf(&b, "- `%s` -> %s\n", e.command, e.path)
-	}
-	return strings.TrimRight(b.String(), "\n")
-}
-
-// briefCommand folds a command to one compact line for the ledger.
-func briefCommand(s string) string {
-	if i := strings.IndexByte(s, '\n'); i >= 0 {
-		s = s[:i] + " …"
-	}
-	s = strings.TrimSpace(s)
-	if r := []rune(s); len(r) > 100 {
-		return string(r[:100]) + "…"
-	}
-	return s
 }
 
 // turnOf reads a projected message's stamped store seq (extra["turn"]),

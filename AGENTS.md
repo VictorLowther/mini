@@ -126,13 +126,15 @@ Each of these is argued in `docs/`; breaking one is a design change, not a bug f
 - **Panics are not recovered**, outside `env.Local`'s single recorded recover. A recover
   that turns a panic into a tidy `failed` job row makes the registry — the parent's
   source of truth — report "the subagent did not work out" when the truth is mini broke.
-- **A subagent is offered every tool except `agent` and `history`.** Capabilities
+- **A subagent is offered every tool except `agent`.** Capabilities
   are removed by omitting them from the `ToolSet`, which removes them from the request
   array, the parser's accepted names and the prompt listing at once. That one-value
   rule is the point: an advertised tool the parser rejects, or a tool in the prose but
-  not the array, is the bug this prevents. `history` is the stated second exception:
-  turns are written live, so a child with unscoped history access could read its
-  parent's in-progress transcript. Any further exception has to be stated, not inferred.
+  not the array, is the bug this prevents. `history` used to be the stated second
+  exception, because an unscoped child query could read its parent's in-progress
+  transcript. It is offered now: a child that runs long enough to compact needs its
+  own elided turns back, and `agent.historyObservation` pins every child query to the
+  child's session row. Any further exception has to be stated, not inferred.
 - **`api_key`, `MINI_*` and `*_TOKEN` never reach a child process** (`env`, which owns
   the scrub), and credentials are redacted in `mini config list`.
 - **Process-wide state is set up once, before any session exists, or not at all.**

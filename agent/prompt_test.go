@@ -120,6 +120,20 @@ func TestShippedPromptsStateTheWindow(t *testing.T) {
 		}
 	}
 
+	// `-i` is not portable and the OS name does not say which sed is on PATH:
+	// homebrew GNU sed shadows the BSD system one on macOS. The prompt must ask
+	// for detection rather than pin one spelling to an operating system.
+	for _, want := range []string{"Check which `sed` you have", "BSD sed", "GNU sed", "homebrew", "sed --version"} {
+		if !strings.Contains(sys, want) {
+			t.Errorf("the system prompt does not teach sed-variant detection: missing %q", want)
+		}
+	}
+	for _, gone := range []string{"You are on MacOS", "For all the below examples"} {
+		if strings.Contains(sys, gone) {
+			t.Errorf("the system prompt still pins sed syntax to the OS: %q", gone)
+		}
+	}
+
 	// A handed-off call must be reported as a job that is running, with no
 	// returncode in the observation at all: 0 would read as success for work
 	// that has not finished, and that number is what a tool card would then
@@ -282,19 +296,35 @@ func TestPromptListingFollowsTheToolSet(t *testing.T) {
 			t.Errorf("the top-level prompt does not list %s, which it was given", want)
 		}
 	}
-	// `agent` and `history` are the two stated exceptions to a subagent's tool
-	// set: spawning children, and reading a parent's in-progress transcript.
-	// `job_send` used to be withheld with it, on the argument that a subagent can
-	// create no agent-kind job; that is the ruling the general exception replaces,
-	// and the assertion pins the replacement so the pair cannot drift back.
-	for _, withheld := range []string{"`agent`", "`history`"} {
+	// `agent` is the one stated exception to a subagent's tool set: spawning
+	// children. `history` used to be withheld too, so a child could not read a
+	// parent's live transcript; it is offered now, scoped to the child's own
+	// session, so a long child can recall what a compaction elided. `job_send`
+	// used to be withheld as well, on the argument that a subagent can create no
+	// agent-kind job; the general exception replaced that, and this pins it.
+	for _, withheld := range []string{"`agent`"} {
 		if strings.Contains(sub, withheld) {
 			t.Errorf("the subagent prompt names %s, which it is not given", withheld)
 		}
 	}
-	for _, want := range []string{"`job_send`", "`read`", "`bash`"} {
+	for _, want := range []string{"`job_send`", "`read`", "`bash`", "`history`"} {
 		if !strings.Contains(sub, want) {
 			t.Errorf("the subagent prompt omits %s, which it is given", want)
+		}
+	}
+	if !strings.Contains(sub, "reaches only this session") {
+		t.Error("the subagent prompt does not say its history is scoped to its own session")
+	}
+	// The report is not a one-shot channel any more: a parent can ask for more
+	// with `job_send`, which resumes this session instead of re-running it.
+	for _, want := range []string{"follow-up with `job_send`", "resumed with its full history", "without starting the task over"} {
+		if !strings.Contains(sub, want) {
+			t.Errorf("the subagent prompt still denies the parent a follow-up: missing %q", want)
+		}
+	}
+	for _, gone := range []string{"cannot ask you to elaborate", "without starting you over"} {
+		if strings.Contains(sub, gone) {
+			t.Errorf("the subagent prompt still says the parent cannot elaborate: %q", gone)
 		}
 	}
 	if sub == top {
@@ -302,9 +332,9 @@ func TestPromptListingFollowsTheToolSet(t *testing.T) {
 	}
 
 	// The identity paragraph §9.7 rules: a child must know its reader is another
-	// agent and that its report is the whole of what survives, and a top-level
+	// agent and that its report is what that reader sees first, and a top-level
 	// session must not be told it is somebody's subagent.
-	for _, want := range []string{"## Working as a subagent", "read by that agent", "no session to come back to"} {
+	for _, want := range []string{"## Working as a subagent", "read by that agent", "without starting the task over"} {
 		if !strings.Contains(sub, want) {
 			t.Errorf("the subagent prompt is missing %q", want)
 		}

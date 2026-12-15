@@ -182,8 +182,10 @@ and job_kill work on a subagent with no changes.
 
 What that implies:
 
-  - the report is the child's final turn, and its parent cannot ask it to elaborate
-    without starting it over. A child writes for a reader who has no follow-up.
+  - the report is the child's final turn, but not its last word: a parent that
+    needs more sends a follow-up with job_send, which resumes the child's session
+    with its full history rather than starting it over. Write the report as if it
+    were all that gets read, because it is what gets read first.
   - waiting is the correct move after delegating. A parent that keeps working beside
     its children has not delegated anything; it has run the task twice, on the same
     model, in the same tree, and paid for both.

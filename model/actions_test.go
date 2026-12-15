@@ -299,6 +299,9 @@ func TestToolSetRenderingsAgree(t *testing.T) {
 	// generally rather than per-tool so a sixth tool cannot be hidden by
 	// accident. A subagent cannot recurse; everything else it can do, it is told
 	// it can do (§5.6, and the reversal recorded at model/tools.go:56-70).
+	// `history` is no longer the stated second exception: a child that compacts
+	// must be able to recall its own elided turns, and the handler scopes every
+	// child query to the child's session row.
 	if !TopLevelTools().Has(ToolAgent) {
 		t.Error("a top-level session is missing the spawn tool")
 	}
@@ -306,15 +309,15 @@ func TestToolSetRenderingsAgree(t *testing.T) {
 		t.Error("a subagent was offered the spawn tool")
 	}
 	for _, tool := range TopLevelTools() {
-		if tool.Name == ToolAgent || tool.Name == ToolHistory {
-			continue // the two stated exceptions to the one-value rule
+		if tool.Name == ToolAgent {
+			continue // the one stated exception to the one-value rule
 		}
 		if !SubagentTools().Has(tool.Name) {
 			t.Errorf("a subagent is missing %q, which is not a stated exception", tool.Name)
 		}
 	}
-	if SubagentTools().Has(ToolHistory) {
-		t.Error("a subagent was offered history, and could read its parent's live transcript")
+	if !SubagentTools().Has(ToolHistory) {
+		t.Error("a subagent was refused history, and cannot recall turns a compaction elided")
 	}
 	// `job_send` is the case the old rule removed, so it is named explicitly:
 	// a subagent is offered it today even though it can create no agent-kind job,

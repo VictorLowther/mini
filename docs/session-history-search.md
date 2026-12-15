@@ -231,6 +231,12 @@ surface stays one schema.
 
 ## 6. Subagents
 
+> **Superseded (2026-12):** `history` is no longer withheld from subagents. It is
+> offered to them, and `agent.historyObservation` pins both query modes to the
+> child's own session row, so a child can recall turns a compaction elided without
+> reading its parent's live transcript. `agent` is once again the only withheld
+> tool; the one-value rule in `model.ToolSet` is unchanged. The argument below is
+> kept as the reason the scoping had to be added.
 `model.ToolSet.SubagentTools()` currently withholds exactly one capability,
 `agent`, and `AGENTS.md` records that any further exception must be stated rather
 than inferred. Recommend making `history` the stated second exception: turns are
@@ -303,7 +309,8 @@ afterwards.
   expensive, measure it before adding a denormalised column.
 - **Q3 — subagent visibility, settled by implementation.** Withhold as recommended in §6, or keep the
   one-value rule and scope child queries? Implemented as the stated exception:
-  `history` joins `agent` in `SubagentTools()`'s omission.
+  `history` joins `agent` in `SubagentTools()`'s omission. **Superseded:** the
+  second option won — `history` is offered and child queries are scoped (§6).
 - **Q4 — full tool output.** Confirmed out of the first pass: those files stay on
   disk and are searched with existing Unix tools; hits point at the same paths.
   Recorded here so a later pass does not mistake it for an oversight.

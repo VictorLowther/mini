@@ -189,6 +189,14 @@ func TestCompactionFiresAtTriggerAndProjects(t *testing.T) {
 	if role, _ := synth["role"].(string); role != "user" || !strings.Contains(content, "Carry on") {
 		t.Fatalf("turn 2 = %v, want the synthesized summary user turn", synth)
 	}
+	// Recall after the boundary goes through `history`, not through a ledger
+	// of result paths appended to the summary.
+	if !strings.Contains(content, "`history` tool") {
+		t.Error("the projected summary does not tell the model it can recall elided turns")
+	}
+	if strings.Contains(content, "Earlier command outputs") {
+		t.Error("the summary still lists every elided tool result's disk path")
+	}
 	for _, q := range d.Queries {
 		assertWireLegal(t, q)
 	}

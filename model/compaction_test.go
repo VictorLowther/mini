@@ -94,6 +94,21 @@ func TestProjectContextAnchor(t *testing.T) {
 	}
 }
 
+// The compaction steering hands recall to `history` rather than to a list of
+// result paths. The store keeps every turn, so an elided detail is a query
+// away; spending the summary's budget on disk addresses bought a second copy
+// of a promise the tool already keeps.
+func TestSummaryHeadPointsAtHistory(t *testing.T) {
+	if !strings.Contains(summaryHead, "`history` tool") {
+		t.Error("the compaction head does not offer history for recalling elided turns")
+	}
+	for _, gone := range []string{"result paths the summary lists", "grep, sed -n, or tail"} {
+		if strings.Contains(summaryHead, gone) {
+			t.Errorf("the compaction head still promises %q", gone)
+		}
+	}
+}
+
 func TestProjectContextStackedAnchors(t *testing.T) {
 	// Anchor 1 elides turns 3-8; anchor 2 (larger tail budget) reaches back
 	// into turns anchor 1 kept. Its summary must replace the old summary,

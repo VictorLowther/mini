@@ -1215,7 +1215,7 @@ func announcedSkills(v any) map[string]skills.AdvertisedSkill {
 // the constant moving with it, which is the same lesson extraction already learned the
 // hard way: a fingerprint over content alone stays current for the wrong reason, and
 // every install made by the old build keeps its old result forever.
-const PromptVersion = 8
+const PromptVersion = 9
 
 // instructionSteer is the short note that re-issues, on a resumed session, the guidance
 // its system prompt already carries: go read the repository's instruction files yourself.

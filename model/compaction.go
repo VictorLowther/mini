@@ -45,10 +45,11 @@ const (
 // compaction; the steering sentences are little-coder's lesson (#68): a
 // model that re-explores what the summary already tells it re-inflates the
 // context toward the next compaction. mini's promise is stronger than other
-// harnesses': raw outputs are not lost, they are on disk.
+// harnesses': compaction takes turns out of the window, not out of the store,
+// and the `history` tool can read them back.
 const summaryHead = `The conversation before this point was compacted into the summary below; the turns that follow it are verbatim.
 
-Do not re-read files or re-run commands whose results already appear in the summary or in the recent turns. The complete, untruncated output of every earlier command remains on disk at the result paths the summary lists; read those with grep, sed -n, or tail instead of regenerating them.
+Do not re-read files or re-run commands whose results already appear in the summary or in the recent turns. Details this summary had to elide still live in this session's transcript: use the ` + "`history`" + ` tool to search or read those turns back instead of regenerating them.
 
 <summary>
 `

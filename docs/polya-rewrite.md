@@ -590,7 +590,8 @@ is the "one home" rule applied to the prompt and the schema.
 2. **The `ledger` tool**: schema block, one line in `TopLevelTools()`, one `case` in
    `runCall` (`agent/agent.go:2652-2661`), `ledgerObservation`, `SelfContained: true`.
    Usable headless from here.
-3. **The compaction block**, plus the directive and `outputLedger` duties it retires.
+3. **The compaction block**, plus the directive and `outputLedger` duties it retires
+   (`outputLedger` has since been removed; `history` covers recall).
    This is the step that proves the map survives, and the first place the design can lie.
 4. **Goals: a human write that always lands, and a model write that lands once.** `Session >
    Set goal…` (`setGoalPane`) and `--goal` are the human's and replace whatever the map holds;

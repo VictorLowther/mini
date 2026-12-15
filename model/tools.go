@@ -64,12 +64,18 @@ func TopLevelTools() ToolSet {
 }
 
 // SubagentTools is what a session spawned by another session is offered: every
-// tool a top-level session has except the two stated here: `agent`, which
-// lets it have children, and `history`, which would let it read its parent's
-// in-progress transcript. Both exceptions are stated, not inferred.
+// tool a top-level session has except `agent`, which lets it have children.
+// That one exception is stated, not inferred.
 //
 // Dropping the spawn tool is the ruling (§5.6) - a subagent that cannot see the
 // capability cannot reach for it, and there is no refusal for it to retry past.
+//
+// `history` used to be withheld here as well, on the argument that an unscoped
+// child query could read its parent's in-progress transcript. That was reversed:
+// a child that runs long enough to compact needs its own elided turns back, and
+// the tool now pins every query to the child's own session row. Withholding it
+// forbade the recall along with the reach; scoping keeps the one-value rule and
+// the use.
 //
 // It used to drop `job_send` too, on the argument that a subagent can create no
 // agent-kind jobs, so the tool "has no possible target". That reasoning is
@@ -93,7 +99,7 @@ func TopLevelTools() ToolSet {
 func SubagentTools() ToolSet {
 	set := ToolSet{}
 	for _, t := range TopLevelTools() {
-		if t.Name == ToolAgent || t.Name == ToolHistory {
+		if t.Name == ToolAgent {
 			continue
 		}
 		set = append(set, t)

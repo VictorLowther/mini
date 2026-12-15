@@ -369,7 +369,8 @@ delegated work. Nothing that makes `ledger` a task system rather than an outline
 1. **Name.** `ledger` is already two things here: the `tool_calls` rows are *"the ledger"*
    (`model/model.go:44`, `model/actions.go:164`, `agent/agent.go:2386`), and
    `outputLedger` (`agent/compaction.go:381`) is the list of result files a post-compaction
-   model is handed. The collision is either confusing or the point — §6.8 argues the new
+   model is handed (**superseded**: that ledger is gone, and recall now goes through
+   `history`). The collision is either confusing or the point — §6.8 argues the new
    tool absorbs part of `outputLedger`'s duty. `outline` is the word in the brief and is
    free, though `outline` is also already used for card borders (`ui/fyneview.go:1622-1626`).
 2. **Does the ledger gate anything?** Nothing in `codex`/`crush`/`goose`; `zero` nudges up

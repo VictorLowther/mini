@@ -735,7 +735,9 @@ var HISTORY_TOOL = map[string]any{
 			"all projects. A hit's `result` line is the path of the full tool " +
 			"output file - read it with the `read` tool, the way you would read " +
 			"any other file. Full command output is not indexed: use bash and " +
-			"Unix tools for that.",
+			"Unix tools for that. A subagent is scoped to its own session: " +
+			"`session` and `project` are ignored for it, so it can recall its " +
+			"own elided turns but cannot read its parent's live transcript.",
 		"parameters": map[string]any{
 			"type": "object",
 			"properties": map[string]any{
