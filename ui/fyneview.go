@@ -17,6 +17,7 @@ import (
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 
+	"github.com/VictorLowther/mini/help"
 	"github.com/VictorLowther/mini/model"
 )
 
@@ -2723,7 +2724,7 @@ func newChatInput(v *guiView) *chatInput {
 	//
 	// The keyed literal sets what the constructor would have, minus the claim.
 	e := &widget.Entry{MultiLine: true, Wrapping: fyne.TextWrapWord}
-	e.PlaceHolder = "message · enter sends · ⌘/ctrl+enter adds a newline · help: ⌘/"
+	e.PlaceHolder = "message · enter sends · " + help.ShortcutModifier() + "+enter adds a newline · help: ⌘/"
 	c := &chatInput{Entry: e, v: v}
 	c.ExtendBaseWidget(c) // now the first call, so it lands: one identity, one renderer
 	return c

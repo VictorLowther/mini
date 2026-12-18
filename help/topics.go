@@ -549,7 +549,7 @@ room.
 
 The input box is live whenever the harness is waiting, including at the "Agent is
 ready" prompt, where the next thing you type continues the conversation. Enter sends;
-⌘/ctrl+enter adds a newline. While work is in flight, what you type is queued and
+` + ShortcutModifier() + `+enter adds a newline. While work is in flight, what you type is queued and
 delivered before the model's next call rather than cutting into the turn that is
 running.
 

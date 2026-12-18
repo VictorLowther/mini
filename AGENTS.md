@@ -39,7 +39,7 @@ go run ./cmd/bubblemock                                             # every card
 - Window smoke test: with `go run ./testdata/fakesushi -addr :8009 -delay 150ms
   -keepalive` running, launch `./mini --url http://127.0.0.1:8009 -m test-model`,
   start a session from the form, and check Run ▸ Mode (Alt+1/2/3), Run ▸ Compact now
-  (Alt+4), View ▸ Show thinking, Help ▸ Menus and keyboard shortcuts (⌘/), ⌘/Ctrl+Enter
+  (Alt+4), View ▸ Show thinking, Help ▸ Menus and keyboard shortcuts (⌘/), the platform's shortcut modifier + Enter (⌘ on macOS, Ctrl elsewhere)
   for a newline, Session ▸ Memory, Session ▸ Export, and Run ▸ Quit / Session ▸ End session.
 - `./mini` and `debug.log` at the root are gitignored artifacts. Rebuild before
   trusting `./mini --help` to describe the flags.

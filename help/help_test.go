@@ -1,6 +1,7 @@
 package help
 
 import (
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -24,6 +25,43 @@ func TestEveryTopicIsComplete(t *testing.T) {
 		if !strings.Contains(tpc.Body, "\n") {
 			t.Errorf("%s: body is one line", tpc.Name)
 		}
+	}
+}
+
+// TestNewlineHelpNamesOnlyThePlatformChord: Fyne's shortcut modifier is ⌘ on
+// macOS and Ctrl elsewhere. Naming both tells a reader to try a chord the window
+// will never accept, so the written help must follow the platform.
+func TestNewlineHelpNamesOnlyThePlatformChord(t *testing.T) {
+	body, ok := Lookup(written, "gui")
+	if !ok {
+		t.Fatal("the gui topic is missing")
+	}
+	line := ""
+	for _, l := range strings.Split(body.Body, "\n") {
+		if strings.Contains(l, "enter adds a newline") {
+			line = l
+			break
+		}
+	}
+	if line == "" {
+		t.Fatal("the gui topic does not name the newline chord")
+	}
+	want := ShortcutModifier()
+	if runtime.GOOS == "darwin" && want != "⌘" {
+		t.Errorf("shortcut modifier on macOS = %q, want ⌘", want)
+	}
+	if runtime.GOOS != "darwin" && want != "Ctrl" {
+		t.Errorf("shortcut modifier off macOS = %q, want Ctrl", want)
+	}
+	if !strings.Contains(line, want+"+enter") {
+		t.Errorf("newline help = %q, want the platform chord %q", line, want)
+	}
+	other := "Ctrl"
+	if want == "Ctrl" {
+		other = "⌘"
+	}
+	if strings.Contains(line, other+"+enter") || strings.Contains(line, other+"/"+want) {
+		t.Errorf("newline help = %q, which also advertises a chord this platform does not accept", line)
 	}
 }
 

@@ -19,9 +19,21 @@ package help
 
 import (
 	"fmt"
+	"runtime"
 	"sort"
 	"strings"
 )
+
+// ShortcutModifier is the glyph for the platform's primary shortcut modifier:
+// ⌘ on macOS, Ctrl elsewhere. It follows fyne.KeyModifierShortcutDefault, so the
+// help names the chord the window actually accepts instead of listing a key that
+// only works on another platform.
+func ShortcutModifier() string {
+	if runtime.GOOS == "darwin" {
+		return "⌘"
+	}
+	return "Ctrl"
+}
 
 // Topic is one entry of the guide.
 type Topic struct {

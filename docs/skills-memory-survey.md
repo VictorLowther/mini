@@ -5,7 +5,7 @@
 > the print front end and its slash commands were retired. `mini` now opens the desktop
 > window; actions live in its menus and chords (Run ▸ Mode with Alt+1/2/3, View ▸ Show
 > thinking, Help ▸ Menus and keyboard shortcuts with ⌘/, Session ▸ Memory, Run ▸ Compact
-> now with Alt+4, ⌘/Ctrl+Enter for a newline, Run ▸ Quit / Session ▸ End session) and are
+> now with Alt+4, the platform's shortcut modifier + Enter (⌘ on macOS, Ctrl elsewhere) for a newline, Run ▸ Quit / Session ▸ End session) and are
 > documented by `mini help` (`help/topics.go`) and `README.md`. Terminal `mini config`
 > and `mini sessions` remain for maintenance, including `mini sessions export -o FILE`.
 > Passages below that describe printing, headless runs, typed command words or the old
