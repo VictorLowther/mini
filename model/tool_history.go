@@ -14,7 +14,9 @@ var HISTORY_TOOL = map[string]any{
 			"because `prc_v2` tokenises as two words. Results are the original " +
 			"turns, not summaries. Without `query`, use `session` with `from_seq` " +
 			"and `to_seq` to read a verbatim window of turns; `session` may be an " +
-			"id prefix, and defaults to this session. Search defaults to this " +
+			"id prefix, and defaults to this session. Reading turn 1 of a session is " +
+			"seldom useful: it is the system prompt, shared across sessions and " +
+			"not session specific. Search defaults to this " +
 			"session's project; pass `project` to search another one, or `*` for " +
 			"all projects. A hit's `result` line is the path of the full tool " +
 			"output file - read it with the `read` tool, the way you would read " +

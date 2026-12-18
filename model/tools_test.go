@@ -165,3 +165,16 @@ func TestToolSpecsAreComplete(t *testing.T) {
 		}
 	}
 }
+
+// The history tool's window mode makes it tempting to start at seq 1, which is
+// the shared system prompt rather than a record of this session. The caution has
+// to live in the schema: it is the only place a model reads how to use the tool.
+func TestHistoryDescriptionDiscouragesReadingTheSystemPrompt(t *testing.T) {
+	fn, _ := HISTORY_TOOL["function"].(map[string]any)
+	desc, _ := fn["description"].(string)
+	for _, want := range []string{"turn 1", "system prompt", "shared across sessions", "not session specific"} {
+		if !strings.Contains(desc, want) {
+			t.Errorf("the history description no longer says %q", want)
+		}
+	}
+}
