@@ -14,9 +14,12 @@ The model is served by a local OpenAI-compatible server (sushi by default). The
 conversation, its cost, and every command's complete output are kept in a session
 database under ~/.mini, so a run can be resumed, exported, or simply looked at later.
 
-There are two front ends. The desktop window is the default and holds one tab per
-session; -p runs headless on stdout with prompts on stdin, which is what scripts and
-a piped stdout get.`
+mini opens one desktop window with a tab per session; there is no terminal run
+mode. ` + "`mini help`" + ` lists the topics here, and ` + "`mini config`" + ` and ` + "`mini sessions`" + `
+maintain settings and stored conversations from a terminal. The ` + "`printing`" + ` front
+end, its one-shot flags and its slash commands were retired; their replacements
+are menu items and chords in the window (Run ▸ Mode, View ▸ Show thinking,
+Session ▸ Memory, Help ▸ Menus and keyboard shortcuts).`
 
 // written is the guide, in reading order: start here, then the machinery in the order
 // a run meets it, then what outlives the run.
@@ -26,12 +29,12 @@ var written = []Topic{
 		Summary: "starting a session, choosing a model, resuming one",
 		Body: `Running mini
 
-  mini                          open the window with no conversation in it
-  mini -t "..."                 open the window already working on that task
-  mini -r                       resume this repository's most recent session
-  mini -r 3f9a                  resume the session whose id starts 3f9a
-  mini -p -t "..."              headless: transcript on stdout, prompts on stdin
+  mini                          open the desktop window with no conversation in it
+  mini -m test-model --url URL  point the window at a local sushi server
+  mini -c model.max_tokens=2048 override one setting for this launch
   mini --version                print the version and exit
+  mini help                     list the subcommands and topics
+  mini help running             show this text
 
 The window opens on a start form rather than a conversation: it does not create a
 session, claim one, or ask the server anything until you say what you want. Tabs you
@@ -43,16 +46,16 @@ Flags are the fast overrides:
 
   -m, --model NAME              which model to ask for
   --url URL                     the server to ask (default http://127.0.0.1:1234)
-  -t, --task TEXT               the first thing to work on
   -c, --config KEY=VALUE        override one setting, repeatable; a file path layers
-  -o, --output FILE             write a trajectory JSON after every step
-  -y, --yolo                    run commands without asking (see: modes)
-  -p, --print                   headless; also implied when stdout is not a terminal
-  --exit-immediately            end the run at the submission instead of asking
   --thinking LEVEL              reasoning effort: off|low|medium|high|xhigh|max
   --max-tokens N                cap one response's output tokens
   --log-file PATH               also write DEBUG logs here
   --cpuprofile, --memprofile    profile the whole run
+
+` + "`mini -h`" + ` prints the same flags; the window itself takes no flags beyond these
+launch overrides. Starting, reopening and exporting a conversation are window
+actions (Session ▸ Reopen sessions…, Session ▸ Export), while ` + "`mini config`" + `
+and ` + "`mini sessions`" + ` maintain settings and stored sessions in a terminal.
 
 Nothing needs to be installed to talk to a model, and nothing is remembered that you
 did not set: a credential comes from model.api_key, MINI_API_KEY, or the setup wizard,
@@ -73,8 +76,9 @@ mini asks before it runs something, and how loudly depends on the mode:
   human    the model is not asked for anything. What you type is the command,
            and it runs.
 
-Set it per run with -y, per machine with the setting agent.mode, or per session in the
-window with Run ▸ Mode (⌥1 ask, ⌥2 run without asking, ⌥3 type it yourself). The window's
+Set it per machine with the setting agent.mode (or mini config set agent.mode ...),
+or per session in the window with Run ▸ Mode (Alt+1/2/3: ask, run without asking,
+type it yourself). The window's
 title and the menu's checkmark both say which mode the selected session is in, because
 the mode decides whether a keystroke runs something and guessing is not good enough.
 
@@ -123,12 +127,11 @@ The working directory, this program's own state directory (where command output
 files live, which the jobs listing tells the model to read) and every skill
 directory are readable without being listed.
 
-When a read is what a prompt is about, two extra keys answer it: /a allows that
-directory and /f that one file, for the rest of this session only. They are not
-offered on a command confirmation, because there is nothing to grant, and they do not
-write any file — a grant that survived the window closing without saying so would be
-a setting the human believes they removed by quitting. To make one stand, put the
-path in agent.read_allow.
+When a read is what a prompt is about, the confirmation offers the same choice as
+any other: approve that read, or type a comment explaining the refusal. There are no
+typed per-session grant keys any more — a standing read-path exception is a setting
+(agent.read_allow), not a word typed into a prompt, so nothing is written by a
+confirmation. To make an exception stand, put the path in agent.read_allow.
 
 WHAT THIS DOES NOT COVER: the shell. ` + "`read`" + ` obeys these lists and ` + "`cat`" + ` does not,
 because mini has no OS sandbox to put the same lists into yet — the way zero and
@@ -221,7 +224,7 @@ agent.compact_keep_tokens verbatim, and never touches the first two rows — the
 prompt and the task — so the instructions and the request themselves are not paraphrased.
 A summary supersedes the one before it rather than stacking beneath it.
 
-To do it on purpose: Run ▸ Compact now in the window, /compact in print mode. It arms
+To do it on purpose: Run ▸ Compact now (Alt+4) in the window. It arms
 the event; it runs on the agent goroutine at the next step boundary, before the model
 is asked, never from the UI thread, because it is itself a model call. If the agent is
 not running there is nothing to compact, and it says so.
@@ -284,7 +287,7 @@ goal: a top-level session may need a round or two of conversation before there i
 something actionable to write down, and a seed made whatever the human typed first
 into a destination they never agreed to, under their own name. The objective is
 writable once, by whoever gets there first, and immutable after that -- the human
-through --goal or Session > Set goal, or the model in the call that creates the
+through Session ▸ Set goal…, or the model in the call that creates the
 route. A child's prompt tells it to name its own, since its opening prompt is its
 task.
 
@@ -363,9 +366,8 @@ memory a session records is seen by the next one, not by the conversation that w
 it - the prompt is the cache prefix and is never edited mid-session. Neither file is
 rendered when there is nothing in it.
 
-Session ▸ Memory ▸ Remember something... adds one lesson, and /remember does the same
-in print mode. /remember global ... and Remember something in every project... pin the
-lesson in the common margin instead. The reply says what happened to the file rather
+Session ▸ Memory ▸ Remember something… adds one lesson, and Remember something in
+every project… pins it in the common margin instead. The reply says what happened to the file rather
 than just confirming:
 whether the lesson was a duplicate, whether it was shortened, and how many fell off
 the end of the 100-entry cap, because an eviction nobody reports is a memory that
@@ -384,8 +386,8 @@ AGENTS.md was written by someone who decided what belongs in it, so truncating o
 prioritises nothing and merely withholds its tail; memory accretes, and something has to
 make it be re-read.
 
-Session ▸ Memory ▸ Memory files... names both paths, and Common margin files... names
-the global pair; /memory and /memory global do the same in print mode. There is no editor to open:
+Session ▸ Memory ▸ Memory files… names both paths, and Common margin files… names
+the global pair. There is no editor to open:
 the window is a GUI and this is a desktop, so it gives you the paths and the files stay
 ordinary files, editable by anything you point at them. That is also the per-entry
 delete - edit the line out. It matters because mini cannot make memory a privilege
@@ -395,7 +397,7 @@ build a fence only a well-behaved model obeys.
 
 Session ▸ Memory ▸ Consolidate the summary now starts a subagent that reads both files
 and proposes a shorter summary; Consolidate the common margin now does it for the
-global pair, and /memory global consolidate is the print-mode form. Its report is never
+global pair. Its report is never
 written straight to disk: the
 result is adopted only through the one function that replaces summary.md, and if the
 child wrote nothing, failed, or produced an empty or oversized document, the old
@@ -466,7 +468,7 @@ description that is longer than the spec allows, is warned about and loaded anyw
 skills written for other agents trip those rules constantly. What is skipped, with
 the reason printed, is a skill with no usable frontmatter (no fence, or YAML that
 will not parse), no usable description, an unreadable file, one over the 1 MiB size
-limit, or a name containing a path separator. Warnings go to the log and to /skills.
+limit, or a name containing a path separator. Warnings go to the log and to Session ▸ Skills.
 
 To see what a session was offered: Session ▸ Skills. Each skill is ticked once a
 command in that conversation has named its files, and the header counts how many went
@@ -551,10 +553,11 @@ shift+enter adds a newline. While work is in flight, what you type is queued and
 delivered before the model's next call rather than cutting into the turn that is
 running.
 
-The window has no command line. Everything a terminal does with a slash word is a menu
-item or a chord here, so a line starting / is a sentence about a path:
+Every action in the window is a menu item or a chord; there is no command line, so a
+line starting / is just text for the conversation:
 
-  Run      Cancel turn · Compact now · Mode (⌥1 ask · ⌥2 run everything · ⌥3 you drive) · Quit (⌘Q)
+  Run      Cancel turn · Compact now (⌥4) · Mode (⌥1 ask · ⌥2 run everything ·
+           ⌥3 you drive) · Quit (⌘Q)
   Edit     Copy (⌘C, in the input and in any card)
   Session  Next/Previous (⌥→ ⌥←) · Pause/resume (⌘.) · Export · Skills (what is
            offered, and which this session actually read) · Reopen · Delete ·
@@ -578,34 +581,6 @@ them — it re-asks.
 
 The window mutes the process logger while a run is in flight, since nobody reads a
 terminal the window has superseded; logs go back to the terminal when it closes.`,
-	},
-	{
-		Name:    "printing",
-		Summary: "headless runs, stdin prompts, and the command line print mode keeps",
-		Body: `Print mode
-
-  mini -p -t "..."              transcript on stdout, prompts on stdin
-  mini -t "..." | tee log       headless without the flag: a stdout that is not a
-                                terminal picks print mode, because there is no window
-                                to draw in and no human watching one
-
-Print mode keeps the command line the window gave up. At a prompt:
-
-  /y  /c  /u          switch to yolo, confirm, or human mode
-  /m                  multi-line input for the next line
-  /h                  the command list, printed into the transcript
-  /t                  toggle the model's thinking text
-  /compact            summarize the earlier context before the next turn
-  /quit               agree the run is over at the ready prompt
-
-Enter at a confirmation confirms; text rejects and becomes the reason. Enter at the
-ready prompt re-asks rather than quitting, so a stray keystroke cannot end a run.
-
-The script-friendly shape is the point: -y never asks, --exit-immediately ends at the
-submission, -o writes a trajectory after every step so a crash still leaves the last
-complete one, and ` + "`mini sessions export`" + ` rebuilds one from the store afterwards. A
-run of its own accord writes nothing beside the database; no trajectory file appears
-unless you asked for it by name or exported it later.`,
 	},
 	{
 		Name:    "config",
@@ -691,8 +666,9 @@ it is deliberate. A tree holding a session another live process has open is skip
 so collecting from the command line
 cannot delete what a window is looking at.
 
-Resuming is a flag, not a subcommand: ` + "`mini -r`" + ` takes this project's most recent
-session and ` + "`mini -r 3f9a`" + ` the one whose id starts that way. A resumed session replays
-the transcript from the store, including the system prompt it was started under, so an
+Reopening is a window action, not a flag: ` + "`mini sessions`" + ` lists the stored
+sessions in a terminal, and Session ▸ Reopen sessions… restores chosen ones to the
+window with their subagents. A reopened session replays the transcript from the store,
+including the system prompt it was started under, so an
 upgrade that changed the instructions does not silently change the middle of a
 conversation someone was still having.`

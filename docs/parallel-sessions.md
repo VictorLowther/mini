@@ -1,5 +1,18 @@
 # Parallel Sessions Research
 
+> **Status 2026-12-16 (GUI-only).** The one-shot CLI (`-p/--print`, `-y/--yolo`,
+> `-t/--task`, `-r/--resume`, `-o/--output` at run time, `--exit-immediately`, `--goal`),
+> the print front end and its slash commands were retired. `mini` now opens the desktop
+> window; actions live in its menus and chords (Run ▸ Mode with Alt+1/2/3, View ▸ Show
+> thinking, Help ▸ Menus and keyboard shortcuts with ⌘/, Session ▸ Memory, Run ▸ Compact
+> now with Alt+4, Shift+Enter for a newline, Run ▸ Quit / Session ▸ End session) and are
+> documented by `mini help` (`help/topics.go`) and `README.md`. Terminal `mini config`
+> and `mini sessions` remain for maintenance, including `mini sessions export -o FILE`.
+> Passages below that describe printing, headless runs, typed command words or the old
+> flags are historical design rationale, not behaviour that ships; the specific ones
+> are marked where they occur.
+> In particular §§3.7, 8.6, 8.10, 8.12 and 8.21 describe a second front end or a command line that no longer exists.
+
 Status: **built through §7 step 6.** The prerequisite (steps 1-5) and feature 1 -
 subagents - are in the tree and tested; what remains is step 7, the multi-session
 UI, and the confirmation bubbling it carries (the one thing that makes spawning
@@ -2213,6 +2226,12 @@ per-session **pause** (`CancelTurn` exists on the session; nothing exposes it as
 pause) and a view of a session's **outstanding jobs** endable independently of the
 session that started them, which is what makes §5.10's deliberate "no auto-kill"
 residue visible.
+> **Historical (GUI-only 2026-12-16):** the tab-level and window-level command words
+> below were retired with the print front end. The scope ruling is kept for its reason
+> about which actions belong to a session and which to the window; the actions now
+> live in Run ▸ Mode (Alt+1/2/3), View ▸ Show thinking, Session ▸ End session and
+> Run ▸ Quit.
+
 ### 8.6 Step 7.6: what each command acts on, and a leaving that says so
 
 Half of this increment was already true by construction once a session owned its
@@ -2420,6 +2439,9 @@ export, not a side effect. The side effect was worse than "at session end" sound
 `Loop.save()` rewrote that whole file after every step, so a run quietly produced a
 growing JSON document in `~/.mini/trajectories/` whether or not anyone wanted it.
 
+> **Historical:** the per-run `-o` flag and `mini -p` are gone; `agent.output_path`
+> and `mini sessions export -o FILE` are the surviving named-output paths.
+
 Now `Process.explicitOutputPath` returns a path only when the human named one -
 `Spec.OutputPath`, `-o`, or `agent.output_path` - and "" otherwise, which `Loop.Save`
 already treats as nowhere to write. `mini -p -o traj.json` keeps working exactly as
@@ -2509,6 +2531,9 @@ stale text is the lying affordance §8.6 refuses to ship.
 ### 8.12 Live cards: a running command's output, and a running child's progress
 
 The two gaps §8.11 left named, closed.
+
+> **Historical:** this passage's "print mode implements neither half" names the
+> retired front end; `CallOpener` is now reached from the window only.
 
 **A foreground call's card follows its output.** The loop opens a call's result file
 *before* executing it - `Recorder.OpenToolCall` returns the row with the file already
@@ -3160,6 +3185,9 @@ because holding it across `Hooks.OnMessage` would deadlock against a front end t
 reads `Snapshot` back through the same mutex. `CancelTurn`'s handle is the field
 `InTurn` reads, and it is set and cleared inside `Run`'s step bracket, not under any
 lock the UI also wants.
+
+> **Historical:** the hand-assembled `--print` front end named below was retired;
+> `GUI.Resume` is now the only path that restores a tab.
 
 ### 8.21 A window remembers its tabs, and can take back ones it dropped
 

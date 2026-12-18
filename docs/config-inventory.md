@@ -1,5 +1,18 @@
 # Where mini's configuration lives, and where it should go
 
+> **Status 2026-12-16 (GUI-only).** The one-shot CLI (`-p/--print`, `-y/--yolo`,
+> `-t/--task`, `-r/--resume`, `-o/--output` at run time, `--exit-immediately`, `--goal`),
+> the print front end and its slash commands were retired. `mini` now opens the desktop
+> window; actions live in its menus and chords (Run ▸ Mode with Alt+1/2/3, View ▸ Show
+> thinking, Help ▸ Menus and keyboard shortcuts with ⌘/, Session ▸ Memory, Run ▸ Compact
+> now with Alt+4, Shift+Enter for a newline, Run ▸ Quit / Session ▸ End session) and are
+> documented by `mini help` (`help/topics.go`) and `README.md`. Terminal `mini config`
+> and `mini sessions` remain for maintenance, including `mini sessions export -o FILE`.
+> Passages below that describe printing, headless runs, typed command words or the old
+> flags are historical design rationale, not behaviour that ships; the specific ones
+> are marked where they occur.
+> In particular §§3, 7, 8.3, 9.7 and 11.3 still cite the retired per-run flags and command words.
+
 Survey of every setting mini reads, its current storage, its scope, and its proposed
 disposition. This is the planning document for "runtime-changeable configuration belongs
 in the sqlite database", not a record of a change already made.
@@ -521,6 +534,11 @@ Keep three tiers and reduce their overlap to two storage mechanisms:
    the `environment.env` bundle, plus anything a fresh install needs with an empty
    database. Keep `-c key=value` as the escape hatch and as the layer that outranks the
    stored value for one run.
+> **Historical (2026-12-16):** the `-t`, `-r`, `-o`, `-p` and `-exit-immediately`
+> entries in this list were retired with the one-shot front end. The surviving launch
+> overrides are `-m`, `--url`, `--thinking`, `--max-tokens`, `-c`, `--log-file`,
+> `--cpuprofile` and `--memprofile`.
+
 3. **Flags** — genuinely per-invocation only: `-t`, `-r`, `-c`, `-o`, `-p`,
    `-exit-immediately`, the profilers. `-m`/`--url`/`--thinking`/`-y`/`--max-tokens`
    become *per-run overrides* of a stored value rather than the only way to say them.
@@ -1010,6 +1028,10 @@ Same sandbox `HOME`, same `.env` containing `MINI_STATE_DIR=/tmp/envp2-STATE`:
     $ mini -p -t "hi"                                # .env only, via buildRun
     Session 01a1fa5f-… — resume with mini -r 01a1fa5f-…   # wrote /tmp/envp2-STATE/sessions.db
 
+> **Historical:** the `mini -p -t "hi"` transcript above comes from the retired front
+> end. The storage disagreement it shows is still reproducible from the window with
+> `mini --url ... -m ...` alongside the terminal `mini sessions`.
+
 `mini sessions` looked in `$HOME/.mini` and could not create it (the missing
 `EnsureStateDir` of §6.18); `mini -p` read the same `.env` and used `/tmp/envp2-STATE`. The
 two commands disagree about where the user's sessions are, and the one that gets it wrong is
@@ -1256,7 +1278,9 @@ winner — the file — so the Go constants below stop being a second authority.
 **Today the file was not always present, and that was a live bug rather than a design gap — fixed in `c0d3ffd`, before any of the rest of this plan. What follows is the record.**
 `buildConfig` loads it only inside `if len(specs) == 0` (`main.go:1135-1138`), so any `-c`
 *replaces* it — and `-c`'s own help admits it: "replaces the default mini.yaml" (`:169`). One
-`key=value` therefore discards all 10 KB of prompt templates. Reproduced:
+`key=value` therefore discards all 10 KB of prompt templates. Reproduced (historical — the print flags below no longer exist):
+
+    $ mini -p -t hi -c agent.mode=yoloReproduced:
 
     $ mini -p -t hi -c agent.mode=yolo
     mini: the agent config needs system_template and instance_template

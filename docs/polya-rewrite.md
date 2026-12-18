@@ -1,5 +1,18 @@
 # The Map and the Territory: the `ledger` Tool, and the Pólya Rewrite
 
+> **Status 2026-12-16 (GUI-only).** The one-shot CLI (`-p/--print`, `-y/--yolo`,
+> `-t/--task`, `-r/--resume`, `-o/--output` at run time, `--exit-immediately`, `--goal`),
+> the print front end and its slash commands were retired. `mini` now opens the desktop
+> window; actions live in its menus and chords (Run ▸ Mode with Alt+1/2/3, View ▸ Show
+> thinking, Help ▸ Menus and keyboard shortcuts with ⌘/, Session ▸ Memory, Run ▸ Compact
+> now with Alt+4, Shift+Enter for a newline, Run ▸ Quit / Session ▸ End session) and are
+> documented by `mini help` (`help/topics.go`) and `README.md`. Terminal `mini config`
+> and `mini sessions` remain for maintenance, including `mini sessions export -o FILE`.
+> Passages below that describe printing, headless runs, typed command words or the old
+> flags are historical design rationale, not behaviour that ships; the specific ones
+> are marked where they occur.
+> In particular §§7 and 10 cite headless runs as if they were still a mode.
+
 Design doc, 2026-11-25. Groundwork: `docs/ledger-survey.md` (the checklist half of the
 peer set) and three follow-up surveys of the halves that doc did not cover — how peers
 hold a *problem statement*, how they model *verification and finishing*, and how they
@@ -450,6 +463,9 @@ What the detectors are good at, and what mini already does:
   entries (`agent/read.go:116-175`, threshold following oh-my-pi's measured "29 bare
   re-reads of one file, ~645k tokens"), and the consecutive-format-error breaker that
   stops and hands the session over (`repeatedFailureNote`).
+> **Historical:** the "headless run" cited in the next bullet is a peer-harness
+> incident, not a mode mini still offers; the pairing argument is what survives.
+
 - **The pairing is the finding: a counter earns its keep only by delivering a message.**
   qwen-code's shipped default is `warn`, where all nine detectors run and the run never
   halts (`DEFAULT_LOOP_PROTECTION = 'warn'`, `loop-protection.ts:14,22`) — it just talks,
@@ -590,6 +606,9 @@ clears its authorship with it.
 Measured cost of step 8: the system template went from 17,173 to 19,739 characters
 (+14.9%) after trimming the parts that duplicated `LEDGER_TOOL`'s description, which
 is the "one home" rule applied to the prompt and the schema.
+
+> **Historical:** "usable headless" in step 2 below referred to the retired one-shot
+> front end; the tool is now used from the window.
 
 1. **The document type + three columns + tests** — `ledger TEXT`, `ledger_peak INTEGER`,
    `ledger_peak_items INTEGER` (§5). No tool, no UI. Marshal, coerce, render. This is where

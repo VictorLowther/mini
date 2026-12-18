@@ -24,7 +24,7 @@ using it; **this file is for whoever is changing it.**
 ## Commands
 
 ```bash
-go build ./cmd/mini && ./mini -p -y -t "run 'echo hi' then submit"  # headless run
+go build ./cmd/mini && ./mini                          # opens the desktop window
 go test --race ./...                   # or one package: go test --race -count=1 -v ./agent/
 go run ./testdata/fakesushi -addr :8009 -delay 150ms -keepalive     # offline model server
 go run ./cmd/bubblemock                                             # every card, real renderer
@@ -36,13 +36,18 @@ go run ./cmd/bubblemock                                             # every card
   with cwd = its own package dir. `testdata/fakesushi` is `package main` under
   `testdata/`, invisible to `./...`: a manual dev server, driven by no test.
 - `cmd/bubblemock` is a command rather than a test because a Fyne window must be built
-  on the process's main thread. The GUI suite itself is headless (`test.NewApp()`).
+  on the process's main thread. The GUI suite needs no display (`test.NewApp()`).
+- Window smoke test: with `go run ./testdata/fakesushi -addr :8009 -delay 150ms
+  -keepalive` running, launch `./mini --url http://127.0.0.1:8009 -m test-model`,
+  start a session from the form, and check Run ▸ Mode (Alt+1/2/3), Run ▸ Compact now
+  (Alt+4), View ▸ Show thinking, Help ▸ Menus and keyboard shortcuts (⌘/), Shift+Enter
+  for a newline, Session ▸ Memory, Session ▸ Export, and Run ▸ Quit / Session ▸ End session.
 - `./mini` and `debug.log` at the root are gitignored artifacts. Rebuild before
   trusting `./mini --help` to describe the flags.
 
 ## Architecture
 
-One funnel assembles every session — the window, `--print`, and subagents alike:
+One funnel assembles every session — window tabs and subagents alike:
 `cmd/mini/main.go:buildRun` opens the store, merges config, then calls
 `host.Process.Open(Spec)`, which returns a `host.Session` holding `Loop`, `Sess`,
 `Jobs`, `Env`, `Model`. **Change that if you want to change how a session is built.**
@@ -203,9 +208,11 @@ limit on job count or lifetime (the caps are gone; `job` imposes no limit and ex
 knob — see the note atop `parallel-sessions.md` and the one atop `jobs-research.md`);
 `agent.step_limit` / `agent.cost_limit` and every other step, dollar and wall-clock
 budget, removed in `783f31f`; the `Recorder` seam as a real boundary (see below); the
-§12.5 prompt rollout; the `/y /n /e /a /m /t /q` list as a *GUI* feature — print mode still reads
-`/y /c /u /m /h /t /compact /remember /memory /quit` (`ui/slash.go`) and the window
-deliberately has no command line; and `~/.mini/.env` as a settings store: its
+§12.5 prompt rollout; the `/y /n /e /a /m /t /q` list as a *GUI* feature — slash commands,
+the print-mode command list and the one-shot flags were retired, the window deliberately
+has no command line, and the same actions are menu items and chords (Run ▸ Mode with
+Alt+1/2/3, View ▸ Show thinking, Session ▸ Memory, Run ▸ Compact now with Alt+4);
+and `~/.mini/.env` as a settings store: its
 provider keys migrate into the settings table once (`migrateDotEnv`), and `MINI_CONFIGURED`
 is deliberately left behind. When a doc and the code disagree, the code wins — and the
 doc should get a superseded note rather than being silently rewritten.

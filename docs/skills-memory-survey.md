@@ -1,5 +1,18 @@
 # Skills and Memory in the Peer Harnesses
 
+> **Status 2026-12-16 (GUI-only).** The one-shot CLI (`-p/--print`, `-y/--yolo`,
+> `-t/--task`, `-r/--resume`, `-o/--output` at run time, `--exit-immediately`, `--goal`),
+> the print front end and its slash commands were retired. `mini` now opens the desktop
+> window; actions live in its menus and chords (Run ▸ Mode with Alt+1/2/3, View ▸ Show
+> thinking, Help ▸ Menus and keyboard shortcuts with ⌘/, Session ▸ Memory, Run ▸ Compact
+> now with Alt+4, Shift+Enter for a newline, Run ▸ Quit / Session ▸ End session) and are
+> documented by `mini help` (`help/topics.go`) and `README.md`. Terminal `mini config`
+> and `mini sessions` remain for maintenance, including `mini sessions export -o FILE`.
+> Passages below that describe printing, headless runs, typed command words or the old
+> flags are historical design rationale, not behaviour that ships; the specific ones
+> are marked where they occur.
+> In particular §§7.3, 7.11, 8.6, 9.2 and 12.6 still cite the print banner, typed command words and `-p` runs.
+
 Surveyed 2026-11-21, as the groundwork for giving `mini` skill and memory support.
 Subjects: `codex` (Rust), `crush` (Go), `goose` (Rust+TS), `oh-my-pi`/omp (TS+Rust),
 `qwen-code` (TS), `zero` (Go), `little-coder` (Python + pi extensions), the pi
@@ -886,6 +899,9 @@ with *"Log a warning when a collision occurs so the user knows a skill was
 shadowed"* (`:83-89`). So: root order = precedence, first match wins, warn on the
 loser. zero already reports `DuplicateName{Name, Winner, Loser}`; mini should
 record the same triple and print it on the `--print` banner.
+
+> **Historical:** the `--print` banner was retired; collision warnings now reach the
+> startup log and Session ▸ Skills in the window.
 
 **7.3.2 Format: two fields, ignore the rest.**
 
@@ -1807,6 +1823,9 @@ conformant here.
 | tier 3: resources loaded only when needed | yes; listing only |
 | catalog in system prompt *or* tool description | system prompt (§7.3.3) |
 | omit catalog/tool when there are no skills | yes — empty render, conditional registration |
+> **Historical:** the `/skills` and `--print` banner rows below name retired surfaces;
+> the current equivalent is Session ▸ Skills plus the log.
+
 | model-judgment activation, no keyword matching | yes (§7.6) |
 | user-explicit activation path | `/skills <name>` (§7.3.5) |
 | skill dirs readable without repeated prompts | **moot** — yolo posture; nothing gates reads (§7.4, §8.3) |
@@ -2368,6 +2387,9 @@ one cache miss per resumed session, once, which is cheap (§7.1 constraint 8) an
 only way the change can be measured at all. It also makes the `agent.builtin_skills`
 off-switch meaningful, since without it the "baseline" is whatever prompt a session happened
 to start under.
+
+> **Historical:** `-p` headless runs no longer exist; the same evaluation plumbing
+> is reached through the window and `mini sessions export`.
 
 **12.6 Evaluate before rewriting.** mini is better placed than any harness in this survey,
 because the plumbing already exists: `-p` headless runs, the session DB recording every

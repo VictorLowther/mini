@@ -7,6 +7,10 @@ iteratively issues bash commands against a local environment to solve a task
 and then submits its result. The model is served by a local OpenAI-compatible
 "sushi" server streaming SSE responses.
 
+The program ships one front end: `mini` opens a desktop window. `mini config` and
+`mini sessions` are terminal subcommands for maintaining what the window uses; there
+is no terminal run mode.
+
 Notably, the system/instance prompts in `config/configs/mini.yaml` are the very
 prompts driving agents like the one reading this file.
 
@@ -14,7 +18,7 @@ prompts driving agents like the one reading this file.
 
 | Package | Contents |
 |---|---|
-| `cmd/mini` | The `mini` CLI: flag parsing, config resolution, `mini config` and `mini sessions` subcommands, trajectory output. |
+| `cmd/mini` | The `mini` entry point: flag parsing, config resolution, the `mini help` guide, and the `mini config` / `mini sessions` maintenance subcommands. |
 | `cmd/bubblemock` | Dev-only: opens one card of every transcript kind through `ui`'s real rendering path, with outline weight, outline strength, light/dark and the pre-outline tinted fills on knobs, so an interface change can be looked at. `go run ./cmd/bubblemock`. It is a command and not a test because a Fyne window must be built on the process's main thread — see the comment on `ui.ShowMockup`. |
 | `agent` | The linear query–execute loop (port of `agents/default.py` + interactive control flow): step/cost/wall-time limits, format-error retries, trajectory JSON dumping, and session compaction (`compaction.go`): a rare, cache-reading summary event near the window edge - the live context is otherwise append-only. See `docs/compaction-research.md`. A turn's tool calls are a **batch and run concurrently** — sound because `env.Local` is stateless by contract (one fresh shell per action, so no call can depend on a sibling), and confined to the waiting: opening a call, announcing it to the front end, completing its row and appending to the transcript all stay on the agent goroutine, in issue order. `agent.max_parallel_calls` sizes the fan-out (0 = `agent.DefaultMaxParallelCalls`, negative = the whole batch at once); results are always reported in the order they were issued, whatever order they finished in. |
 | `env` | Command execution. `Local` interprets bash in-process via `mvdan.cc/sh` (so `[[ ]]`, arrays, heredocs behave identically everywhere); `exec_*.go` handle process plumbing per-OS. |
@@ -25,31 +29,35 @@ prompts driving agents like the one reading this file.
 | `instructions` | Finds `AGENTS.md` and `CLAUDE.md` (§7.5) — and, only when the checkout has no agent-specific instruction file, the repository's own top-level documentation (README, CONTRIBUTING, BUILDING and peers, root only, never a `docs/` crawl). It **names** those files and never reads them: the prompt lists the paths and the model opens whichever are relevant with `read`, so nothing is paid for that is not needed and a file edit is seen the moment it is read. No mini-only name — a repo that wants to say how to drive mini says it in `AGENTS.md`. No `@import`, no directory-walked `context_paths`. |
 | `memory` | What a project remembers between sessions (§7.8), ported from oh-my-pi's `local` backend minus its 578-line queue. `learned.md` is append-mostly and never regenerated; `summary.md` is generated and disposable. Protection is on the read path, not the write path: every line goes through neutralise, redact, bound, because the contents come back inside the system prompt and mini has no sandbox to make a write boundary mean anything. Consolidation is a subagent task, adopted only through `WriteSummary`, which is fail-closed: an empty, failed or oversized result leaves the old file untouched. |
 | `internal/testenv` | Test-only: scrubs `MINI_*` from the process environment and redirects the state directories, so a test cannot pass by inheriting the developer's shell or write into their real settings store. Standard operation sets no environment variables; the tests hold that as the baseline. |
-| `session` | The SQLite session store: sessions, turns, per-call tool records, job records and the pending-message queue in `$HOME/.mini`; `mini -r` resumes from it, and `mini sessions export` rebuilds a trajectory document from it, and `mini sessions gc` collects session trees idle past the retention policy when asked — running a session writes no trajectory file of its own. Its `settings` table is the global half — one row per key of interface state (thinking visibility, window size) that must outlive every session. |
-| `ui` | The human end. The interactive UI is the Fyne desktop GUI (`fyneui.go`/`fyneview.go`); `print.go` is the headless `--print` front end. `blocks.go` is the transcript model both render from — the `block` type and the one `messageBlock` mapping every message-to-card conversion passes through, so live and resumed turns cannot drift — `slash.go` carries the terminal's command words (`/y`, `/compact`, `/quit`), which print mode reads and the window does not — `SlashUser` is the seam that says which, and the window's commands live in `shell.go`'s menus and chords (Run ▸ Mode for the three confirmation modes); `interactive.go` holds the modes and `Interactive`, which adapts a UI to `agent.Hooks` (confirm/yolo/human, whitelists) `prefs.go` is the sticky interface state both front ends share (thinking, window size), read and written through a two-method seam so the UI never imports `session`. The GUI mutes the process logger (`logtarget.go`) while a run is in flight, because nobody reads a terminal the window has superseded. See `docs/ledger-ui-survey.md` for how non-chat state (plan, skills, jobs, status) is drawn and why, surveyed against nine peer harnesses. |
+| `session` | The SQLite session store: sessions, turns, per-call tool records, job records and the pending-message queue in `$HOME/.mini`; the window reopens sessions from it, and `mini sessions export` rebuilds a trajectory document from it, and `mini sessions gc` collects session trees idle past the retention policy when asked — running a session writes no trajectory file of its own. Its `settings` table is the global half — one row per key of interface state (thinking visibility, window size) that must outlive every session. |
+| `ui` | The human end: the Fyne desktop window (`fyneui.go`/`fyneview.go`), its menus and chords (`shell.go` — Run ▸ Mode, View ▸ Show thinking, Session ▸ Memory, Help ▸ Menus and keyboard shortcuts), and `blocks.go`, the transcript model every card is drawn from, so live and reopened turns cannot drift. `interactive.go` holds the modes and `Interactive`, which adapts a UI to `agent.Hooks` (confirm/yolo/human, whitelists); `prefs.go` is the sticky interface state (thinking, window size) read and written through a two-method seam so the UI never imports `session`; `logtarget.go` mutes the process logger while a run is in flight. See `docs/ledger-ui-survey.md` for how non-chat state (plan, skills, jobs, status) is drawn and why, surveyed against nine peer harnesses. |
 | `testdata` | Offline fixtures: hand-written SSE scripts and `fakesushi`, an HTTP replay server for GPU-free testing. See `testdata/README.md`. |
 
 ## Usage
 
 ```bash
 go build ./cmd/mini
-./mini -t "add a main() guard to a.py, then submit"        # desktop window
-./mini -p -y -t "run 'echo hi' then submit" -o traj.json   # headless yolo run
+./mini                                                    # open the desktop window
+./mini -m test-model --url http://127.0.0.1:8009           # point the window at a local server
 ./mini -c model.max_tokens=2048                            # override one value, keep the rest
-./mini -cpuprofile cpu.pprof -memprofile heap.pprof -r     # profile the whole run
-./mini sessions export -o traj.json                        # write a stored session out
+./mini -cpuprofile cpu.pprof -memprofile heap.pprof        # profile the whole run
+./mini sessions export -o traj.json                        # write a stored session out (terminal subcommand)
 ./mini help                                                # the guide: commands and topics
 ./mini help modes                                          # one topic in detail
 ```
 
+Every launch opens the window; `-m`, `--url`, `--thinking`, `--max-tokens`, `-c`,
+`--log-file`, `--cpuprofile` and `--memprofile` are overrides for that launch.
+Configuration and session maintenance are terminal subcommands (`mini config`,
+`mini sessions`); starting, resuming and exporting a session are window actions.
+
 Running a session saves nothing but the store: no trajectory file appears unless
-you asked for one with `-o` (written after every step, so a crash still leaves the
-last complete one) or exported it afterwards with `mini sessions export` / the
-GUI's `/export`. An export carries what the store kept — the session's own facts
+you exported one afterwards with `mini sessions export` or Session ▸ Export in the
+window. An export carries what the store kept — the session's own facts
 and its full message list — and no `config` block, because the configuration a
 session ran under was never recorded.
 
-`mini help` is the user's documentation: an index of the subcommands and of topics like `modes`, `jobs`, `subagents`, `compaction`, `skills`, `gui` and `printing`. It lives in the `help` package rather than in `cmd/mini` so that the window's Help ▸ *Using mini…* reader shows the same text, and the `flags`, `environment` and `settings` topics are generated from the tables that implement them — the flag set, the environment tier, and mini.yaml's own commented keys — so help cannot describe a setting or a flag the binary does not have.
+`mini help` is the user's documentation: an index of the subcommands and of topics like `modes`, `jobs`, `subagents`, `compaction`, `skills`, `gui` and `memory`. It lives in the `help` package rather than in `cmd/mini` so that the window's Help ▸ *Using mini…* reader shows the same text, and the `flags`, `environment` and `settings` topics are generated from the tables that implement them — the flag set, the environment tier, and mini.yaml's own commented keys — so help cannot describe a setting or a flag the binary does not have.
 Both Help menu items open the same **tab** in the strip rather than a dialog —
 documentation you have to read is the last thing that should be sized to fit over
 the window, and a chord list in a scroll box a few hundred pixels high is how this
@@ -86,9 +94,6 @@ into the database on the first start and the file is left beside it as
 
 The GUI is compiled into every build, so the toolchain always needs CGO and
 the platform's OpenGL/Metal headers (on linux: `libgl1-mesa-dev xorg-dev`).
-When stdout is not a terminal — or with `-p` — `mini` skips the window and
-runs headless on plain stdout with prompts on stdin, which is what scripts and
-the test suite use.
 
 ### Starting
 
@@ -96,8 +101,10 @@ A bare `mini` on a desktop opens a window containing **no conversation**. It doe
 write a session row, claim one, or fetch a context window in whichever directory happened
 to be current before you said what you wanted; the tabs you quit with come back if there
 were any, the setup pane appears if the provider is not configured yet, and otherwise you
-get the form that starts a session wherever you name. `mini -t "…"` and `mini -r` each
-name a conversation, and each still gets one built immediately.
+get the form that starts a session wherever you name. Sessions are started and
+reopened in the window (Session ▸ Reopen sessions…), and exported with
+Session ▸ Export or `mini sessions export`; the flags only set overrides for that
+launch.
 
 ### The window
 
@@ -121,15 +128,14 @@ job it ended. Harness cards collapse the same way — a skill refresh is one lin
 job ending is its ids. **Expand** in a collapsed card's header brings back the body
 the summary stood in for; the whole render stays on the block either way. None of
 it changes what the model is shown: the summaries are built from message `extra`,
-which is stripped before the request, and print mode - which has no control to
-press - still prints every card whole.
+which is stripped before the request; the window draws every card whole.
 
 Each
 area's header uses the body's own font and names its kind plus the message's
 generated token count, generation time, and cost when non-zero (`LLM output ·
 254 tok · 3.1s · $0.02`). The input box stays live whenever the harness is
 waiting — including at the ready prompt (or the waiting-on-jobs prompt), where the
-next thing typed continues the conversation. The window has **no command line**: the slash words print mode still accepts are menu items and chords here, so a line beginning `/` is a sentence about a path and nothing else. The ways to leave are Session ▸ *End this session* (agree the run is over at the ready prompt), Session ▸ *Close session* (⌘W, or the × on the tab in front — a × on a tab behind it brings that one forward instead of ending a session you were not reading), and the native quit hotkey (⌘Q / Ctrl+Q, or Run ▸ Quit). Enter sends, Shift+Enter (or ⌥Enter on macOS) adds a newline — multi-line input is a keystroke, not a mode.
+next thing typed continues the conversation. The window has **no command line**: every action is a menu item or a chord, so a line beginning `/` is just text for the conversation, not a command to mini. The ways to leave are Session ▸ *End this session* (agree the run is over at the ready prompt), Session ▸ *Close session* (⌘W, or the × on the tab in front — a × on a tab behind it brings that one forward instead of ending a session you were not reading), and the native quit hotkey (⌘Q / Ctrl+Q, or Run ▸ Quit). Enter sends, Shift+Enter (or ⌥Enter on macOS) adds a newline — multi-line input is a keystroke, not a mode.
 Thinking toggles with ⌃⌘T on macOS (plain ⌘T stays free for future tabs) and
 Ctrl+T elsewhere.
 
@@ -158,10 +164,10 @@ Every pane lives in one slot in the strip, scrolls, and keeps its buttons pinned
 bottom of the pane the way a session keeps its input box.
 
 Two pieces of interface state are sticky, kept in the session database's global
-`settings` table rather than in the config file, which is run configuration that
-scripts and `-c` overrides depend on and `--print` should not silently rewrite:
-the thinking toggle (`/t` works headlessly too, and both front ends read and
-write one key) and the window's size, applied before the window is first shown.
+`settings` table rather than in the config file, so a click does not silently
+rewrite run configuration that scripts and `-c` overrides depend on: the thinking
+toggle (View ▸ Show thinking) and the window's size, applied before the window is
+first shown.
 A key that was never written is not `false` — mini keeps its default and
 writes nothing, so a preference is stored only once a human expresses it. Placement is deliberately *not* remembered: Fyne
 2.8's public `Window` interface has no position getter and no move callback, and
@@ -177,7 +183,7 @@ window, not a second configuration.
 ## Testing
 
 Everything is offline and read-only against `testdata/`, and the GUI suite
-runs headless against an injected test app — no display needed. The race
+uses an injected test app — no display needed. The race
 detector is part of the run:
 
 ```bash
