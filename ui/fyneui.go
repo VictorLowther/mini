@@ -30,6 +30,10 @@ type GUIOptions struct {
 	// and the window's size - and is read once, at construction. nil is a
 	// valid value (a GUI with no store opens collapsed at the default size).
 	Settings Settings
+	// RuleSaver persists a session's permission rules when its mode changes.
+	// nil means this window has no store behind it, so the change holds for
+	// this run only.
+	RuleSaver func(map[string]any) error
 	// TabLabel names this session's tab when the caller has a better name than the
 	// model: a spawned subagent is known by the name its parent gave it.
 	TabLabel string
@@ -204,6 +208,7 @@ type GUI struct {
 	v          *guiView
 
 	cfg        *agent.Config
+	ruleSaver  func(map[string]any) error
 	loop       *agent.Loop
 	modelName  string
 	baseURL    string
@@ -357,6 +362,7 @@ func newSession(sh *shell, o GUIOptions) *GUI {
 	g := &GUI{
 		sh:         sh,
 		cfg:        cfg,
+		ruleSaver:  o.RuleSaver,
 		loop:       o.Loop,
 		configName: o.ConfigName,
 		jobs:       o.Jobs,

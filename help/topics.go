@@ -82,6 +82,10 @@ type it yourself). The window's
 title and the menu's checkmark both say which mode the selected session is in, because
 the mode decides whether a keystroke runs something and guessing is not good enough.
 
+The mode, the whitelist and the read-path rules are saved with the session. Reopening
+it keeps the rules it ran under even if the machine-wide settings moved, and a
+subagent starts with its parent's current rules.
+
 The prompt says why it is asking. That is deliberate: "not whitelisted" and "you asked
 to be asked" look identical from the outside, and a human who is nagged without being
 told what would stop it turns the gate off instead of fixing the pattern.

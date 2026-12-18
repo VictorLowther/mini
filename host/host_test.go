@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -1863,5 +1864,81 @@ func TestNewDoesNotCollectIdleSessions(t *testing.T) {
 		if _, err := st.Get(id); err != nil {
 			t.Errorf("New collected %s on startup: %v", id, err)
 		}
+	}
+}
+
+// TestSessionRulesSurviveReopen pins the storage the window's mode switch
+// writes: the gate a conversation ran under travels with its row, so a setting
+// changed machine-wide in the meantime cannot change an old conversation's
+// answers when it is reopened.
+func TestSessionRulesSurviveReopen(t *testing.T) {
+	p, base := newProcess(t)
+	merged := config.Merge(yolo(t, testConfig(t)), map[string]any{
+		"agent": map[string]any{"whitelist_actions": []any{"^git status$"}},
+	})
+	top, err := p.Open(Spec{Config: merged, Workdir: base, Project: base,
+		Model: &model.Deterministic{CostPerCall: 1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := top.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// The config the reopen offers has moved in both rules: a new mode and a
+	// different whitelist. The stored snapshot has to win over both.
+	changed := config.Merge(testConfig(t), map[string]any{
+		"agent": map[string]any{"mode": "confirm", "whitelist_actions": []any{"^pwd$"}},
+	})
+	again, err := p.Reopen(changed, top.ID.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = again.Close() }()
+	if got := again.Cfg.Mode.Get(); got != "yolo" {
+		t.Errorf("mode after reopen = %q, want the stored yolo", got)
+	}
+	if got := again.Cfg.WhitelistActions; !reflect.DeepEqual(got, []string{"^git status$"}) {
+		t.Errorf("whitelist after reopen = %#v, want the stored one", got)
+	}
+}
+
+// TestSpawnInheritsTheParentCurrentRules catches the gap between a mutable
+// Config.Mode and the config map Spawn clones: a parent switched to yolo after
+// Open used to hand its child the original confirm gate.
+func TestSpawnInheritsTheParentCurrentRules(t *testing.T) {
+	p, base := newProcess(t)
+	p.ChildModel = func(string) model.Model {
+		return &model.Deterministic{CostPerCall: 1, Outputs: []model.Message{done("the child finished")}}
+	}
+	parent, err := p.Open(Spec{Config: testConfig(t), Workdir: base, Project: base,
+		Model: &model.Deterministic{CostPerCall: 1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = parent.Close() }()
+
+	parent.Cfg.Mode.Set("yolo")
+	parent.Cfg.WhitelistActions = []string{"^git status$"}
+	reply, err := parent.Spawn(context.Background(), agent.SpawnRequest{Name: "survey", Prompt: "look around"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	child, ok := p.ChildOfJob(parent.ID.String(), reply.JobID)
+	if !ok {
+		t.Fatal("no child registered for the job")
+	}
+	if got := child.Cfg.Mode.Get(); got != "yolo" {
+		t.Errorf("child mode = %q, want the parent's current yolo", got)
+	}
+	if got := child.Cfg.WhitelistActions; !reflect.DeepEqual(got, []string{"^git status$"}) {
+		t.Errorf("child whitelist = %#v, want the parent's current one", got)
+	}
+	rules, err := p.Store.Rules(child.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := rules["mode"]; got != "yolo" {
+		t.Errorf("stored child mode = %v, want yolo", got)
 	}
 }

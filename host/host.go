@@ -260,6 +260,19 @@ func (p *Process) Open(spec Spec) (*Session, error) {
 	if spec.Config == nil {
 		return nil, errors.New("host: Spec.Config is required")
 	}
+	// A reopened session runs under the rules it was opened with, even if the
+	// machine-wide setting has moved since: the stored snapshot wins over the
+	// config exactly as the stored system prompt wins over a changed template.
+	// Merge copies, so no caller's map is rewritten by one session's rules.
+	if p.Store != nil && spec.Resume != nil {
+		rules, err := p.Store.Rules(spec.Resume.ID)
+		if err != nil {
+			return nil, fmt.Errorf("host: session rules: %w", err)
+		}
+		if len(rules) != 0 {
+			spec.Config = config.Merge(spec.Config, map[string]any{"agent": rules})
+		}
+	}
 	agentCfg := agentConfigOf(spec.Config)
 	// One funnel assembles every session - GUI, headless, subagent - so the mode
 	// is validated here rather than in each front end that forgot to (A-2).
@@ -341,6 +354,11 @@ func (p *Process) Open(spec Spec) (*Session, error) {
 	sess, err := p.row(spec, modelCfg)
 	if err != nil {
 		return nil, err
+	}
+	if p.Store != nil {
+		if err := p.Store.SaveRules(sess.ID, agentCfg.PermissionRules()); err != nil {
+			return nil, fmt.Errorf("host: save session rules: %w", err)
+		}
 	}
 	log := spec.Logger
 	if log == nil {

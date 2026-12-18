@@ -13,6 +13,7 @@ import (
 	"uuid"
 
 	"github.com/VictorLowther/mini/agent"
+	"github.com/VictorLowther/mini/config"
 	"github.com/VictorLowther/mini/job"
 	"github.com/VictorLowther/mini/model"
 	"github.com/VictorLowther/mini/session"
@@ -73,7 +74,7 @@ func (s *Session) Spawn(ctx context.Context, req agent.SpawnRequest) (agent.Spaw
 		// A copy, never the parent's map: a child's config is constructed here,
 		// so nothing is inherited by accident - not the trajectory path, not a
 		// resume id, not a widened mode (§9.8, §5.5).
-		Config:  cloneConfig(s.Configs),
+		Config:  cloneConfig(s.configWithRules()),
 		Workdir: workdir,   // defaults to the parent's §5.9 ruling; a survey can name another directory
 		Project: s.Project, // deliberately unchanged: config, skills and instruction roots stay the parent's
 
@@ -646,6 +647,14 @@ const quietWatchdog = 30 * time.Second
 // config must be a copy (§9.8) and because the maps inside it are shared by
 // reference otherwise: `agent` holds templates, `model` holds pricing, and a
 // child that replaced one would edit its parent's mind.
+// configWithRules overlays the parent's live permission rules on the config it
+// was assembled from. A mode switched through the window after Open lives in
+// Cfg.Mode, not in that map, so cloning the map alone would give a child the
+// rule the parent used to have - a gate the human has since changed.
+func (s *Session) configWithRules() map[string]any {
+	return config.Merge(s.Configs, map[string]any{"agent": s.Cfg.PermissionRules()})
+}
+
 func cloneConfig(m map[string]any) map[string]any {
 	out := make(map[string]any, len(m))
 	for k, v := range m {

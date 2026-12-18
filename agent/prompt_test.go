@@ -331,10 +331,10 @@ func TestPromptListingFollowsTheToolSet(t *testing.T) {
 		t.Error("a subagent's prompt is identical to a top-level one; the set is not reaching the template")
 	}
 
-	// The identity paragraph §9.7 rules: a child must know its reader is another
+	// The identity conditional §9.7 rules: a child must know its reader is another
 	// agent and that its report is what that reader sees first, and a top-level
 	// session must not be told it is somebody's subagent.
-	for _, want := range []string{"## Working as a subagent", "read by that agent", "without starting the task over"} {
+	for _, want := range []string{"You are a subagent started by another agent", "read by that agent", "without starting the task over"} {
 		if !strings.Contains(sub, want) {
 			t.Errorf("the subagent prompt is missing %q", want)
 		}
@@ -430,19 +430,13 @@ func TestShippedPromptsRenderStrictly(t *testing.T) {
 	}
 }
 
-// TestPromptTellsAParentToWait pins the top-level half of the delegation
-// contract, which the prompt owns and the harness cannot.
-//
-// The behaviour this exists to stop is a session that spawns subagents and then
-// keeps working: the parent's turn stays legal while children run, so nothing in
-// the job registry can decline it without becoming the polling §9.7 removed. The
-// instruction is therefore the mitigation, and this test is the mitigation's
-// regression protection - asserted against the *rendered* prompts, in both
-// directions, because each half of the drift is a real failure. A waiting rule
-// that renders into a subagent's prompt tells a session about children it is not
-// allowed to have, which is the §5.6 violation the generated listing exists to
-// catch; a waiting rule that goes missing from a parent's prompt is the original
-// bug, quietly back.
+// TestPromptTellsAParentToWait pins the prompt's share of the delegation
+// contract: the exceptions to the always-take-a-tool-call rule that let a parent
+// end its turn while children run. The full waiting discipline now lives in the
+// agent tool's description, pinned by model/tools_test.go; this test covers the
+// sentences that would contradict it if they reverted, asserted against the
+// *rendered* prompts in both directions so a child never hears about children
+// it cannot have (§5.6).
 func TestPromptTellsAParentToWait(t *testing.T) {
 	render := func(set model.ToolSet) string {
 		t.Helper()
@@ -465,27 +459,10 @@ func TestPromptTellsAParentToWait(t *testing.T) {
 
 	top, sub := render(model.TopLevelTools()), render(model.SubagentTools())
 
-	// The section, and the rules inside it that the observed behaviour breaks:
-	// work beside the child, and check up on it.
-	for _, want := range []string{
-		"## Waiting on subagents",
-		"that task stops being yours to work on",
-		"End your turn once every delegation you mean to make is running",
-		"Do not work on what you delegated",
-		"Do not check up on them",
-		"Wait for the whole set before acting on any of it",
-		"send it back to the agent that wrote it with `job_send`",
-		"Never launch a second agent onto a task one already holds",
-	} {
-		if !strings.Contains(top, want) {
-			t.Errorf("the top-level prompt is missing %q", want)
-		}
-	}
-	// The two unconditional licences to keep calling tools, now that they except
-	// delegated work. Asserted separately from the section because they are the
-	// sentences that contradict it if they ever revert: "while work that YOU can
-	// still do remains" is what a model reads when it is deciding whether to take
-	// another turn, and it has to say so in the same breath as the section does.
+	// The prompt's exceptions to the always-take-a-tool-call rule. These are the
+	// sentences that contradict the tool schema's waiting contract if they ever
+	// revert: "while work that YOU can still do remains" is what a model reads
+	// when deciding whether to take another turn, and it has to say so here.
 	for _, want := range []string{
 		"work you have handed to a subagent does not count as remaining while that agent runs",
 		"A subagent's task is delegated work",
@@ -518,8 +495,10 @@ func TestPromptTellsAParentToWait(t *testing.T) {
 		}
 	}
 	trimmed := render(bashOnly)
-	if strings.Contains(trimmed, "Waiting on subagents") {
-		t.Error("a session with no spawn tool was still told how to wait for subagents")
+	for _, gone := range []string{"handed to a subagent", "A subagent's task is delegated work", "is exactly such a job"} {
+		if strings.Contains(trimmed, gone) {
+			t.Errorf("a session with no spawn tool was told %q about subagents", gone)
+		}
 	}
 	if !strings.Contains(trimmed, "`bash`") {
 		t.Error("the trimmed listing lost bash, which it still has")

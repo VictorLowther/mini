@@ -271,8 +271,14 @@ func sessionGUI(hs *host.Session, configName string) ui.GUIOptions {
 		// that answered "no stored id", and no key to record its place in the
 		// strip against.
 		SessionID: hs.ID.String(),
-		ParentID:  hs.ParentID(),
-		Kind:      hs.Kind,
+		RuleSaver: func(rules map[string]any) error {
+			if p := hs.Process(); p != nil && p.Store != nil {
+				return p.Store.SaveRules(hs.ID, rules)
+			}
+			return nil
+		},
+		ParentID: hs.ParentID(),
+		Kind:     hs.Kind,
 		// And the transcript it continues, for the tab to draw. host.Open loads
 		// these into the loop for every resumed session, whoever asked for it;
 		// only this call's own first session used to reach the window, so a

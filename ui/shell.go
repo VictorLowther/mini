@@ -2154,6 +2154,11 @@ func (sh *shell) setMode(mode string) {
 		return
 	}
 	g.cfg.Mode.Set(mode)
+	if g.ruleSaver != nil {
+		if err := g.ruleSaver(g.cfg.PermissionRules()); err != nil {
+			g.v.noteLocal("Mode changed for this run only: " + err.Error())
+		}
+	}
 	g.v.noteLocal("Mode: " + mode + " — " + modeGloss(mode))
 	// The title already carries the mode; the menu carries the checkmark. Both
 	// are per-selection, and menus() reads the selected session as it builds - so

@@ -1377,6 +1377,15 @@ brought the file mode with it instead of leaving it as a step of its own.
 
 ### 11.5 The per-session tier was the wrong shape; the project tier is the right one
 
+> **Superseded for permission rules, 2026-12-18.** A human direction now requires
+> the permission-prompting rules to be stored *with each session* and inherited by
+> its subagents. `session_rules` holds one JSON snapshot per session of
+> `agent.mode`, `whitelist_actions`, `read_allow`, `read_deny` and
+> `read_outside_workspace`; a reopen replays that snapshot over the config, and a
+> spawn copies the parent's *current* rules, including a mode changed through the
+> window since Open. The circularity below still rules out a general per-session
+> settings tier: only this fixed, post-creation snapshot exists.
+
 *Kept because the reasoning is the useful part, and because the dead design will
 otherwise be proposed again by someone reading §10.1's original wording.*
 

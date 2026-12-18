@@ -186,6 +186,17 @@ CREATE TABLE IF NOT EXISTS project_settings (
 	PRIMARY KEY (project, key)
 );
 
+-- Permission rules, one JSON document per session. The keys are the agent.*
+-- config paths without the prefix: what a session actually ran under is a
+-- property of that conversation, like its system prompt, and a reopen must not
+-- silently change the gate because a machine-wide setting moved. A separate
+-- table keeps the sessions schema/sessionColumns/scanSession lockstep intact.
+CREATE TABLE IF NOT EXISTS session_rules (
+	session_id TEXT NOT NULL PRIMARY KEY REFERENCES sessions (id) ON DELETE CASCADE,
+	rules      TEXT NOT NULL DEFAULT '{}',
+	updated_at INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS turns (
 	session_id   TEXT    NOT NULL,
 	seq          INTEGER NOT NULL,

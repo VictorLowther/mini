@@ -184,6 +184,19 @@ func (c *Config) Dump() map[string]any {
 	}
 }
 
+// PermissionRules is the part of the config a session carries with it: the
+// settings that decide whether a human is asked. Kept beside Dump so the host,
+// the window and a spawned child cannot disagree about which keys are a rule.
+func (c *Config) PermissionRules() map[string]any {
+	return map[string]any{
+		"mode":                   c.Mode.Get(),
+		"whitelist_actions":      c.WhitelistActions,
+		"read_allow":             c.ReadAllow,
+		"read_deny":              c.ReadDeny,
+		"read_outside_workspace": c.ReadOutside,
+	}
+}
+
 // Hooks is the user-in-the-loop seam: nil means yolo with no prompts, which is
 // DefaultAgent's behaviour. Each method returns either nil (proceed), or an
 // *model.Interrupt whose messages the loop appends.
@@ -954,7 +967,7 @@ func announcedSkills(v any) map[string]skills.AdvertisedSkill {
 // the constant moving with it, which is the same lesson extraction already learned the
 // hard way: a fingerprint over content alone stays current for the wrong reason, and
 // every install made by the old build keeps its old result forever.
-const PromptVersion = 11
+const PromptVersion = 12
 
 // instructionSteer is the short note that re-issues, on a resumed session, the guidance
 // its system prompt already carries: go read the repository's instruction files yourself.

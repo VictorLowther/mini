@@ -1865,3 +1865,26 @@ func TestGUIExportRunsOffTheCanvasThread(t *testing.T) {
 		return strings.Contains(transcriptText(a.v.root()), "later.json")
 	})
 }
+
+func TestModeChangeSavesTheSessionRules(t *testing.T) {
+	a := newTestWindow(t, "confirm", "alpha")
+	var saved map[string]any
+	calls := 0
+	g := openWithOptions(t, a, GUIOptions{
+		Cfg: newConfig("confirm"),
+		RuleSaver: func(rules map[string]any) error {
+			calls++
+			saved = rules
+			return nil
+		},
+	})
+	a.sh.tabs.Select(g.item)
+	a.sh.setMode("yolo")
+
+	if calls != 1 {
+		t.Fatalf("saved %d times, want once", calls)
+	}
+	if got := saved["mode"]; got != "yolo" {
+		t.Errorf("saved mode = %v, want yolo", got)
+	}
+}
