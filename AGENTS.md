@@ -7,7 +7,7 @@ using it; **this file is for whoever is changing it.**
 ## Two things to know first
 
 1. **`go test --race ./...` is the whole gate.** No Makefile, no CI, no linter config, no
-   `-short` lane. 17 packages, ~1050 tests, ~55s wall with the race detector on, all
+   `-short` lane. 16 packages, ~1050 tests, ~55s wall with the race detector on, all
    offline, and the tree is still clean afterwards. A data race fails the gate like any
    other test; a plain `go test ./...` is not a substitute. It needs CGO plus GL/Metal
    headers because the GUI is compiled into every build. Green on macOS is not green on
@@ -28,7 +28,6 @@ go build ./cmd/mini && ./mini                          # opens the desktop windo
 go test --race ./...                   # or one package: go test --race -count=1 -v ./agent/
 go run ./testdata/fakesushi -addr :8009 -delay 150ms -keepalive     # offline model server
 go run ./cmd/bubblemock                                             # every card, real renderer
-./eval/run.sh                         # skill trigger-rate eval: HOURS of inference, not in ./...
 ```
 
 - Use `-count=1` when checking fixture freshness; package results otherwise cache.

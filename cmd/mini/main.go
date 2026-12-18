@@ -254,20 +254,6 @@ func run(args []string, stdin *os.File, stdout, stderr io.Writer) int {
 	return runEmptyWindow(ctx, r, a, logTarget)
 }
 
-// reportEnd says how a run ended and where its trajectory went. The trajectory
-// line is conditional because nothing writes that file unless the human named a
-// path - "Saved trajectory to ”" for a run that saved nothing is exactly the
-// misunderstanding this change removes. Reopening is a window action, so the
-// closing line names the menu rather than a command-line flag.
-func reportEnd(stdout, stderr io.Writer, r *miniRun, info map[string]any, err error) int {
-	reportRun(r.Loop, info, err)
-	if r.AgentCfg.OutputPath != "" {
-		fmt.Fprintf(stdout, "Saved trajectory to '%s'\n", r.AgentCfg.OutputPath)
-	}
-	fmt.Fprintf(stderr, "Session %s — reopen it from the window's Session menu\n", r.Sess.ID)
-	return exitCode(info, err)
-}
-
 // sessionGUI is how any session in this process reaches the window: one started
 // from the first-task pane, a spawned subagent, a reopened row, and a second
 // repository the human picked from the strip all come through here, so no path
@@ -1068,32 +1054,6 @@ func buildRun(o *options, stdin *os.File, stdout io.Writer, logTarget *ui.LogTar
 	}, nil
 }
 
-func reportRun(l *agent.Loop, info map[string]any, err error) {
-	if err != nil {
-		var in *model.Interrupt
-		if errors.As(err, &in) {
-			slog.Error("run interrupted", "kind", in.Kind)
-			return
-		}
-		slog.Error("run failed", "err", err)
-		return
-	}
-	status, _ := info["exit_status"].(string)
-	slog.Debug("run finished", "exit_status", status, "messages", len(l.Messages()))
-}
-
-func exitCode(info map[string]any, err error) int {
-	if err != nil {
-		return 1
-	}
-	if s, _ := info["exit_status"].(string); s == model.KindSubmitted {
-		return 0
-	}
-	return 1
-}
-
-// buildConfig resolves the -c specs left to right and merges the CLI flags on
-// top as UNSET-padded overrides, like run/mini.py.
 func resolveLayers(o *options, store settingsStore) (*configLayers, error) {
 	// The shipped defaults are the base layer, always, and -c layers over
 	// them. It used to be the opposite: the embedded file was loaded only when

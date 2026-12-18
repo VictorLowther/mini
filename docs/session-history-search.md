@@ -290,7 +290,7 @@ is a change to the "every tool except `agent`" rule in `AGENTS.md`, the comment 
   three tables on a pinned connection, FTS schema, triggers, backfill); new
   `session/search.go`;
   session tests for the rebuild preserving tool calls, search, window and
-  in-place reindex; `eval/trigger_test.go` now registers FTS5 on its own
+  in-place reindex; the (now retired) eval harness registered FTS5 on its own
   connection, because inserting a turn fires the index trigger.
 - `model/tool_history.go` (`HISTORY_TOOL`), `model/tools.go` (`TopLevelTools` and the
   stated `SubagentTools` exception).

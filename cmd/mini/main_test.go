@@ -239,18 +239,6 @@ func TestBuildConfigCLIFlagsWin(t *testing.T) {
 	}
 }
 
-func TestExitCode(t *testing.T) {
-	if got := exitCode(map[string]any{"exit_status": "Submitted"}, nil); got != 0 {
-		t.Errorf("submitted exit code = %d", got)
-	}
-	if got := exitCode(map[string]any{"exit_status": "LimitsExceeded"}, nil); got != 1 {
-		t.Errorf("limits exit code = %d", got)
-	}
-	if got := exitCode(nil, os.ErrClosed); got != 1 {
-		t.Errorf("error exit code = %d", got)
-	}
-}
-
 // TestRunEndToEnd drives a session that buildRun assembled through the same
 // loop a window uses, with a scripted front end standing in for the canvas. A
 // fake sushi and a trajectory whose exit_status is Submitted are the whole
