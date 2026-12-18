@@ -32,25 +32,24 @@ func cliEnv(t *testing.T, task string) (stateDir, traj string) {
 	return stateDir, traj
 }
 
-func runCLI(t *testing.T, url, task, traj string, extra ...string) int {
+// runSession builds a conversation through buildRun, runs it with the same
+// loop a window uses, and closes its process. It replaces the old flag-driven
+// CLI call without giving up any of the store or trajectory it produced.
+func runSession(t *testing.T, url, task, traj string, extraSpecs ...string) {
 	t.Helper()
-	devnull, err := os.Open(os.DevNull)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer devnull.Close()
-	stdout, err := os.CreateTemp(t.TempDir(), "mini-out")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer stdout.Close()
-	args := append([]string{"-p", "-y", "-t", task, "--url", url, "-o", traj, "--exit-immediately"}, extra...)
-	code := run(args, devnull, stdout, os.Stderr)
-	if code != 0 {
-		data, _ := os.ReadFile(stdout.Name())
-		t.Fatalf("exit code %d, output:\n%s", code, data)
-	}
-	return code
+	r, _ := runFresh(t, url, task, traj, extraSpecs...)
+	r.closeStore()
+}
+
+// resumeSession reopens a stored row through the window's reopen seam and runs
+// one more task on it in a fresh process, which is how a human resumes from the
+// GUI now. The roles the resumed run puts on the wire are still recorded by the
+// fixture server the caller hands in.
+func resumeSession(t *testing.T, url, id, task, traj string) {
+	t.Helper()
+	r := emptyRun(t, url)
+	defer r.closeStore()
+	_, _ = runReopened(t, r, id, task, traj)
 }
 
 func repoDir(t *testing.T) string {
@@ -73,7 +72,7 @@ func TestRunPrintModeWritesSession(t *testing.T) {
 	repo := repoDir(t)
 
 	task := "list the directory, then submit"
-	runCLI(t, srv.URL, task, traj)
+	runSession(t, srv.URL, task, traj)
 
 	workdir, project := projectOf(repo)
 	if project != workdir {
@@ -174,7 +173,7 @@ func TestRunParallelToolCallRows(t *testing.T) {
 	stateDir, traj := cliEnv(t, "")
 	repoDir(t)
 
-	runCLI(t, srv.URL, "run two commands then submit", traj)
+	runSession(t, srv.URL, "run two commands then submit", traj)
 
 	db, err := sql.Open("sqlite3", "file:"+filepath.Join(stateDir, "sessions.db")+"?_pragma=busy_timeout(30000)")
 	if err != nil {
@@ -244,8 +243,9 @@ func TestRunParallelToolCallRows(t *testing.T) {
 	}
 }
 
-// A resumed run loads the stored transcript, replays it to the plain front
-// end, and continues the same sessions row instead of forking a new one.
+// A resumed run loads the stored transcript and continues the same sessions
+// row instead of forking a new one. Reopening happens in the window, through
+// host.Process.Reopen, rather than through a command-line flag.
 func TestResumeContinuesSession(t *testing.T) {
 	stateDir, traj := cliEnv(t, "")
 	srv := fixtureServer(t, "toolcall.sse", "submit.sse")
@@ -255,11 +255,11 @@ func TestResumeContinuesSession(t *testing.T) {
 	defer srv2.Close()
 	repoDir(t)
 
-	runCLI(t, srv.URL, "first task then submit", traj)
+	runSession(t, srv.URL, "first task then submit", traj)
 
 	sessID := mustSessionID(t, stateDir)
 
-	runCLI(t, srv2.URL, "second task then submit", traj, "-r", sessID[:8])
+	resumeSession(t, srv2.URL, sessID, "second task then submit", traj)
 
 	// The resumed run rebuilt the conversation: its first request carried the
 	// first run's turns plus the new task, and none of the transcript's exit
@@ -329,7 +329,7 @@ func TestResumeContinuesSession(t *testing.T) {
 // A process killed mid-command leaves an assistant turn whose call never
 // completed. Because recording pre-allocated the call's slot, the transcript
 // is already a legal history - the slot answers with the aborted observation -
-// and -r rebuilds a conversation a strict server accepts. Before slots, the
+// and reopening rebuilds a conversation a strict server accepts. Before slots, the
 // dangling tool_calls poisoned the session: every resume 400'd and appended
 // its own exit row over the same hole.
 func TestResumeAfterMidCommandCrash(t *testing.T) {
@@ -364,9 +364,7 @@ func TestResumeAfterMidCommandCrash(t *testing.T) {
 	}
 	st.Close()
 
-	if code := runCLI(t, srv.URL, "second task", traj, "-r", sess.ID.String()[:8]); code != 0 {
-		t.Fatalf("resume after a crash exited %d", code)
-	}
+	resumeSession(t, srv.URL, sess.ID.String(), "second task", traj)
 	if len(wire) == 0 {
 		t.Fatal("the resumed run never queried the model")
 	}
@@ -421,7 +419,7 @@ func TestSessionsCommandListAndRemove(t *testing.T) {
 	srv := fixtureServer(t, "toolcall.sse", "submit.sse")
 	defer srv.Close()
 	repoDir(t)
-	runCLI(t, srv.URL, "list and submit", traj)
+	runSession(t, srv.URL, "list and submit", traj)
 
 	var out strings.Builder
 	if err := runSessionsCommand([]string{}, &out); err != nil {
@@ -472,7 +470,7 @@ func TestSessionsRMRefusesLiveOwner(t *testing.T) {
 	srv := fixtureServer(t, "toolcall.sse", "submit.sse")
 	defer srv.Close()
 	repoDir(t)
-	runCLI(t, srv.URL, "owned session", traj)
+	runSession(t, srv.URL, "owned session", traj)
 	sid := mustSessionID(t, stateDir)
 
 	db, err := sql.Open("sqlite3", "file:"+filepath.Join(stateDir, "sessions.db")+"?_pragma=foreign_keys(1)&_pragma=busy_timeout(30000)")
@@ -521,28 +519,6 @@ func mustRealpath(t *testing.T, p string) string {
 	return r
 }
 
-func TestResumeFlagParsing(t *testing.T) {
-	o, err := parseFlags([]string{"-p", "-r", "-t", "x"})
-	if err != nil || !o.resume.present || o.resume.value != "" {
-		t.Errorf("bare -r = %+v, %v; want present with empty value", o, err)
-	}
-	if o.task != "x" {
-		t.Errorf("task = %q, want x", o.task)
-	}
-	o, err = parseFlags([]string{"-r", "01ab", "-t", "y"})
-	if err != nil || !o.resume.present || o.resume.value != "01ab" || o.task != "y" {
-		t.Errorf("-r 01ab = %+v, %v", o, err)
-	}
-	o, err = parseFlags([]string{"--resume=01ab"})
-	if err != nil || !o.resume.present || o.resume.value != "01ab" {
-		t.Errorf("--resume=01ab = %+v, %v", o, err)
-	}
-	o, err = parseFlags([]string{"-t", "z"})
-	if err != nil || o.resume.present {
-		t.Errorf("-r absent = %+v, %v; want not present", o, err)
-	}
-}
-
 func TestProjectOf(t *testing.T) {
 	base := t.TempDir()
 	repo := filepath.Join(base, "repo")
@@ -577,15 +553,15 @@ func TestProjectOf(t *testing.T) {
 // docs/parallel-sessions.md §5.4 and §5.11: a subagent session is listed by
 // neither resume nor rm, and it goes away only with its parent - rows and files
 // together. It is written against the real command rather than the store because
-// the two bugs it guards are both in what a human types: `mini -r` choosing the
-// newest row in the project, and `mini sessions rm` reaching something it should
-// not be able to name.
+// the two bugs it guards are both in what a human can pick: the reopen picker
+// choosing the newest row in the project, and `mini sessions rm` reaching
+// something it should not be able to name.
 func TestSessionsHidesAndProtectsSubagentSessions(t *testing.T) {
 	stateDir, traj := cliEnv(t, "")
 	srv := fixtureServer(t, "toolcall.sse", "submit.sse")
 	defer srv.Close()
 	repoDir(t)
-	runCLI(t, srv.URL, "the human's task", traj)
+	runSession(t, srv.URL, "the human's task", traj)
 	parentID := mustSessionID(t, stateDir)
 
 	st, err := session.Open(filepath.Join(stateDir, "sessions.db"), filepath.Join(stateDir, "tcr"))
@@ -681,7 +657,7 @@ func TestSessionsExportWritesTrajectoryOnRequest(t *testing.T) {
 	srv := fixtureServer(t, "toolcall.sse", "submit.sse")
 	defer srv.Close()
 	repo := repoDir(t)
-	runCLI(t, srv.URL, "export me a trajectory", traj)
+	runSession(t, srv.URL, "export me a trajectory", traj)
 	sid := mustSessionID(t, stateDir)
 
 	// Nothing to find, anywhere, from a run that asked for nothing.
@@ -755,14 +731,14 @@ func TestSessionsExportWritesTrajectoryOnRequest(t *testing.T) {
 }
 
 // TestSessionsExportsSubagentTranscripts is why the lookup behind export is not the
-// one behind -r and rm: a child's transcript is worth having, and writing it out
+// one behind reopen and rm: a child's transcript is worth having, and writing it out
 // neither resumes it nor deletes it.
 func TestSessionsExportsSubagentTranscripts(t *testing.T) {
 	stateDir, traj := cliEnv(t, "")
 	srv := fixtureServer(t, "submit.sse")
 	defer srv.Close()
 	repoDir(t)
-	runCLI(t, srv.URL, "the human's task", traj)
+	runSession(t, srv.URL, "the human's task", traj)
 
 	st, err := session.Open(filepath.Join(stateDir, "sessions.db"), filepath.Join(stateDir, "tcr"))
 	if err != nil {

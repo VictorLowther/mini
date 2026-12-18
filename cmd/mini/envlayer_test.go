@@ -55,10 +55,7 @@ func TestDashCBeatsEnv(t *testing.T) {
 	// This is the ordering a user would guess and the one the old scattered
 	// fallbacks could not deliver.
 	t.Setenv("MINI_MODEL_NAME", "env/model")
-	o, err := parseFlags([]string{"-c", "model.model_name=spec/model"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	o := &options{configSpecs: testSpecs("model.model_name=spec/model")}
 	if s := providerOf(t, o); s.Model != "spec/model" {
 		t.Errorf("model = %q, want the -c spec to beat MINI_MODEL_NAME", s.Model)
 	}

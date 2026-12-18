@@ -33,10 +33,7 @@ func windowRun(t *testing.T) *miniRun {
 	if store := config.SessionDB(); !insideTempDir(store) {
 		t.Fatalf("windowRun would write the live settings store: %s", store)
 	}
-	o, err := parseFlags(nil)
-	if err != nil {
-		t.Fatalf("parseFlags: %v", err)
-	}
+	o := &options{}
 	r, err := buildRun(o, devNullStdin(t), io.Discard, ui.NewLogTarget(io.Discard), false)
 	if err != nil {
 		t.Fatalf("buildRun: %v", err)

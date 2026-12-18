@@ -111,8 +111,8 @@ func mustMerge(t *testing.T, o *options) map[string]any {
 }
 
 // TestBuildRunWithoutAPrimaryNamesNoSession is feature A's whole claim: `mini`
-// on a desktop, with no -t and no -r, assembles the process (config, store,
-// host, GC) and opens NO conversation. It writes no row, claims nothing and
+// on a desktop assembles the process (config, store, host, GC) and opens NO
+// conversation, because no flag can name one any more. It writes no row, claims nothing and
 // fetches no context window, because "I typed mini" did not ask for a
 // conversation - and the row it used to write was the bug: a GUI start that
 // left an empty conversation in the collection pane, one per window, forever.
@@ -123,16 +123,9 @@ func mustMerge(t *testing.T, o *options) map[string]any {
 func TestBuildRunWithoutAPrimaryNamesNoSession(t *testing.T) {
 	_, stateDir := miniEnv(t)
 
-	o, err := parseFlags(nil)
-	if err != nil {
-		t.Fatalf("parseFlags: %v", err)
-	}
-	if o.task != "" || o.resume.present || o.printMode {
-		t.Fatalf("these options already name a conversation: %+v", o)
-	}
-	if openPrimary := o.printMode || o.task != "" || o.resume.present; openPrimary {
-		t.Fatalf("openPrimary computed true for %+v", o)
-	}
+	// A bare window has no conversation to name, so buildRun is called with
+	// openPrimary=false directly; there is no flag that could change that.
+	o := &options{}
 
 	r, err := buildRun(o, devNullStdin(t), io.Discard, ui.NewLogTarget(io.Discard), false)
 	if err != nil {
@@ -209,24 +202,18 @@ func TestBuildRunWithoutAPrimaryNamesNoSession(t *testing.T) {
 	}
 }
 
-// TestBuildRunWithATaskStillOpensItsSession is the other half of feature A, and
-// the half that must not regress: name a conversation - here with -t, which is
-// what makes run() compute openPrimary=true - and buildRun opens it exactly as
-// it always did, with a row in the store behind it. An "empty window" change
-// that also stopped `mini -t ...` from running anything would be a worse bug
-// than the one it fixed.
+// TestBuildRunWithATaskStillOpensItsSession is the other half of feature A:
+// when the window does name a conversation, buildRun still opens it with a row
+// in the store behind it. A GUI-only CLI must not cost the window the ability
+// to start the first session from its own pane.
 func TestBuildRunWithATaskStillOpensItsSession(t *testing.T) {
 	_, stateDir := miniEnv(t)
 	srv := fixtureServer(t, "submit.sse") // 404s /v1/models, which is fine here
 	defer srv.Close()
 
-	o, err := parseFlags([]string{"-t", "say hello and submit", "-m", "test-model", "--url", srv.URL})
-	if err != nil {
-		t.Fatalf("parseFlags: %v", err)
-	}
-	if openPrimary := o.printMode || o.task != "" || o.resume.present; !openPrimary {
-		t.Fatalf("openPrimary computed false for a run with a task: %+v", o)
-	}
+	// Naming a primary is now an internal decision: the window calls buildRun
+	// with openPrimary=true once the human has typed a first task.
+	o := &options{modelName: "test-model", url: srv.URL}
 
 	r, err := buildRun(o, devNullStdin(t), io.Discard, ui.NewLogTarget(io.Discard), true)
 	if err != nil {
@@ -290,10 +277,7 @@ func TestSetupGateDoesNotFireForAnEmptyWindow(t *testing.T) {
 	// wizard.
 	armed := func(t *testing.T) *options {
 		t.Helper()
-		o, err := parseFlags(nil)
-		if err != nil {
-			t.Fatalf("parseFlags: %v", err)
-		}
+		o := &options{}
 		if !needsFirstTimeSetup(mustMerge(t, o)) {
 			t.Fatalf("this config does not arm the setup gate, so the case proves nothing")
 		}
@@ -492,10 +476,7 @@ func TestDeleteSessionsAnswersEveryId(t *testing.T) {
 	// tab that cannot save its next turn and jobs whose rows vanish mid-flight.
 	srv := fixtureServer(t, "submit.sse")
 	defer srv.Close()
-	o, err := parseFlags([]string{"-m", "test-model", "--url", srv.URL})
-	if err != nil {
-		t.Fatalf("parseFlags: %v", err)
-	}
+	o := &options{modelName: "test-model", url: srv.URL}
 	merged, _, err := buildConfig(o, nil)
 	if err != nil {
 		t.Fatalf("buildConfig: %v", err)

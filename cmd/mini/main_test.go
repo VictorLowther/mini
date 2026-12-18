@@ -71,22 +71,22 @@ func serveFixtures(t *testing.T, roles *[][]string, names ...string) *httptest.S
 
 func TestParseFlags(t *testing.T) {
 	o, err := parseFlags([]string{
-		"-t", "do the thing", "-y", "-m", "qwen", "--url", "http://h:1",
-		"--max-tokens", "2048", "--thinking", "low",
+		"-m", "qwen", "--url", "http://h:1",
+		"--max-tokens", "2048", "--thinking", "low", "--log-file", "mini.log",
 		"-c", "mini", "-c", "agent.context_window=4",
-		"-o", "/tmp/t.json", "--exit-immediately", "--print",
+		"-cpuprofile", "cpu.pprof", "-memprofile", "heap.pprof", "--version",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if o.task != "do the thing" || !o.yolo || o.modelName != "qwen" || o.url != "http://h:1" {
-		t.Errorf("opts = %+v", o)
+	if o.modelName != "qwen" || o.url != "http://h:1" {
+		t.Errorf("provider opts = %+v", o)
 	}
-	if o.maxTokens != 2048 || o.thinking != "low" || o.output != "/tmp/t.json" {
-		t.Errorf("opts = %+v", o)
+	if o.maxTokens != 2048 || o.thinking != "low" || o.logFile != "mini.log" {
+		t.Errorf("tuning opts = %+v", o)
 	}
-	if !o.exitImmediately || !o.printMode {
-		t.Errorf("bool flags = %+v", o)
+	if o.cpuProfile != "cpu.pprof" || o.memProfile != "heap.pprof" || !o.showVersion {
+		t.Errorf("tooling opts = %+v", o)
 	}
 	if strings.Join(o.configSpecs, ",") != "mini,agent.context_window=4" {
 		t.Errorf("configs = %v", o.configSpecs)
@@ -101,10 +101,7 @@ func TestParseFlagsRejectsUnknown(t *testing.T) {
 
 func TestBuildConfigWithoutSpecsUsesEmbeddedMini(t *testing.T) {
 	t.Setenv("MINI_CONFIG_PATH", "")
-	o, err := parseFlags(nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	o := &options{}
 	merged, name, err := buildConfig(o, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -128,10 +125,7 @@ func TestBuildConfigSpecsOverlayTheDefault(t *testing.T) {
 	// embedded file is the source of defaults and is always the base layer
 	// (docs/config-inventory.md §11.3), so an override changes one value and
 	// leaves every other default standing.
-	o, err := parseFlags([]string{"-c", "agent.context_window=7"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	o := &options{configSpecs: testSpecs("agent.context_window=7")}
 	merged, name, err := buildConfig(o, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -161,10 +155,7 @@ func TestBuildConfigSingleOverrideKeepsThePrompts(t *testing.T) {
 	// "the agent config needs system_template and instance_template" in a
 	// live run, and the only reason nobody noticed is that README taught
 	// everybody to write `-c mini.yaml` first.
-	o, err := parseFlags([]string{"-c", "agent.mode=yolo"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	o := &options{configSpecs: testSpecs("agent.mode=yolo")}
 	merged, _, err := buildConfig(o, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -184,10 +175,7 @@ func TestBuildConfigNamedSpecLayersOverTheDefaults(t *testing.T) {
 	// layer -- and it still works, which is the point: the recipe README taught is
 	// harmless rather than an error, and the file form survives as long as the path
 	// is one the user typed (config.FromSpec).
-	o, err := parseFlags([]string{"-c", "mini", "-c", "agent.mode=yolo"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	o := &options{configSpecs: testSpecs("mini", "agent.mode=yolo")}
 	merged, name, err := buildConfig(o, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -209,10 +197,7 @@ func TestBuildConfigFromAnExplicitFile(t *testing.T) {
 	if err := os.WriteFile(path, []byte("model:\n  max_tokens: 2048\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	o, err := parseFlags([]string{"-c", path})
-	if err != nil {
-		t.Fatal(err)
-	}
+	o := &options{configSpecs: testSpecs(path)}
 	merged, _, err := buildConfig(o, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -228,10 +213,7 @@ func TestBuildConfigFromAnExplicitFile(t *testing.T) {
 func TestBuildConfigOverridesStillStack(t *testing.T) {
 	// The surviving half of that recipe, and the behaviour that actually matters:
 	// two key overrides stack in argv order over the built-in defaults.
-	o, err := parseFlags([]string{"-c", "agent.context_window=32768", "-c", "agent.mode=yolo"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	o := &options{configSpecs: testSpecs("agent.context_window=32768", "agent.mode=yolo")}
 	merged, _, err := buildConfig(o, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -243,34 +225,17 @@ func TestBuildConfigOverridesStillStack(t *testing.T) {
 }
 
 func TestBuildConfigCLIFlagsWin(t *testing.T) {
-	o, err := parseFlags([]string{"-y", "-m", "chosen", "--url", "http://sushi:1234", "-t", "task text"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	o := &options{modelName: "chosen", url: "http://sushi:1234"}
 	merged, _, err := buildConfig(o, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := agent.ConfigFromMap(sub(merged, "agent"))
-	if cfg.Mode.Get() != "yolo" {
-		t.Errorf("agent = %+v", cfg)
+	modelCfg := sub(merged, "model")
+	if str(modelCfg, "model_name") != "chosen" || str(modelCfg, "base_url") != "http://sushi:1234" {
+		t.Errorf("model = %#v", modelCfg)
 	}
-	if str(sub(merged, "model"), "model_name") != "chosen" || str(sub(merged, "model"), "base_url") != "http://sushi:1234" {
-		t.Errorf("model = %#v", sub(merged, "model"))
-	}
-	if str(sub(merged, "run"), "task") != "task text" {
-		t.Errorf("run = %#v", sub(merged, "run"))
-	}
-}
-
-func TestExitImmediatelySetsConfirmExitFalse(t *testing.T) {
-	o, _ := parseFlags([]string{"--exit-immediately"})
-	merged, _, err := buildConfig(o, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if agent.ConfigFromMap(sub(merged, "agent")).ConfirmExit {
-		t.Error("--exit-immediately must disable the exit prompt")
+	if config.Int(modelCfg, "max_tokens", 0) != 0 {
+		t.Errorf("an unset flag must stay unset, model = %#v", modelCfg)
 	}
 }
 
@@ -286,56 +251,11 @@ func TestExitCode(t *testing.T) {
 	}
 }
 
-// TestProfileFlagsWritePprofFiles is the plan's CLI check for the
-// investigation tooling: -cpuprofile and -memprofile must bracket the whole
-// run and land as real pprof files (gzip-framed protobuf, what every pprof
-// reader expects) whatever else the run does.
-func TestProfileFlagsWritePprofFiles(t *testing.T) {
-	dir := t.TempDir()
-	t.Setenv("MINI_STATE_DIR", t.TempDir())
-	t.Setenv("MINI_GLOBAL_CONFIG_DIR", dir)
-	t.Setenv("MINI_CONFIGURED", "true")
-	t.Setenv("MINI_MODEL_NAME", "test-model")
-	t.Setenv("MINI_SILENT_STARTUP", "1")
-	srv := fixtureServer(t, "toolcall.sse", "submit.sse")
-	defer srv.Close()
-
-	devnull, err := os.Open(os.DevNull)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer devnull.Close()
-	stdout, err := os.CreateTemp(t.TempDir(), "mini-out")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer stdout.Close()
-
-	cpu := filepath.Join(dir, "cpu.pprof")
-	heap := filepath.Join(dir, "heap.pprof")
-	code := run([]string{"-p", "-y", "--exit-immediately", "-t", "profiled run",
-		"--url", srv.URL, "-o", filepath.Join(dir, "traj.json"),
-		"-cpuprofile", cpu, "-memprofile", heap}, devnull, stdout, os.Stderr)
-	if code != 0 {
-		t.Fatalf("exit code %d", code)
-	}
-	for _, path := range []string{cpu, heap} {
-		b, err := os.ReadFile(path)
-		if err != nil {
-			t.Errorf("%s: %v", path, err)
-			continue
-		}
-		// The gzip frame is the only claim worth making without a decoder
-		// import: content validation is pprof's own readers' job.
-		if len(b) < 32 || b[0] != 0x1f || b[1] != 0x8b {
-			t.Errorf("%s: %d bytes, magic %x: not a pprof profile", path, len(b), b[:min(2, len(b))])
-		}
-	}
-}
-
-// TestRunPrintModeEndToEnd is the plan's CLI check: --print, --yolo, a fake
-// sushi, and a trajectory whose exit_status is Submitted.
-func TestRunPrintModeEndToEnd(t *testing.T) {
+// TestRunEndToEnd drives a session that buildRun assembled through the same
+// loop a window uses, with a scripted front end standing in for the canvas. A
+// fake sushi and a trajectory whose exit_status is Submitted are the whole
+// claim; no command-line flag is needed to reach either.
+func TestRunEndToEnd(t *testing.T) {
 	srv := fixtureServer(t, "toolcall.sse", "submit.sse")
 	t.Cleanup(srv.Close)
 	cfgDir := t.TempDir()
@@ -343,30 +263,11 @@ func TestRunPrintModeEndToEnd(t *testing.T) {
 	t.Setenv("MINI_GLOBAL_CONFIG_DIR", cfgDir)
 	t.Setenv("MINI_CONFIGURED", "true")
 	t.Setenv("MINI_MODEL_NAME", "test-model")
-	t.Setenv("MINI_SILENT_STARTUP", "1")
 	out := filepath.Join(cfgDir, "out.traj.json")
 
-	devnull, err := os.Open(os.DevNull)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer devnull.Close()
-	stdout, err := os.CreateTemp(t.TempDir(), "mini-out")
-	if err != nil {
-		t.Fatal(err)
-	}
-	code := run([]string{
-		"-p", "-y",
-		"-t", "run 'echo hi', verify, then submit",
-		"--url", srv.URL,
-		"-o", out,
-		"--exit-immediately",
-	}, devnull, stdout, os.Stderr)
-	stdout.Close()
-	if code != 0 {
-		data, _ := os.ReadFile(stdout.Name())
-		t.Fatalf("exit code %d, output:\n%s", code, data)
-	}
+	r, _ := runFresh(t, srv.URL, "run 'echo hi', verify, then submit", out)
+	defer r.closeStore()
+
 	data, err := os.ReadFile(out)
 	if err != nil {
 		t.Fatal(err)
@@ -453,34 +354,23 @@ func modelInfoFixtureServer(t *testing.T, modelInfo string, names ...string) *ht
 	}))
 }
 
-// runToEndTraj runs --print to completion against srvURL and hands back the
+// runToEndTraj builds and runs a session against srvURL and hands back the
 // trajectory's info.config, where both halves of the context-window decision
 // land: agent.context_window (what the loop compacted against) and
-// model.context_window_source (who said so).
-func runToEndTraj(t *testing.T, srvURL, out string, extraArgs ...string) map[string]any {
+// model.context_window_source (who said so). The extra specs are the argv-free
+// spelling of the overrides the old -c flag carried.
+func runToEndTraj(t *testing.T, srvURL, out string, extraSpecs ...string) map[string]any {
 	t.Helper()
 	t.Setenv("MINI_STATE_DIR", t.TempDir())
 	t.Setenv("MINI_GLOBAL_CONFIG_DIR", t.TempDir())
 	t.Setenv("MINI_CONFIGURED", "true")
 	t.Setenv("MINI_MODEL_NAME", "test-model")
-	t.Setenv("MINI_SILENT_STARTUP", "1")
-	devnull, err := os.Open(os.DevNull)
+	r, _ := runFresh(t, srvURL, "run 'echo hi', verify, then submit", out, extraSpecs...)
+	defer r.closeStore()
+
+	data, err := os.ReadFile(out)
 	if err != nil {
 		t.Fatal(err)
-	}
-	defer devnull.Close()
-	stdout, err := os.CreateTemp(t.TempDir(), "mini-out")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer stdout.Close()
-	code := run(append([]string{
-		"-p", "-y", "-m", "test-model", "--url", srvURL,
-		"-t", "run 'echo hi', verify, then submit", "-o", out, "--exit-immediately",
-	}, extraArgs...), devnull, stdout, os.Stderr)
-	data, _ := os.ReadFile(out)
-	if code != 0 {
-		t.Fatalf("exit code %d, output:\n%s", code, data)
 	}
 	var traj struct {
 		Info struct {
@@ -560,7 +450,7 @@ func TestServerWindowOutranksAConfiguredOverride(t *testing.T) {
 	// No leading `-c mini`: the built-in defaults are the base layer now, and the
 	// file/name spec forms are retired, so this is the only spelling left -- which is
 	// also the one the test always meant.
-	cfg := runToEndTraj(t, srv.URL, out, "-c", "agent.context_window=32768")
+	cfg := runToEndTraj(t, srv.URL, out, "agent.context_window=32768")
 
 	if got := section(cfg, "agent")["context_window"]; got != float64(1048576) {
 		t.Errorf("agent.context_window = %v, want the server's number to outrank the config", got)
@@ -728,12 +618,9 @@ func TestApplyConcurrencyChain(t *testing.T) {
 	// ladder was easy to get wrong and hard to see: it was a second precedence
 	// order, parallel to the one buildConfig was building. So each rung below is a
 	// buildConfig call, and the tier that answers is the tier the run answers with.
-	resolve := func(t *testing.T, args ...string) {
+	resolve := func(t *testing.T, specs ...string) {
 		t.Helper()
-		o, err := parseFlags(args)
-		if err != nil {
-			t.Fatal(err)
-		}
+		o := &options{configSpecs: testSpecs(specs...)}
 		merged, _, err := buildConfig(o, store)
 		if err != nil {
 			t.Fatal(err)
@@ -763,7 +650,7 @@ func TestApplyConcurrencyChain(t *testing.T) {
 
 	// 3. And a -c spec wins over the stored preference: a script that asks for one
 	//    request at a time means it for this run.
-	resolve(t, "-c", "model.max_concurrent_requests=1")
+	resolve(t, "model.max_concurrent_requests=1")
 	if got := model.DefaultGate.Limit(); got != 1 {
 		t.Errorf("limit from the spec = %d, want 1", got)
 	}
@@ -788,7 +675,7 @@ func TestApplyConcurrencyChain(t *testing.T) {
 	if err := store.SetSettingValues(map[string]string{settingMaxConcurrentRequests: "3"}); err != nil {
 		t.Fatal(err)
 	}
-	o, _ := parseFlags(nil)
+	o := &options{}
 	merged, _, err := buildConfig(o, store)
 	if err != nil {
 		t.Fatal(err)
@@ -802,7 +689,7 @@ func TestApplyConcurrencyChain(t *testing.T) {
 	if got := concurrencySource(o, store, 3); got != "stored setting" {
 		t.Errorf("source = %q, want the stored setting to claim its own value", got)
 	}
-	specs, _ := parseFlags([]string{"-c", "model.max_concurrent_requests=1"})
+	specs := &options{configSpecs: testSpecs("model.max_concurrent_requests=1")}
 	if got := concurrencySource(specs, store, 1); got != "command-line spec" {
 		t.Errorf("source = %q, want the spec to outrank the setting in the log too", got)
 	}
@@ -906,11 +793,11 @@ func TestRestorePlanSkipsWhatTheWindowAlreadyHolds(t *testing.T) {
 
 // TestSessionGUICarriesWhatATabMustReplay pins the line that connects a resumed
 // conversation to the window showing it. host loads the stored turns into the loop
-// for every session it resumes - `mini -r`, the picker, the restore - and sessionGUI
-// is how each of them reaches a tab. It used to carry the model and the identity but
-// not the history, so only the CLI's own first session drew its transcript and every
-// reopened or restored tab opened blank over a conversation the model could already
-// see.
+// for every session it resumes - the picker, the restore - and sessionGUI is
+// how each of them reaches a tab. It used to carry the model and the identity but
+// not the history, so only the first session drew its transcript and every
+// reopened or restored tab opened blank over a conversation the model could
+// already see.
 func TestSessionGUICarriesWhatATabMustReplay(t *testing.T) {
 	msgs := []model.Message{
 		{"role": "user", "content": "the task", "extra": map[string]any{"turn": int64(1)}},
@@ -1133,10 +1020,7 @@ func TestSettingsPaneSaveReachesNewSessions(t *testing.T) {
 // config.Int falls back to the shipped default; the log must not claim the
 // command-line spec set that default (finding 47).
 func TestConcurrencySourceNeedsTheParsedSpecValue(t *testing.T) {
-	o, err := parseFlags([]string{"-c", "model.max_concurrent_requests=nope"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	o := &options{configSpecs: testSpecs("model.max_concurrent_requests=nope")}
 	merged, _, err := buildConfig(o, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -1148,10 +1032,7 @@ func TestConcurrencySourceNeedsTheParsedSpecValue(t *testing.T) {
 	if got := concurrencySource(o, nil, limit); got != "shipped default" {
 		t.Errorf("source = %q, want the shipped default to claim its own value", got)
 	}
-	valid, err := parseFlags([]string{"-c", "model.max_concurrent_requests=2"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	valid := &options{configSpecs: testSpecs("model.max_concurrent_requests=2")}
 	if got := concurrencySource(valid, nil, 2); got != "command-line spec" {
 		t.Errorf("source = %q, want a parsed spec to claim its value", got)
 	}
