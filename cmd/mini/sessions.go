@@ -130,7 +130,7 @@ func runSessionsCommand(args []string, stdout io.Writer) error {
 
 // sessionsScope opens the store the subcommands read and works out which project
 // they mean: the repository (or working directory) the command runs in, the same
-// identity `mini -r` resolves against.
+// identity the window's reopen picker resolves against.
 func sessionsScope() (*session.Store, string, error) {
 	// Through the one opener, so this path stops a state directory in
 	// configuration the same way the GUI does and can create the store on a machine

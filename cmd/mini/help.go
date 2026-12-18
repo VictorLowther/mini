@@ -65,7 +65,7 @@ func topics() []help.Topic {
 // own. It is written here rather than in package help because the subcommands live in
 // this binary and the help prose does not describe their flags.
 func subcommandIndex() string {
-	return `  mini [flags]                 start the agent (window, or -p for headless)
+	return `  mini [flags]                 open the desktop window
   mini help [topic]            this guide; one topic goes into detail
   mini config <command>        what mini remembers: setup, list, get, set, unset, path
   mini sessions [command]      stored conversations: list, rm, export, gc

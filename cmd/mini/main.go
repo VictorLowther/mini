@@ -5,7 +5,6 @@ package main
 import (
 	"bufio"
 	"context"
-	"database/sql"
 	"errors"
 	"flag"
 	"fmt"
@@ -44,27 +43,21 @@ const helpText = `mini - a local bash agent
 Usage:
   mini [flags]
 
-With no -p, mini opens its desktop window; -p (or a stdout that is not a
-terminal) runs headless on plain stdout with prompts on stdin.
-
-A bare mini opens the window with no conversation in it: the tabs you quit with
-come back, or the window asks what you want to start (and, the first time, for the
-model server to talk to). mini -t "..." and mini -r name a conversation, and open
-it immediately.
+mini opens its desktop window. A bare mini starts with no conversation in it:
+the tabs you quit with come back, or the window asks what you want to start (and,
+the first time, for the model server to talk to). Starting a session, resuming one
+and exporting a trajectory are all actions in the window.
 
 Flags:
 `
 
 const helpEpilog = `
 Examples:
-  mini -t "add a main() guard to a.py, then submit"
-  mini -p -y -t "run 'echo hi' then submit" -o /tmp/traj.json
   mini -c mini.yaml -c model.max_tokens=2048
   mini -cpuprofile cpu.pprof -memprofile heap.pprof   # profile the whole run
 
-By default the config comes from the embedded mini.yaml; adding a -c spec
-replaces that default file, so pass "-c mini" first when you only want to
-override one key.
+By default the config comes from the embedded mini.yaml; each -c spec layers over
+those defaults, so one key=value override leaves the built-in prompts in place.
 
 Run "mini help" to list the subcommands and the topics this program
 can go into detail about: modes, jobs, subagents, compaction, skills, memory, the window.
@@ -81,64 +74,15 @@ func (s *stringList) Set(v string) error {
 }
 
 type options struct {
-	task string
-	// goal is the destination the human states, and the only thing besides the
-	// window's own command that may write the map's objective
-	// (docs/polya-rewrite.md §2.5).
-	goal            string
-	modelName       string
-	url             string
-	thinking        string
-	maxTokens       int
-	yolo            bool
-	configSpecs     stringList
-	output          string
-	exitImmediately bool
-	printMode       bool
-	logFile         string
-	cpuProfile      string
-	memProfile      string
-	showVersion     bool
-	resume          resumeFlag
-}
-
-// resumeFlag distinguishes `-r` (resume newest, no value) from `-r <id>`
-// (resume a specific session) from the flag being absent. IsBoolFlag makes
-// the flag package treat a bare -r as valueless instead of eating "-t".
-type resumeFlag struct {
-	present bool
-	value   string
-}
-
-func (r *resumeFlag) String() string { return r.value }
-func (r *resumeFlag) Set(v string) error {
-	r.present = true
-	r.value = v
-	return nil
-}
-func (r *resumeFlag) IsBoolFlag() bool { return true }
-
-// resumeArgs rewrites argv so Go's flag package — which has no native
-// optional-value flag — always sees the =-form: a bare -r gets the empty
-// value (resume the newest session), `-r <id>` binds the id, and neither
-// ever swallows the following flag. Session ids never start with "-", so a
-// dash after -r means the next flag, not the value.
-func resumeArgs(args []string) []string {
-	out := make([]string, 0, len(args))
-	for i := 0; i < len(args); i++ {
-		a := args[i]
-		if a == "-r" || a == "--r" || a == "-resume" || a == "--resume" {
-			if i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
-				out = append(out, a+"="+args[i+1])
-				i++
-			} else {
-				out = append(out, a+"=")
-			}
-			continue
-		}
-		out = append(out, a)
-	}
-	return out
+	modelName   string
+	url         string
+	thinking    string
+	maxTokens   int
+	configSpecs stringList
+	logFile     string
+	cpuProfile  string
+	memProfile  string
+	showVersion bool
 }
 
 // declareFlags writes every command-line flag into fs, bound to o. It is a function
@@ -147,28 +91,16 @@ func resumeArgs(args []string) []string {
 // a second thing to forget to update, and the whole point of the help command is
 // that it says what the binary accepts.
 func declareFlags(fs *flag.FlagSet, o *options) {
-	fs.StringVar(&o.task, "t", "", "task text (omit to be asked)")
-	fs.StringVar(&o.task, "task", "", "task text (omit to be asked)")
 	fs.StringVar(&o.modelName, "m", "", "model name (falls back to $MINI_MODEL_NAME)")
 	fs.StringVar(&o.modelName, "model", "", "model name (falls back to $MINI_MODEL_NAME)")
 	fs.StringVar(&o.url, "url", "", "sushi base URL (default "+model.DefaultBaseURL+")")
-	fs.StringVar(&o.goal, "goal", "", "state the destination for this session's map (the human's words; the agent may not rewrite it)")
 	fs.StringVar(&o.thinking, "thinking", "", "sushi reasoning effort: off|low|medium|high|xhigh|max")
 	fs.IntVar(&o.maxTokens, "max-tokens", 0, "output token budget (0 lets the server decide)")
-	fs.BoolVar(&o.yolo, "y", false, "run without confirmation (mode=yolo)")
-	fs.BoolVar(&o.yolo, "yolo", false, "run without confirmation (mode=yolo)")
 	fs.Var(&o.configSpecs, "c", "key=value override, or the path of a config file to layer over the built-in defaults (repeatable)")
-	fs.StringVar(&o.output, "o", "", "trajectory file")
-	fs.StringVar(&o.output, "output", "", "trajectory file")
-	fs.BoolVar(&o.exitImmediately, "exit-immediately", false, "don't prompt when the agent is ready; end the run at the submission")
-	fs.BoolVar(&o.printMode, "p", false, "headless: plain stdout plus stdin prompts, no GUI window")
-	fs.BoolVar(&o.printMode, "print", false, "headless: plain stdout plus stdin prompts, no GUI window")
 	fs.StringVar(&o.logFile, "log-file", "", "also write DEBUG logs here")
 	fs.StringVar(&o.cpuProfile, "cpuprofile", "", "write a CPU profile of the whole run to FILE")
 	fs.StringVar(&o.memProfile, "memprofile", "", "write a heap profile at the end of the run to FILE")
 	fs.BoolVar(&o.showVersion, "version", false, "print the version and exit")
-	fs.Var(&o.resume, "r", "resume a session for this repo (optionally: -r <uuid prefix>)")
-	fs.Var(&o.resume, "resume", "resume a session for this repo (optionally: -r <uuid prefix>)")
 }
 
 func parseFlags(args []string) (*options, error) {
@@ -182,7 +114,7 @@ func parseFlags(args []string) (*options, error) {
 		fs.SetOutput(os.Stderr)
 		_, _ = io.WriteString(os.Stderr, helpText+b.String()+helpEpilog)
 	}
-	if err := fs.Parse(resumeArgs(args)); err != nil {
+	if err := fs.Parse(args); err != nil {
 		return nil, err
 	}
 	if fs.NArg() > 0 {
@@ -293,12 +225,6 @@ func run(args []string, stdin *os.File, stdout, stderr io.Writer) int {
 		}()
 	}
 
-	// A stdout that is not a terminal (or an explicit -p) means the headless
-	// front end; a terminal means the desktop window is the UI the user chose.
-	if !o.printMode && !isTerminal(stdout) {
-		o.printMode = true
-	}
-
 	// The logger writes through an indirection the GUI can mute: raw writes
 	// to the launching terminal are noise nobody reads while the window owns
 	// the screen.
@@ -307,160 +233,45 @@ func run(args []string, stdin *os.File, stdout, stderr io.Writer) int {
 	defer closeLog()
 
 	// The fyne app exists before setup so a startup failure still has a
-	// surface: once the window is the chosen front end, errors go there,
-	// not to a stderr the user may not be watching.
-	var a fyne.App
-	if !o.printMode {
-		a = app.New()
-	}
+	// surface: errors go to the window, not to a stderr the user may not be
+	// watching. mini always opens this window; with no primary to name,
+	// buildRun assembles the process and stops before opening a conversation.
+	a := app.New()
 
-	// Does this invocation name a conversation? A task, a resume, and the headless
-	// front end (which has no pane to ask in) each answer yes. A bare `mini` on a
-	// desktop answers no - and the window it opens creates nothing until the human
-	// says what they want, which is the difference between a GUI-first tool and a
-	// terminal tool that happens to draw a window.
-	openPrimary := o.printMode || o.task != "" || o.resume.present
-
-	r, err := buildRun(o, stdin, stdout, logTarget, openPrimary)
+	r, err := buildRun(o, stdin, stdout, logTarget, false)
 	if err != nil {
-		if o.printMode {
-			fmt.Fprintln(stderr, "mini: "+err.Error())
-			return 1
-		}
 		// Show the failure in the window instead of quitting one the user
 		// never got to see.
 		return ui.NewGUI(ui.GUIOptions{App: a, LogWriter: logTarget}).ShowError(err)
 	}
 	defer r.closeStore()
 
-	// A goal needs a conversation. A bare `mini` on the desktop names none - the
-	// first tab is the human's decision, made after this point - so accepting the
-	// flag there would leave `mini help flags` documenting something that did
-	// nothing, which is the same class of lie as a config value that silently
-	// stops prompting. Refuse at startup and say what would have taken it.
-	if o.goal != "" && r.HS == nil {
-		const why = "--goal needs a conversation to attach to: pass -t/--task or -r/--resume"
-		if o.printMode {
-			fmt.Fprintln(stderr, "mini:", why)
-			return 1
-		}
-		return ui.NewGUI(ui.GUIOptions{App: a, LogWriter: logTarget}).ShowError(errors.New(why))
-	}
-
-	// The banner names the model this run will use, and a window that opened with no
-	// conversation has no model client to name yet - the run that follows the human's
-	// first choice will have one, and it says so in its own transcript header.
-	// Printing "model @" to the launching terminal would be a lie with extra steps.
-	if r.Model != nil {
-		printBanner(stdout, o.printMode, r.ConfigName, r.Model)
-	}
-
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	if o.printMode {
-		p := ui.NewPrint(stdout, stdin, r.AgentCfg, r.Store)
-		p.Jobs = jobReader(r.Jobs, r.Proc)
-		p.Loop = r.Loop
-		h, err := ui.New(p, r.AgentCfg, r.Loop)
-		if err != nil {
-			fmt.Fprintln(stderr, "mini:", err)
-			return 1
-		}
-		r.Loop.Hooks = h
-		// §7.6's attribution half of the project-skill trust decline, and the
-		// only place it can happen: --print streams the answer and nothing
-		// else, so a SKILL.md that came with the repository would otherwise
-		// reach the model with no witness at all. The window has a Skills menu
-		// and a transcript; this front end had neither, which is why the note
-		// lives here and not beside the version banner.
-		//
-		// stderr, for the reasons on the method: stdout is what a pipeline
-		// captures, and a line the checkout can cause has no business inside
-		// the payload it is being asked to parse.
-		//
-		// MINI_SILENT_STARTUP turns it off, as it turns off the version banner.
-		// That is uncomfortable - the flag is now an opt-out of the one
-		// attribution that makes the decline defensible - but the alternative
-		// is a startup line that ignores an explicit "be quiet", and mini's
-		// rule everywhere else is that a preference the human set is honoured,
-		// not overruled by a feature deciding it knows better.
-		if !silentStartup() {
-			p.ProjectSkillBanner(stderr)
-		}
-		p.Resume(r.ResumeMsgs, r.ResumeNote)
-		if o.task == "" {
-			if !p.Interactive() {
-				fmt.Fprintln(stderr, "mini: no task given and no terminal to ask for one")
-				return 1
-			}
-			ans, err := p.Ask(ctx, ui.Question{Kind: ui.AskTask, Title: ui.TaskPrompt})
-			if err != nil {
-				fmt.Fprintln(stderr, "mini:", err)
-				return 1
-			}
-			o.task = ans.Text
-		}
-		info, err := r.Loop.Run(ctx, o.task)
-		return reportEnd(stdout, stderr, r, info, err)
-	}
-
-	if r.HS == nil {
-		// Nothing was named, so nothing was opened: the window arrives empty and
-		// the first tab is the human's decision.
-		return runEmptyWindow(ctx, r, a, logTarget)
-	}
-
-	// `o` is the parsed CLI options here, so the front end's own gets a word. The
-	// window's own wiring is the same in both branches - see windowOptions - and
-	// the session's half rides on top of it.
-	guiOpts := sessionGUI(r.HS, r.ConfigName)
-	r.windowInto(&guiOpts, a, logTarget)
-	g := ui.NewGUI(guiOpts)
-	// The window is the UI, not the confirmation logic: without the same
-	// Interactive adapter --print gets, the loop never calls OnMessage and
-	// the transcript never commits a turn.
-	if err := g.InstallHooks(); err != nil {
-		return g.ShowError(err)
-	}
-	// A subagent joins the window without a tab: the Agents tree lists it and a
-	// click shows or hides its transcript. Its questions still go to this front
-	// end, which reveals the tab when one arrives. The callback is installed here
-	// rather than in host because host still does not know a UI exists; an error
-	// refuses the spawn rather than running a child nobody can answer.
-	r.Proc.OnChild = func(cs *host.Session) error {
-		_, err := g.OpenSession(sessionGUI(cs, r.ConfigName))
-		return err
-	}
-	// Restore the tabs this window was holding, however they ended. Off the canvas
-	// and before the event loop: each open claims its row and asks the server for
-	// its context window, which is exactly the work the "+" does in a goroutine.
-	// The session the CLI handed this invocation is already in the strip, so it is
-	// named here to keep the restore from opening a second handle on it.
-	go r.restoreDisplayed(g, r.Sess.ID.String())
-
-	info, err := g.Run(ctx, o.task)
-	return reportEnd(stdout, stderr, r, info, err)
+	// Nothing was named, so nothing was opened: the window arrives empty and
+	// the first tab is the human's decision.
+	return runEmptyWindow(ctx, r, a, logTarget)
 }
 
-// reportEnd closes both front ends the same way: how the run ended, where its
-// trajectory went if one was asked for, and how to resume it. The trajectory line
-// is conditional because nothing writes that file unless the human named a path
-// now - "Saved trajectory to ”" for a run that saved nothing is exactly the
-// misunderstanding this change removes.
+// reportEnd says how a run ended and where its trajectory went. The trajectory
+// line is conditional because nothing writes that file unless the human named a
+// path - "Saved trajectory to ”" for a run that saved nothing is exactly the
+// misunderstanding this change removes. Reopening is a window action, so the
+// closing line names the menu rather than a command-line flag.
 func reportEnd(stdout, stderr io.Writer, r *miniRun, info map[string]any, err error) int {
 	reportRun(r.Loop, info, err)
 	if r.AgentCfg.OutputPath != "" {
 		fmt.Fprintf(stdout, "Saved trajectory to '%s'\n", r.AgentCfg.OutputPath)
 	}
-	fmt.Fprintf(stderr, "Session %s — resume with mini -r %s\n", r.Sess.ID, r.Sess.ID)
+	fmt.Fprintf(stderr, "Session %s — reopen it from the window's Session menu\n", r.Sess.ID)
 	return exitCode(info, err)
 }
 
-// sessionGUI is how any session in this process reaches the window: the top-level
-// one at startup, a spawned subagent, and a second repository the human picked
-// from the strip all come through here, so no path can wire a session differently
-// by accident. Window-level options - app, log target, settings, the opener - are
+// sessionGUI is how any session in this process reaches the window: one started
+// from the first-task pane, a spawned subagent, a reopened row, and a second
+// repository the human picked from the strip all come through here, so no path
+// can wire a session differently by accident. Window-level options - app, log target, settings, the opener - are
 // the shell's and are set once, where the window is built.
 func sessionGUI(hs *host.Session, configName string) ui.GUIOptions {
 	m, _ := hs.Model.(*model.Sushi)
@@ -798,7 +609,7 @@ func (r *miniRun) agentRows(parentID string) []ui.AgentSummary {
 //
 // Top-level only, because that is what a row means here. A subagent is not something
 // a human goes looking for on its own - they are looking for the conversation that
-// made it - and store.Find keeps it out of `mini -r` for the same reason (§5.4). The
+// made it - and the picker leaves it out for the same reason (§5.4). The
 // child still comes back when its parent is chosen: that is reopenSet's business, and
 // making it a row of its own would be a list where picking one session could silently
 // pick its neighbour too.
@@ -1075,9 +886,9 @@ type miniRun struct {
 	// the human had just replaced.
 	cfgMu sync.RWMutex
 	// Configs is the merged configuration this invocation resolved, kept because it
-	// is what every session after the first is built from. HS carries the same map
-	// for the session the CLI opened, but a GUI that starts with no conversation
-	// has no HS to ask - and the window still has to be able to start one.
+	// is what every session this window opens is built from. HS carries the same
+	// map for a session already opened, but a window that starts with no
+	// conversation has no HS to ask - and it still has to be able to start one.
 	Configs map[string]any
 	// Layers is the resolved ladder held apart at the project seam. Every session
 	// this process opens takes its running configuration from sessionConfig, so a
@@ -1096,15 +907,16 @@ type miniRun struct {
 //
 // What changed is that the assembly itself belongs to host now. This function is
 // the CLI half - global environment, first-run setup, flag-derived config, the
-// store, project identity, resume resolution - and one call to
-// `host.Process.Open` for the six objects that used to be built here. That split
-// is the prerequisite (§5): a subagent has no flags and no terminal, so anything
-// it needs to become a session must live below this function.
-// openPrimary says whether this invocation names a conversation to open - a task to
-// run, a session to resume, or a front end that cannot work without either. When it
-// is false, buildRun assembles everything a window needs and NO session: no row
-// written, no claim taken, no context window fetched, because none of that is what
-// "I typed mini" asked for (ui.NewWindow).
+// store and project identity - and one call to `host.Process.Open` for the six
+// objects that used to be built here. That split is the prerequisite (§5): a
+// subagent has no flags and no terminal, so anything it needs to become a
+// session must live below this function.
+// openPrimary says whether a conversation has been named: the window passes true
+// once the human has typed a first task. A bare start passes false, and buildRun
+// assembles everything a window needs and NO session - no row written, no claim
+// taken, no context window fetched, because none of that is what "I typed mini"
+// asked for (ui.NewWindow). Reopening an existing row is host.Process.Reopen's
+// job, not a flag resolved here.
 func buildRun(o *options, stdin *os.File, stdout io.Writer, logTarget *ui.LogTarget, openPrimary bool) (r *miniRun, err error) {
 	// The loader is gone, and this is all of what it used to do that still has to
 	// happen before a database exists: find the state directory if the retired
@@ -1177,8 +989,9 @@ func buildRun(o *options, stdin *os.File, stdout io.Writer, logTarget *ui.LogTar
 	applyConcurrency(o, store, modelCfg)
 
 	// Project identity: the git toplevel, else the canonical working
-	// directory, so `mini sessions` and `mini -r` find the runs started in
-	// this checkout from anywhere inside it. This stays with the CLI on
+	// directory, so `mini sessions` and the window's reopen picker find the
+	// runs started in this checkout from anywhere inside it. This stays with
+	// the CLI on
 	// purpose - it is a rule about checkouts and symlinks, not a property of
 	// running a conversation - so the host is handed the answer rather than
 	// the means of computing it.
@@ -1188,47 +1001,16 @@ func buildRun(o *options, stdin *os.File, stdout io.Writer, logTarget *ui.LogTar
 	}
 	workdir, project := projectOf(startDir)
 
-	// The resume target is claimed BEFORE host.New so it carries this process's
-	// owner stamp from the first moment: a manual `mini sessions gc` in another
-	// process must treat it as busy. The claim is idempotent in host.Open, which
-	// claims the same row again through the same compare.
-	var resumed *session.Session
-	if o.resume.present {
-		found, err := findResumable(store, project, o.resume.value)
-		if err != nil {
-			_ = store.Close()
-			if errors.Is(err, sql.ErrNoRows) {
-				return nil, errors.New("no session for this directory")
-			}
-			return nil, fmt.Errorf("session store: %w", err)
-		}
-		if err := host.ClaimResumeTarget(store, found.ID.String()); err != nil {
-			_ = store.Close()
-			return nil, err
-		}
-		resumed = found
-	}
-
+	// The resume target is no longer a command-line decision. A conversation is
+	// reopened from the window by host.Process.Reopen, which claims its row then;
+	// nothing here touches a session before the human picks one.
 	proc := host.New(store, context.Background())
 
-	// The session's own configuration, derived from the project it belongs to: for a
-	// fresh conversation, the project its workdir resolves to, recorded on the row as
-	// it is created; for a resumed one, whatever the row already says.
-	spec := host.Spec{
-		Config: layers.ForSession(store, project), Workdir: workdir, Project: project,
-		Goal: o.goal,
-	}
-	if resumed != nil {
-		spec.Resume = resumed
-		// Reload takes its project from the row, not from the directory: a session
-		// created under project A and resumed from inside a checkout that now
-		// resolves to B keeps A's configuration, because that is the configuration
-		// its transcript was produced under.
-		if resumed.Project != "" {
-			spec.Project = resumed.Project
-			spec.Config = layers.ForSession(store, resumed.Project)
-		}
-	}
+	// The session's own configuration, derived from the project it belongs to:
+	// for a fresh conversation, the project its workdir resolves to, recorded on
+	// the row as it is created. A session reopened from the window carries its
+	// original project in the row and takes its configuration from there.
+	spec := host.Spec{Config: layers.ForSession(store, project), Workdir: workdir, Project: project}
 
 	if !openPrimary {
 		// Everything above belongs to the process; everything below belongs to a
@@ -1349,13 +1131,11 @@ func resolveLayers(o *options, store settingsStore) (*configLayers, error) {
 		}
 		specs = append(specs, m)
 	}
+	// confirm_exit and output_path remain settings in their own right - the
+	// window reads the first and the exporter writes the second - but neither is
+	// set from argv any more. Only the flags that survive the GUI-only CLI
+	// appear here.
 	overrides := map[string]any{
-		"run": map[string]any{"task": orUnset(o.task)},
-		"agent": map[string]any{
-			"mode":         strFn("yolo", o.yolo),
-			"confirm_exit": boolFn(false, o.exitImmediately),
-			"output_path":  orUnset(o.output),
-		},
 		"model": map[string]any{
 			"model_name":       orUnset(o.modelName),
 			"base_url":         orUnset(o.url),
@@ -1441,20 +1221,6 @@ func intOrUnset(i int) any {
 	return i
 }
 
-func strFn(v string, on bool) any {
-	if !on {
-		return config.Unset
-	}
-	return v
-}
-
-func boolFn(v bool, on bool) any {
-	if !on {
-		return config.Unset
-	}
-	return v
-}
-
 // shippedConfigName names the one configuration mini knows: the copy embedded in
 // this binary. MINI_CONFIG_PATH and MINI_CONFIG_DIR went with it -- both existed to
 // locate a file that no longer has a path to locate (docs/config-inventory.md 11.1),
@@ -1466,7 +1232,7 @@ const shippedConfigName = "mini"
 // completions - machine state rather than run configuration, in exactly the
 // sense that makes the thinking toggle live here instead of in the config file
 // (ui/prefs.go:12-20): it is a preference about this box, it should still be
-// there next launch, and `mini -p` must not rewrite anybody's config to keep it.
+// there next launch, and starting a window must not rewrite anybody's config to keep it.
 //
 // It is spelled as the dotted config path, not the bare `max_concurrent_requests`
 // this constant used to hold, because a settings row is named by its path into the
@@ -1604,51 +1370,6 @@ func projectOf(dir string) (workdir, project string) {
 		}
 		p = parent
 	}
-}
-
-// findResumable resolves -r: a value is a uuid prefix inside project; a bare
-// -r takes the project's most recently updated session.
-func findResumable(store *session.Store, project, prefix string) (*session.Session, error) {
-	if prefix != "" {
-		return store.Find(project, prefix)
-	}
-	rows, err := store.List(project, false, 1)
-	if err != nil {
-		return nil, err
-	}
-	if len(rows) == 0 {
-		return nil, sql.ErrNoRows
-	}
-	return store.Get(rows[0].ID)
-}
-
-func isTerminal(w io.Writer) bool {
-	f, ok := w.(*os.File)
-	if !ok {
-		return false
-	}
-	fi, err := f.Stat()
-	return err == nil && fi.Mode()&os.ModeCharDevice != 0
-}
-
-// silentStartup is MINI_SILENT_STARTUP, and one predicate rather than a second
-// reading of the variable at each call site: every startup line this front end
-// can print has to answer to the same flag, and the way a flag like this rots is
-// by the third note forgetting to check it.
-func silentStartup() bool { return os.Getenv("MINI_SILENT_STARTUP") != "" }
-
-func printBanner(w io.Writer, printMode bool, configName string, m *model.Sushi) {
-	if silentStartup() {
-		return
-	}
-	out := io.Discard
-	// The banner goes to stderr so --print output stays pipeable; the window
-	// owns the screen entirely and gets its header in the transcript.
-	if !printMode {
-		out = w
-	}
-	fmt.Fprintf(out, "mini-go %s . config %s . model %s @ %s . ctx %s\n",
-		agent.Version, configName, m.Model, m.BaseURL, m.ContextWindowNote())
 }
 
 func setupLogging(logFile string, stderr io.Writer) func() {

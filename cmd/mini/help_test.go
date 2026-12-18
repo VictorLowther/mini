@@ -50,10 +50,27 @@ func TestHelpTopicAndUnknown(t *testing.T) {
 func TestGeneratedTopicsAreNotEmpty(t *testing.T) {
 	fs := flagDefaults()
 	// Go renders every name with one dash, long forms included, so the
-	// assertions use the spelling the flag package actually prints.
-	if !strings.Contains(fs, "-cpuprofile") || !strings.Contains(fs, "-exit-immediately") ||
-		!strings.Contains(fs, "-resume") || !strings.Contains(fs, "-thinking") {
-		t.Errorf("the flag list is missing flags the binary accepts:\n%s", fs)
+	// assertions use the spelling the flag package actually prints. Both
+	// directions matter here: a help topic that forgot a surviving flag is as
+	// much a lie as one that still offers a removed one.
+	names := map[string]bool{}
+	for _, line := range strings.Split(fs, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "-") {
+			names[strings.Fields(line)[0]] = true
+		}
+	}
+	for _, want := range []string{"-c", "-cpuprofile", "-log-file", "-m", "-max-tokens",
+		"-memprofile", "-model", "-thinking", "-url", "-version"} {
+		if !names[want] {
+			t.Errorf("the flag list is missing %s, which the binary accepts:\n%s", want, fs)
+		}
+	}
+	for _, gone := range []string{"-p", "-print", "-y", "-yolo", "-t", "-task", "-r",
+		"-resume", "-o", "-output", "-exit-immediately", "-goal"} {
+		if names[gone] {
+			t.Errorf("the flag list still offers removed flag %s:\n%s", gone, fs)
+		}
 	}
 	got, _, err := helpOut(t, "flags")
 	if err != nil {
@@ -156,8 +173,15 @@ func TestHelpNeedsNoStoreAndNoServer(t *testing.T) {
 	// Reading the documentation must not require having configured anything: no
 	// database is opened and no model is contacted.
 	got, _, err := helpOut(t, "running")
-	if err != nil || !strings.Contains(got, "mini -t") {
+	if err != nil {
 		t.Fatalf("mini help running failed: %v", err)
+	}
+	// Pin the flags that still exist. A guide that taught a removed one-shot
+	// invocation would send somebody looking for a flag the binary rejects.
+	for _, want := range []string{"mini --version", "-m, --model NAME", "--url URL", "-c, --config KEY=VALUE"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("mini help running no longer documents %q:\n%s", want, got)
+		}
 	}
 }
 

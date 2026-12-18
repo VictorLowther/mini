@@ -187,8 +187,10 @@ func readKeysInSource(t *testing.T) map[string]bool {
 	if err != nil {
 		t.Fatalf("walking the tree for config reads: %v", err)
 	}
-	// The sections themselves are part of the surface, because Sub() names them.
-	for _, section := range []string{"agent", "model", "environment", "run"} {
+	// The sections themselves are part of the surface, because Sub() names
+	// them. "run" is gone: its only key was the one-shot task the CLI passed,
+	// and with no command-line task there is no run section left to ship.
+	for _, section := range []string{"agent", "model", "environment"} {
 		out[section] = true
 	}
 	if len(out) < 20 {

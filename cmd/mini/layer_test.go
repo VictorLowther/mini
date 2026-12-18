@@ -72,10 +72,7 @@ func TestEnvBeatsStoredSetting(t *testing.T) {
 }
 
 func TestDashCBeatsStoredSetting(t *testing.T) {
-	o, err := parseFlags([]string{"-c", "model.base_url=http://from-spec:1"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	o := &options{configSpecs: testSpecs("model.base_url=http://from-spec:1")}
 	if s := provider(t, o, fakeStore{"model.base_url": "http://remembered:1"}); s.BaseURL != "http://from-spec:1" {
 		t.Errorf("base_url = %q, want -c to beat the remembered setting", s.BaseURL)
 	}
@@ -94,10 +91,7 @@ func TestTheWholeLadderInOneRun(t *testing.T) {
 	// Someone reordering the merge in buildConfig should not be able to leave this
 	// green.
 	t.Setenv("MINI_MODEL_NAME", "env/model")
-	o, err := parseFlags([]string{"-c", "model.model_name=spec/model"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	o := &options{configSpecs: testSpecs("model.model_name=spec/model")}
 	o.modelName = "flag/model"
 	store := fakeStore{"model.model_name": "stored/model"}
 	if s := provider(t, o, store); s.Model != "flag/model" {
@@ -192,10 +186,7 @@ func TestNamedConfigFileIsAttributedSeparately(t *testing.T) {
 	if err := os.WriteFile(path, []byte("model:\n  max_concurrent_requests: 7\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	o, err := parseFlags([]string{"-c", path})
-	if err != nil {
-		t.Fatal(err)
-	}
+	o := &options{configSpecs: testSpecs(path)}
 	merged, _, err := buildConfig(o, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -222,7 +213,7 @@ func TestNamedConfigFileIsAttributedSeparately(t *testing.T) {
 	if err := os.WriteFile(other, []byte("agent:\n  mode: yolo\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	o2, _ := parseFlags([]string{"-c", other})
+	o2 := &options{configSpecs: testSpecs(other)}
 	if got := concurrencySource(o2, nil, model.DefaultMaxConcurrentRequests); got != "shipped default" {
 		t.Errorf("source = %q, want the default when the named file is silent on this key", got)
 	}
@@ -247,12 +238,9 @@ func cleanDeclaredTier(t *testing.T) {
 	}
 }
 
-func projectLayers(t *testing.T, store settingsStore, args ...string) *configLayers {
+func projectLayers(t *testing.T, store settingsStore, specs ...string) *configLayers {
 	t.Helper()
-	o, err := parseFlags(args)
-	if err != nil {
-		t.Fatal(err)
-	}
+	o := &options{configSpecs: testSpecs(specs...)}
 	layers, err := resolveLayers(o, store)
 	if err != nil {
 		t.Fatal(err)
@@ -306,11 +294,15 @@ func TestDeclaredTiersStillBeatTheProject(t *testing.T) {
 	}
 	t.Setenv("MINI_BASE_URL", "")
 	// -c
-	if got := baseURL(projectLayers(t, store, "-c", "model.base_url=http://from-spec:1").ForSession(store, "checkout-a")); got != "http://from-spec:1" {
+	if got := baseURL(projectLayers(t, store, "model.base_url=http://from-spec:1").ForSession(store, "checkout-a")); got != "http://from-spec:1" {
 		t.Errorf("-c over project = %q", got)
 	}
 	// flag
-	if got := baseURL(projectLayers(t, store, "--url", "http://from-flag:1").ForSession(store, "checkout-a")); got != "http://from-flag:1" {
+	flagged, err := resolveLayers(&options{url: "http://from-flag:1"}, store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := baseURL(flagged.ForSession(store, "checkout-a")); got != "http://from-flag:1" {
 		t.Errorf("--url over project = %q", got)
 	}
 }

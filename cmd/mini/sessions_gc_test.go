@@ -133,9 +133,9 @@ func TestSessionsGCSavesAndCollects(t *testing.T) {
 }
 
 // A claimed resume target survives a manual collection pass: the owner stamp
-// is what keeps `mini -r`'s target alive when another process runs
+// is what keeps a row the window is reopening alive when another process runs
 // `mini sessions gc`. Without the claim, an idle session outside Keep is swept
-// and `mini -r` then reports that no session exists.
+// and the picker then offers no session to reopen.
 func TestClaimedResumeTargetSurvivesCollection(t *testing.T) {
 	dir := gcStore(t, []float64{60, 59, 58, 57})
 	t.Setenv("MINI_STATE_DIR", dir)
