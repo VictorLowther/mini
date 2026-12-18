@@ -814,14 +814,14 @@ func TestGUIPanelTakesNoCommands(t *testing.T) {
 	l := &agent.Loop{Cfg: c, Model: outputs(t, "echo hi"), Env: &env.Local{}}
 	p := newGUIForTest(t, c, l)
 
-	got := askG(t, p, Question{Kind: AskConfirm, Title: confirmationTitle(1, "", ""), Cfg: c})
+	got := askG(t, p, Question{Kind: AskConfirm, Title: confirmationTitle(1, ""), Cfg: c})
 	p.typeText("")
 	p.enter()
 	if ans := <-got; ans.Reject {
 		t.Errorf("empty enter must confirm, got %+v", ans)
 	}
 
-	got = askG(t, p, Question{Kind: AskConfirm, Title: confirmationTitle(1, "", ""), Cfg: c})
+	got = askG(t, p, Question{Kind: AskConfirm, Title: confirmationTitle(1, ""), Cfg: c})
 	p.typeText("/y")
 	p.enter()
 	if ans := <-got; !ans.Reject || ans.Text != "/y" {
@@ -833,7 +833,7 @@ func TestGUIPanelTakesNoCommands(t *testing.T) {
 
 	// /h used to print the help block into the transcript and leave the prompt
 	// standing. Now it answers, because Help is a menu and the input is prose.
-	got = askG(t, p, Question{Kind: AskConfirm, Title: confirmationTitle(1, "", ""), Cfg: c})
+	got = askG(t, p, Question{Kind: AskConfirm, Title: confirmationTitle(1, ""), Cfg: c})
 	p.typeText("/h")
 	p.enter()
 	if ans := <-got; ans.Text != "/h" {
@@ -856,9 +856,6 @@ func TestGUISlashInputIsOrdinaryText(t *testing.T) {
 		submit("done"),
 	}}
 	p := newGUIForTest(t, c, l)
-	if p.UsesSlashCommands() {
-		t.Fatal("the window must report that it has no command line")
-	}
 	done := make(chan struct{})
 	go func() { _, _ = l.Run(context.Background(), "T"); close(done) }()
 	waitFor(t, "the run to start", func() bool { return l.Running() })
@@ -1618,61 +1615,6 @@ func TestGUIResumeReplaysStoredTranscript(t *testing.T) {
 		if !strings.Contains(all, want) {
 			t.Errorf("replay missing %q:\n%s", want, all)
 		}
-	}
-}
-
-// TestGUITrajectoryMatchesPrintMode: the same scripted model through the GUI
-// and through --print must produce the same trajectory.
-func TestGUITrajectoryMatchesPrintMode(t *testing.T) {
-	commands := []any{"echo hi", "echo same", submit("done")}
-
-	guiPath := filepath.Join(t.TempDir(), "gui.json")
-	c1 := newConfig("confirm")
-	c1.OutputPath = guiPath
-	l1 := &agent.Loop{Cfg: c1, Model: outputs(t, commands...), Env: &env.Local{Timeout: 10 * time.Second}}
-	p := newGUIForTest(t, c1, l1)
-	// Cancellable, and cancelled on the way out whatever the assertions did: this
-	// run is driven straight through Loop.Run rather than through the shell, so the
-	// window's own quit path has no cancel handle on it - a test that fails partway
-	// would otherwise leave the loop parked on a prompt with nothing left to answer
-	// it, and wedge the whole package rather than report one failure.
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	done := make(chan struct{})
-	go func() { _, _ = l1.Run(ctx, "T"); close(done) }()
-	waitFor(t, "the first confirmation", p.HasQuestion)
-	p.enter()
-	waitFor(t, "the second confirmation", func() bool {
-		return p.HasQuestion() && p.PendingQuestion().Kind == AskConfirm
-	})
-	p.enter()
-	waitFor(t, "the exit confirmation", func() bool {
-		return p.HasQuestion() && p.PendingQuestion().Kind == AskNewTask
-	})
-	p.enter() // no-op on every frontend; the print side's last line is EOF
-	// Answering re-asks the prompt, and between those two there is a moment with
-	// no question pending. /quit typed in that window takes the no-prompt path -
-	// which is the right thing for a human, and a hang for a test that then waits
-	// on a run nobody told to stop - so wait for the prompt to be standing again.
-	// Its sibling, TestGUINextTurnAtTheReadyLineIsTheHuman, already did this.
-	waitFor(t, "the ready prompt back after the no-op enter", func() bool {
-		return p.HasQuestion() && p.PendingQuestion().Kind == AskNewTask
-	})
-	p.finishRun()
-	waitFor(t, "the run to finish", func() bool { return isClosed(done) })
-
-	printPath := filepath.Join(t.TempDir(), "print.json")
-	c2 := newConfig("confirm")
-	c2.OutputPath = printPath
-	l2, _ := pair(t, c2, commands, &env.Local{Timeout: 10 * time.Second}, "\n\n\n", true)
-	if _, err := l2.Run(context.Background(), "T"); err != nil {
-		t.Fatal(err)
-	}
-
-	a := normalizeTraj(t, guiPath)
-	b := normalizeTraj(t, printPath)
-	if a != b {
-		t.Errorf("trajectories differ\n gui: %s\nprint: %s", a, b)
 	}
 }
 

@@ -19,12 +19,6 @@ type Interactive struct {
 	Cfg       *agent.Config
 	Loop      *agent.Loop // read for the limits banner and the human-mode prompt
 	whitelist []*regexp.Regexp
-	// slash says this front end's input line is also a command line. It is true
-	// unless the UI says otherwise: the terminal predates the window and has no
-	// menu bar to move the commands into, so its typed text has to be read as
-	// commands. The window opts out, where reading "/y" as consent would turn a
-	// sentence into a keystroke.
-	slash bool
 }
 
 // New compiles the whitelist once, as whole-command matches (see whitelist.go).
@@ -33,20 +27,7 @@ func New(ui UI, cfg *agent.Config, l *agent.Loop) (*Interactive, error) {
 	if err != nil {
 		return nil, err
 	}
-	h := &Interactive{UI: ui, Cfg: cfg, Loop: l, whitelist: patterns, slash: true}
-	if su, ok := ui.(SlashUser); ok && !su.UsesSlashCommands() {
-		h.slash = false
-	}
-	return h, nil
-}
-
-// commandHint is the trailing clause the prompts carry about where the commands
-// live, empty for a front end that has no command line.
-func (h *Interactive) commandHint() string {
-	if h.slash {
-		return ", or /h to show available commands"
-	}
-	return ""
+	return &Interactive{UI: ui, Cfg: cfg, Loop: l, whitelist: patterns}, nil
 }
 
 // shouldAskConfirmation is the gate, and it reports why it asked.
@@ -79,7 +60,7 @@ func (h *Interactive) shouldAskConfirmation(command string) (bool, string) {
 // against whitelist_actions. A read is authorised by its path against the read
 // policy, and only the Ask verdict belongs here: a Deny is enforced inside the
 // tool, because a denial the human can talk their way past in a prompt is not a
-// denial, and print mode has no prompt to talk to at all.
+// denial, and a front end with no prompt must not appear to offer one.
 //
 // A read with no policy configured asks nothing, which is the same answer an
 // empty whitelist gives for commands - the gate is opt-in, and adding a tool must
@@ -141,7 +122,7 @@ func (h *Interactive) BeforeExecute(ctx context.Context, actions []model.Action,
 			// loop. A standing grant there would widen the PARENT's path policy,
 			// which never asked to read this path.
 			bubbled, _ := tvars["bubbled"].(bool)
-			if !bubbled && a.ToolName() == model.ToolRead && h.slash && h.Loop != nil && h.Loop.Paths != nil {
+			if !bubbled && a.ToolName() == model.ToolRead && h.Loop != nil && h.Loop.Paths != nil {
 				grantIndex = i
 			}
 			break
@@ -150,7 +131,7 @@ func (h *Interactive) BeforeExecute(ctx context.Context, actions []model.Action,
 			return nil
 		}
 		grants := grantIndex >= 0
-		title := confirmationTitle(len(actions), why, h.commandHint())
+		title := confirmationTitle(len(actions), why)
 		if grants {
 			// Say what the keys do AND what they do not: a grant that outlived the
 			// session silently would be a setting the human believes they removed by
@@ -175,10 +156,9 @@ func (h *Interactive) BeforeExecute(ctx context.Context, actions []model.Action,
 			return nil
 		}
 		if grants {
-			// The answer arrives as a rejection carrying the typed line, which is how
-			// `/u` already works: anything other than Enter is the human speaking, and
-			// a grant is the human speaking in a direction that happens to let the
-			// batch run.
+			// The answer arrives as a rejection carrying the typed line: anything
+			// other than Enter is the human speaking, and a grant is the human
+			// speaking in a direction that happens to let the batch run.
 			key := strings.TrimSpace(ans.Text)
 			if key == "/a" || key == "/f" {
 				target, err := h.Loop.ResolvePath(actions[grantIndex].Command)
@@ -191,15 +171,6 @@ func (h *Interactive) BeforeExecute(ctx context.Context, actions []model.Action,
 					continue
 				}
 			}
-		}
-		if h.slash && ans.Text == "/u" {
-			// /u: skip the batch and hand control back to the user. Nothing was
-			// typed, so there is no human message to show at all - the refusal lives
-			// in the calls' results, and this one sentence is the harness directing
-			// the model, which earns the harness's own card.
-			return refused("the user took the batch back without comment; do not re-run these commands",
-				len(actions),
-				interruptUser("Commands not executed. Switching to human mode", "UserRejection"))
 		}
 		// The comment is the human's own message, verbatim, on their side. The
 		// reason the calls did not run goes in each call's result, because that is
@@ -357,8 +328,8 @@ func (h *Interactive) OnSubmit(ctx context.Context, exitMsg model.Message) error
 		}
 		switch {
 		case ans.RePrompt:
-			continue // /h, or /c on a config already in confirmation mode
-		case ans.Finish || (h.slash && ans.Text == quitCommand):
+			continue // the front end consumed the answer and re-asked
+		case ans.Finish:
 			// The explicit way to agree the run is over. It is tested first
 			// because a window's Finish carries no text: leaving it below the
 			// empty-enter case would make "End this session" a keystroke
@@ -369,11 +340,6 @@ func (h *Interactive) OnSubmit(ctx context.Context, exitMsg model.Message) error
 			// chord, or closing the tab — so a stray keystroke at the end of a
 			// turn re-asks instead of ending the run.
 			continue
-		case h.slash && ans.Text == "/u":
-			// Continue in human mode, without recording a new task.
-			return interruptUser("Switched to human mode.", model.KindUserInterruption)
-		case h.slash && isModeCommand(ans.Text):
-			continue // /y or /c: the mode changed, ask again (Python recurses)
 		default:
 			// The next thing typed at the ready line is the human continuing the
 			// conversation, so it goes exactly as they typed it - the way the
@@ -410,7 +376,7 @@ func (h *Interactive) NextHumanCommand(ctx context.Context) (string, bool) {
 			continue
 		}
 		if h.Cfg.Mode.Get() != "human" {
-			// /y or /c switched mode: query the model instead.
+			// A menu action switched mode while the prompt was open: query the model.
 			return "", false
 		}
 		return ans.Text, true
@@ -419,8 +385,8 @@ func (h *Interactive) NextHumanCommand(ctx context.Context) (string, bool) {
 
 // OnMessageQueued implements agent.QueueNotifier: the loop has accepted a message
 // it will deliver at the next step boundary, and a window that can show a card
-// waiting should show it. Print mode draws nothing here - it prints the message
-// when it arrives, and a printed line cannot sit waiting out of order.
+// waiting should show it. A front end with no place to put a waiting card
+// learns about the message when it arrives, in order.
 //
 // This may be called from another session's goroutine (a parent's job_send
 // reaching its child), which is why the method below only posts.
@@ -432,10 +398,9 @@ func (h *Interactive) OnMessageQueued(m model.Message) {
 
 // OnCallOpened implements agent.CallOpener: the loop has just opened the result
 // file for one of the calls this front end announced, so a window that streams live
-// output into the card can start pointing at it. Print mode does not implement the
-// other half and gets nothing forwarded, which is why this is an assertion and not
-// a UI method - an empty method on every front end is the dead-code shape this
-// package keeps deleting elsewhere.
+// output into the card can start pointing at it. It is an assertion rather than
+// a UI method because only a front end with a canvas has anything to show: an
+// empty method on every UI is the dead-code shape this package keeps deleting.
 func (h *Interactive) OnCallOpened(action model.Action, path string) {
 	if c, ok := h.UI.(callObserver); ok {
 		c.CallStarted(action, path)
@@ -448,11 +413,11 @@ func (h *Interactive) OnInterrupt(ctx context.Context) error {
 	if ctx.Err() != nil || !h.UI.Interactive() {
 		return interruptUser("Temporary interruption caught.", model.KindUserInterruption)
 	}
-	ans, err := h.UI.Ask(ctx, Question{Kind: AskInterrup, Title: interruptionTitle(h.commandHint()), Cfg: h.Cfg})
+	ans, err := h.UI.Ask(ctx, Question{Kind: AskInterrup, Title: interruptionTitle(), Cfg: h.Cfg})
 	text := ans.Text
-	// Python treats an empty comment or a bare mode command as a temporary
-	// interruption; only real prose becomes the human's own message.
-	if err != nil || ans.RePrompt || text == "" || (h.slash && isModeCommand(text)) {
+	// An empty comment is a temporary interruption; only real prose becomes
+	// the human's own message.
+	if err != nil || ans.RePrompt || text == "" {
 		return interruptUser("Temporary interruption caught.", model.KindUserInterruption)
 	}
 	// The comment is the human's prose and travels as they wrote it: the role

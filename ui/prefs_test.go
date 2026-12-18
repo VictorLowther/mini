@@ -1,9 +1,7 @@
 package ui
 
 import (
-	"context"
 	"errors"
-	"strings"
 	"testing"
 
 	"fyne.io/fyne/v2"
@@ -205,77 +203,5 @@ func TestSettingsWriteFailureIsOnlyALog(t *testing.T) {
 	g.sh.quit()
 	if len(s.rows) != 0 {
 		t.Errorf("the failed write invented rows: %v", s.rows)
-	}
-}
-
-// TestPrintShowsStoredThinkingOfAReplayedTurn is the regression: --print gets
-// the system and user turns before any reply, and every one of them ran
-// through closeReasoning, which used to mark the reasoning as already shown.
-// The only headless thinking path was therefore permanently gated off, stored
-// preference or not.
-func TestPrintShowsStoredThinkingOfAReplayedTurn(t *testing.T) {
-	c := newConfig("confirm")
-	out := &lockedBuffer{}
-	p := NewPrint(out, strings.NewReader(""), c, newMemSettings(settingThinkingShown, "true"))
-	for _, m := range []model.Message{
-		{"role": "system", "content": "sys prompt"},
-		{"role": "user", "content": "the task"},
-		{"role": "assistant", "content": "a listing", "reasoning_content": "The user wants a listing."},
-	} {
-		p.Message(m)
-	}
-	got := out.String()
-	if !strings.Contains(got, "[thinking] The user wants a listing.") {
-		t.Errorf("the turns before the reply swallowed the thinking flag:\n%s", got)
-	}
-	if strings.Contains(got, "sys prompt") {
-		t.Errorf("prompt plumbing reached the transcript:\n%s", got)
-	}
-}
-
-// TestPrintThinkingToggle: /t is sticky headlessly too, and it gates the
-// printed thinking block either way.
-func TestPrintThinkingToggle(t *testing.T) {
-	c := newConfig("confirm")
-	s := newMemSettings()
-	out := &lockedBuffer{}
-	p := NewPrint(out, strings.NewReader("/t\n/quit\n"), c, s)
-	p.Terminal = true
-
-	if p.showThinking {
-		t.Error("--print with nothing stored opens collapsed, like the window")
-	}
-	// While collapsed, an assistant turn's thinking stays out of the
-	// transcript - this is the headless front end's only thinking path, since
-	// nothing streams into a pipe.
-	p.Message(model.Message{"role": "assistant", "content": "done",
-		"reasoning_content": "pondering the meaning of ls"})
-	if strings.Contains(out.String(), "pondering") {
-		t.Errorf("hidden thinking was printed anyway: %q", out.String())
-	}
-
-	if _, err := p.Ask(context.Background(), Question{Kind: AskNewTask, Title: "ready"}); err != nil {
-		t.Fatal(err)
-	}
-	if got := s.rows[settingThinkingShown]; got != "true" {
-		t.Errorf("stored = %q, want true", got)
-	}
-	if !strings.Contains(out.String(), "thinking shown") {
-		t.Errorf("output = %q", out.String())
-	}
-	// /t is an affordance, not an answer: the prompt re-asks, and the quit
-	// that follows is what ends it.
-	if got, want := len(s.readCalled) > 0, true; got != want {
-		t.Error("the store was never consulted")
-	}
-	p.Message(model.Message{"role": "assistant", "content": "done again",
-		"reasoning_content": "pondering the meaning of ls"})
-	if !strings.Contains(out.String(), "[thinking] pondering the meaning of ls") {
-		t.Errorf("shown thinking never appeared:\n%s", out.String())
-	}
-	reopened := NewPrint(&lockedBuffer{}, strings.NewReader(""), c,
-		newMemSettings(settingThinkingShown, s.rows[settingThinkingShown]))
-	if !reopened.showThinking {
-		t.Error("the reopened headless front end forgot the stored toggle")
 	}
 }

@@ -13,7 +13,6 @@ package ui
 //     successful /remember is "nothing happened".
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -75,15 +74,13 @@ func learnedOnDisk(t *testing.T, root string) string {
 	return string(b)
 }
 
-// TestSlashRememberWritesAndSaysWhatItDid drives the real headless command line.
-func TestSlashRememberWritesAndSaysWhatItDid(t *testing.T) {
+// TestRememberLessonWritesAndSaysWhatItDid drives the real headless command line.
+func TestRememberLessonWritesAndSaysWhatItDid(t *testing.T) {
 	l, root := memoryLoop(t, "- the existing lesson\n", "")
-	var out bytes.Buffer
-	text, reprompt := slash(context.Background(), l.Cfg, l, "/remember run make vet before make build", &out, nil)
-	if !reprompt || text != "" {
-		t.Errorf("remember answered the prompt: text=%q reprompt=%v", text, reprompt)
+	got, err := rememberLesson(l, "run make vet before make build", false)
+	if err != nil {
+		t.Fatal(err)
 	}
-	got := out.String()
 	// The stored line, quoted back: Message opens with "remembered: " and the content.
 	for _, want := range []string{"remembered: run make vet before make build", nextSessionLine} {
 		if !strings.Contains(got, want) {
@@ -93,28 +90,28 @@ func TestSlashRememberWritesAndSaysWhatItDid(t *testing.T) {
 	if onDisk := learnedOnDisk(t, root); !strings.Contains(onDisk, "- run make vet before make build") {
 		t.Errorf("learned.md = %q, want the new bullet", onDisk)
 	}
-	// Newest first, and the human's earlier line still there: /remember must not reorder or
+	// Newest first, and the human's earlier line still there: a lesson must not reorder or
 	// rewrite anything but the lesson lines.
 	if onDisk := learnedOnDisk(t, root); strings.Index(onDisk, "run make vet") > strings.Index(onDisk, "the existing lesson") {
 		t.Errorf("the new lesson did not land above the old one:\n%s", onDisk)
 	}
 }
 
-// TestSlashRememberAnnouncesACapEviction is the §9.4 test.
+// TestRememberLessonAnnouncesACapEviction is the §9.4 test.
 //
 // The production change that turns it red is printing "saved" instead of Message(), which is
 // the whole difference between mini and the port it is based on: at the cap the oldest
 // lesson is gone, and the number is the only thing that says a memory existed.
-func TestSlashRememberAnnouncesACapEviction(t *testing.T) {
+func TestRememberLessonAnnouncesACapEviction(t *testing.T) {
 	var b strings.Builder
 	for i := 1; i <= memory.MaxLessons; i++ {
 		fmt.Fprintf(&b, "- lesson %d\n", i)
 	}
 	l, root := memoryLoop(t, b.String(), "")
-	var out bytes.Buffer
-	slash(context.Background(), l.Cfg, l, "/remember the one that fills the file", &out, nil)
-
-	got := out.String()
+	got, err := rememberLesson(l, "the one that fills the file", false)
+	if err != nil {
+		t.Fatal(err)
+	}
 	// Derived, not pasted: a newest-first file of exactly MaxLessons lines, plus one, evicts
 	// the bottom-most single bullet, which is lesson 100 - so the count is 1 and the verb is
 	// singular.
@@ -131,43 +128,40 @@ func TestSlashRememberAnnouncesACapEviction(t *testing.T) {
 	}
 }
 
-// TestSlashRememberRefusesALineThatScrubsToNothing: the text was all delimiters, so nothing
+// TestRememberLessonRefusesALineThatScrubsToNothing: the text was all delimiters, so nothing
 // was stored, and the reply has to say that rather than imply a capture.
-func TestSlashRememberRefusesALineThatScrubsToNothing(t *testing.T) {
+func TestRememberLessonRefusesALineThatScrubsToNothing(t *testing.T) {
 	l, root := memoryLoop(t, "", "")
-	var out bytes.Buffer
-	slash(context.Background(), l.Cfg, l, "/remember <<<>><>", &out, nil)
-	if !strings.Contains(out.String(), "could not remember that") {
-		t.Errorf("output = %q, want the refusal to be visible", out.String())
+	if _, err := rememberLesson(l, "<<<><>", false); err == nil {
+		t.Error("a line that scrubs to nothing was accepted")
 	}
 	if got := learnedOnDisk(t, root); got != "" {
 		t.Errorf("a rejected remember wrote %q", got)
 	}
 }
 
-// TestSlashRememberWithoutAMemoryRoot is the hand-built-Loop case: a clear line, not a panic.
-func TestSlashRememberWithoutAMemoryRoot(t *testing.T) {
-	var out bytes.Buffer
-	slash(context.Background(), newConfig("confirm"), &agent.Loop{Cfg: newConfig("confirm")}, "/remember anything", &out, nil)
-	if !strings.Contains(out.String(), errNoMemoryRoot.Error()) {
-		t.Errorf("output = %q", out.String())
+// TestRememberLessonWithoutAMemoryRoot is the hand-built-Loop case: a clear line, not a panic.
+func TestRememberLessonWithoutAMemoryRoot(t *testing.T) {
+	_, err := rememberLesson(&agent.Loop{Cfg: newConfig("confirm")}, "anything", false)
+	if !errors.Is(err, errNoMemoryRoot) {
+		t.Errorf("err = %v, want %v", err, errNoMemoryRoot)
 	}
 }
 
-// TestSlashMemoryListsBothFilesAndARouteToThem is /memory with no subcommand.
+// TestMemoryReportListsBothFilesAndARouteToThem is /memory with no subcommand.
 //
 // The sizes are checked as derived from the fixtures rather than read back out of a run, and
 // the editor line is the point of the command: §7.8's answer to omp having no per-entry
 // forget is that a human edits the file, so a report that never named a way to open it would
 // describe the design instead of offering it.
-func TestSlashMemoryListsBothFilesAndARouteToThem(t *testing.T) {
-	l, root := memoryLoop(t, "- one\n- two\n", "a summary\n")
+func TestMemoryReportListsBothFilesAndARouteToThem(t *testing.T) {
+	_, root := memoryLoop(t, "- one\n- two\n", "a summary\n")
 	t.Setenv("VISUAL", "")
 	t.Setenv("EDITOR", "ed")
-	var out bytes.Buffer
-	slash(context.Background(), l.Cfg, l, "/memory", &out, nil)
-
-	got := out.String()
+	got, err := memoryReport(root, "memory")
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, want := range []string{
 		root,
 		filepath.Join(root, memory.LearnedFile),
@@ -180,7 +174,7 @@ func TestSlashMemoryListsBothFilesAndARouteToThem(t *testing.T) {
 		fmt.Sprintf("cap is %d", memory.MaxLessons),
 	} {
 		if !strings.Contains(got, want) {
-			t.Errorf("/memory omits %q:\n%s", want, got)
+			t.Errorf("memory report omits %q:\n%s", want, got)
 		}
 	}
 }
@@ -196,29 +190,11 @@ func bullets(text string) int {
 	return n
 }
 
-// TestSlashMemoryHasNoClearCommand pins an absence, which needs saying because the absence
-// is the design. §7.8: omp's only forget lever is one that rm's the whole project memory
-// root, and mini's answer is to not offer that as a keystroke. A future contributor adding
-// `/memory clear` for symmetry should have to delete this test on purpose.
-func TestSlashMemoryHasNoClearCommand(t *testing.T) {
-	l, root := memoryLoop(t, "- keep me\n", "")
-	var out bytes.Buffer
-	slash(context.Background(), l.Cfg, l, "/memory clear", &out, nil)
-	got := out.String()
-	if !strings.Contains(got, "not a command") || !strings.Contains(got, memory.LearnedFile) {
-		t.Errorf("output = %q, want a refusal that points at the file to edit", got)
-	}
-	if !strings.Contains(learnedOnDisk(t, root), "keep me") {
-		t.Errorf("/memory clear destroyed the corpus: %q", learnedOnDisk(t, root))
-	}
-}
-
-// TestSlashMemoryWithoutAMemoryRoot: same as above, no panic and a real answer.
-func TestSlashMemoryWithoutAMemoryRoot(t *testing.T) {
-	var out bytes.Buffer
-	slash(context.Background(), newConfig("confirm"), &agent.Loop{Cfg: newConfig("confirm")}, "/memory", &out, nil)
-	if !strings.Contains(out.String(), errNoMemoryRoot.Error()) {
-		t.Errorf("output = %q", out.String())
+// TestMemoryReportWithoutAMemoryRoot: same as above, no panic and a real answer.
+func TestMemoryReportWithoutAMemoryRoot(t *testing.T) {
+	_, err := memoryReport("", "memory")
+	if !errors.Is(err, errNoMemoryRoot) {
+		t.Errorf("err = %v, want %v", err, errNoMemoryRoot)
 	}
 }
 
@@ -279,19 +255,6 @@ func TestRevealOnUnsupportedPlatformTellsTheHumanWhatToDo(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "copy the path") {
 		t.Errorf("error = %v, want it to say what to do instead", err)
-	}
-}
-
-// TestHelpTextListsTheMemoryCommands: a command nobody can discover is a command nobody
-// has. helpText is the terminal's only documentation of its own vocabulary.
-func TestHelpTextListsTheMemoryCommands(t *testing.T) {
-	l, _ := memoryLoop(t, "- x\n", "")
-	var out bytes.Buffer
-	slash(context.Background(), l.Cfg, l, "/h", &out, nil)
-	for _, want := range []string{"/remember", "/memory consolidate"} {
-		if !strings.Contains(out.String(), want) {
-			t.Errorf("/h does not list %q:\n%s", want, out.String())
-		}
 	}
 }
 
@@ -480,71 +443,6 @@ func TestMemoryPaneOffersCopyAndOpenOnEachFile(t *testing.T) {
 	settle()
 	if got := p.transcript(); !strings.Contains(got, filepath.Join(root, memory.LearnedFile)) {
 		t.Errorf("pressing Copy said nothing about what it copied:\n%s", got)
-	}
-}
-
-// TestRememberFromTheKeyboard drives the real Print front end with canned stdin, which is
-// the only thing that proves the command is reachable from a line a human typed rather than
-// merely correct when called directly. The production change that turns it red is dispatching
-// /remember in slash() but never calling slash() from the prompt loop - a command that exists
-// and cannot be invoked, which is the failure the harness in interactive_test.go exists for.
-func TestRememberFromTheKeyboard(t *testing.T) {
-	c := newConfig("confirm")
-	l, h := pair(t, c, []any{"echo hi", submit("done")}, &env.Local{},
-		"/remember gofmt is not enough, run make lint\n\n/quit\n", true)
-	root := filepath.Join(t.TempDir(), "memory")
-	if err := os.MkdirAll(root, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	l.Memory = memory.Load(root)
-
-	if _, err := l.Run(context.Background(), "T"); err != nil {
-		t.Fatal(err)
-	}
-	out := h.output()
-	if !strings.Contains(out, "remembered: gofmt is not enough, run make lint") {
-		t.Errorf("the terminal never reported what it stored:\n%s", out)
-	}
-	if !strings.Contains(out, "next session") {
-		t.Error("the terminal did not say when the lesson takes effect")
-	}
-	if got := learnedOnDisk(t, root); !strings.Contains(got, "- gofmt is not enough, run make lint") {
-		t.Errorf("learned.md = %q", got)
-	}
-	// The command consumed a line and asked again; it did not answer the confirmation that
-	// was on screen. Had it fallen through, the lesson would have been sent to the model as
-	// a confirmation rejection and the run would have taken a different turn.
-	if kinds(h) != "confirm,new-task" {
-		t.Errorf("questions = %s, want /remember to have re-prompted", kinds(h))
-	}
-}
-
-// TestMemoryFromTheKeyboard is the same reachability check for bare /memory - the form with
-// no argument, which is the one that was broken when this was first written.
-func TestMemoryFromTheKeyboard(t *testing.T) {
-	c := newConfig("confirm")
-	l, h := pair(t, c, []any{"echo hi", submit("done")}, &env.Local{}, "/memory\n\n/quit\n", true)
-	root := filepath.Join(t.TempDir(), "memory")
-	if err := os.MkdirAll(root, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(root, memory.LearnedFile), []byte("- a lesson\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	l.Memory = memory.Load(root)
-
-	if _, err := l.Run(context.Background(), "T"); err != nil {
-		t.Fatal(err)
-	}
-	out := h.output()
-	if !strings.Contains(out, filepath.Join(root, memory.LearnedFile)) {
-		t.Errorf("bare /memory did not name the file it is supposed to let you edit:\n%s", out)
-	}
-	if strings.Contains(out, "a lesson") && !strings.Contains(out, "1 lesson") {
-		t.Error("/memory echoed lesson text without counting it")
-	}
-	if kinds(h) != "confirm,new-task" {
-		t.Errorf("questions = %s, want /memory to have re-prompted", kinds(h))
 	}
 }
 
@@ -792,7 +690,10 @@ func TestScopedMemoryCommandsAddressTheCommonMargin(t *testing.T) {
 	l, projectRoot := memoryLoop(t, "- a project fact\n", "")
 	l.GlobalMemory = memory.LoadGlobal(state)
 
-	msg := rememberLine(l, "global the human prefers plain prose")
+	msg, err := rememberLesson(l, "the human prefers plain prose", true)
+	if err != nil {
+		t.Fatalf("global remember failed: %v", err)
+	}
 	if strings.Contains(msg, "could not remember") {
 		t.Fatalf("global remember failed: %s", msg)
 	}
@@ -803,12 +704,11 @@ func TestScopedMemoryCommandsAddressTheCommonMargin(t *testing.T) {
 		t.Errorf("a global lesson landed in the project margin: %q", got)
 	}
 
-	var out bytes.Buffer
-	report := memoryLine(context.Background(), l, "global", &out)
+	report, err := memoryReport(globalRoot, "global memory")
+	if err != nil {
+		t.Fatal(err)
+	}
 	if !strings.Contains(report, "global memory root: "+globalRoot) {
 		t.Errorf("the global report named the wrong root:\n%s", report)
-	}
-	if got := rememberLine(l, "global"); !strings.Contains(got, "usage: /remember global") {
-		t.Errorf("missing text did not say which margin it wanted: %q", got)
 	}
 }

@@ -1,6 +1,6 @@
-// Package ui is the human end of the agent: what it prints and what it asks.
-// Both the Fyne GUI and the plain --print mode satisfy the same UI interface,
-// and ui.Interactive adapts a UI to agent.Hooks.
+// Package ui is the human end of the agent: what the Fyne window shows and what
+// it asks. The window is the only front end; ui.Interactive adapts its UI to
+// agent.Hooks.
 package ui
 
 import (
@@ -26,9 +26,8 @@ type Question struct {
 	Kind    string
 	Title   string
 	Actions []model.Action
-	// Cfg lets the UI read and change the interactive mode: slash commands
-	// write config.mode, so the mode a run started in is the mode the footer
-	// reports and the one the next turn obeys.
+	// Cfg lets the UI read and change the interactive mode: the menu writes
+	// config.mode, so the mode the footer reports is the one the next turn obeys.
 	Cfg *agent.Config
 	// Origin names the session that is actually waiting, when it is not the one
 	// the human is looking at - a subagent's confirmation reaching its parent's
@@ -45,14 +44,12 @@ type Answer struct {
 	Text string
 	// Reject means "do not execute these actions" (AskConfirm).
 	Reject bool
-	// RePrompt means the UI consumed a control command (help, mode switch on
-	// the wrong mode) and the same question should be asked again.
+	// RePrompt means the front end consumed the answer without deciding the
+	// question, which should be asked again.
 	RePrompt bool
-	// Finish agrees, at the ready prompt, that the run is over. It exists because
-	// the window has no command line: typing "/quit" used to be the only way to
-	// answer that question with "nothing more", and a front end with a menu bar
-	// should say so with an action rather than with a word the model might also
-	// have to read. A terminal still accepts the word; both mean this.
+	// Finish agrees, at the ready prompt, that the run is over. It exists
+	// because the window has no command line: "End session" says "nothing more"
+	// with an action rather than with a word the model might also have to read.
 	Finish bool
 }
 
@@ -85,19 +82,6 @@ type UI interface {
 	Interactive() bool
 }
 
-// SlashUser is the optional half of UI for a front end whose input line doubles as
-// a command line. A terminal has no menu, so commands like /y and /quit are the only
-// way to reach those things and typed text has to be read as commands. A window
-// has a menu bar and chords, and reading its input the same way would let a
-// sentence that happens to start with "/" act as a control the human never meant
-// to give — while the text the model was supposed to receive gets swallowed.
-//
-// Absence means true, so the terminal and every existing fake keep the behaviour
-// they have always had and only the window has to say otherwise.
-type SlashUser interface {
-	UsesSlashCommands() bool
-}
-
 // Issuer is the optional half of UI that a step announces to when its actions
 // actually start running, and again when the results come back. It exists
 // because the transcript is derived from messages: a card can only be drawn once
@@ -107,9 +91,8 @@ type SlashUser interface {
 // was working fine.
 //
 // Optional rather than a UI method because only a front end with a canvas has
-// anything to say: Print streams text and needs no such notice, and forcing an
-// empty method on it and on every test fake to satisfy an interface nobody calls
-// it through is the dead-code shape this package has been deleting elsewhere.
+// anything to say: forcing an empty method on every UI to satisfy an interface
+// nobody calls it through is the dead-code shape this package keeps deleting.
 // Displayed is the window's memory of its own tab strip, implemented by the
 // session store (cmd/mini asserts the binding). It is written when a session is
 // attached and when its tab closes, so what a crashed process left behind is
