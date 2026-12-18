@@ -1,5 +1,10 @@
 # Current UX: structure, layout choices, idioms, design decisions
 
+> **Historical (2026-12-16).** The input rules below describe the old Shift/Option+Enter
+> newline. Enter now always sends and a newline is ⌘/Ctrl+Enter: Fyne delivers
+> KeyDown/KeyUp only to the focused widget, so a released modifier could stick in a tab
+> and turn Enter into a newline until the process restarted.
+
 Reviewed: `ui/` - then ~5,535 non-test LOC, now **5,935 across 16 files**
 (`find ui -name '*.go' ! -name '*_test.go' | xargs wc -l`, measured after §10;
 the bubble rewrite and `mockup.go` account for the growth) - against

@@ -2705,11 +2705,6 @@ func (v *guiView) requestCompaction() {
 type chatInput struct {
 	*widget.Entry
 	v *guiView
-
-	// Modifier state: fyne.KeyEvent carries no modifiers, but KeyDown/KeyUp
-	// report the chord's modifier before TypedKey arrives.
-	shift  bool
-	option bool
 }
 
 func newChatInput(v *guiView) *chatInput {
@@ -2728,30 +2723,10 @@ func newChatInput(v *guiView) *chatInput {
 	//
 	// The keyed literal sets what the constructor would have, minus the claim.
 	e := &widget.Entry{MultiLine: true, Wrapping: fyne.TextWrapWord}
-	e.PlaceHolder = "message · enter sends · shift+enter adds a newline · help: ⌘/"
+	e.PlaceHolder = "message · enter sends · ⌘/ctrl+enter adds a newline · help: ⌘/"
 	c := &chatInput{Entry: e, v: v}
 	c.ExtendBaseWidget(c) // now the first call, so it lands: one identity, one renderer
 	return c
-}
-
-func (c *chatInput) KeyDown(key *fyne.KeyEvent) {
-	c.Entry.KeyDown(key)
-	switch key.Name {
-	case desktop.KeyShiftLeft, desktop.KeyShiftRight:
-		c.shift = true
-	case desktop.KeyAltLeft, desktop.KeyAltRight: // the macOS Option key
-		c.option = true
-	}
-}
-
-func (c *chatInput) KeyUp(key *fyne.KeyEvent) {
-	c.Entry.KeyUp(key)
-	switch key.Name {
-	case desktop.KeyShiftLeft, desktop.KeyShiftRight:
-		c.shift = false
-	case desktop.KeyAltLeft, desktop.KeyAltRight:
-		c.option = false
-	}
 }
 
 // FocusLost reclaims the caret: tapping a non-focusable object (a bubble, the
@@ -2793,12 +2768,11 @@ func (c *chatInput) TypedKey(key *fyne.KeyEvent) {
 		v.esc()
 		return
 	case fyne.KeyReturn, fyne.KeyEnter:
-		// Shift (+ ⌥ on macOS) gives the native newline; enter sends.
-		if c.shift || (isMacOS && c.option) {
-			c.Entry.TypedKey(key)
-		} else {
-			c.submit()
-		}
+		// Enter always sends. A newline is a chord (Cmd/Ctrl+Enter) in
+		// TypedShortcut, where the modifier arrives with the event: neither this
+		// widget nor the driver holds a modifier state that could stick after a
+		// release was delivered elsewhere and turn sending into typing.
+		c.submit()
 		return
 	}
 	c.Entry.TypedKey(key)
@@ -2845,9 +2819,9 @@ func (c *chatInput) TypedShortcut(s fyne.Shortcut) {
 	c.Entry.TypedShortcut(s)
 }
 
-// submit sends the text. Enter always submits and Shift+Enter (or ⌥Enter on
-// macOS) always inserts a newline at the cursor: multi-line input is a
-// keystroke here, never a mode the user can get stuck in.
+// submit sends the text. Enter always submits; a newline is a chord whose
+// modifier arrives with the shortcut event, so no held or stuck key state can
+// turn Enter into a newline.
 func (c *chatInput) submit() {
 	value := c.Text
 	c.Entry.SetText("")

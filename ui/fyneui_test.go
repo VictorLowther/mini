@@ -320,12 +320,8 @@ func (p *guiPane) key(name fyne.KeyName) {
 
 func (p *guiPane) enter() { p.key(fyne.KeyReturn) }
 
-func (p *guiPane) shiftEnter() {
-	p.do(func() {
-		p.v.editor.KeyDown(&fyne.KeyEvent{Name: desktop.KeyShiftLeft})
-		p.v.editor.TypedKey(&fyne.KeyEvent{Name: fyne.KeyReturn})
-		p.v.editor.KeyUp(&fyne.KeyEvent{Name: desktop.KeyShiftLeft})
-	})
+func (p *guiPane) chordEnter() {
+	p.shortcut(fyne.KeyReturn, fyne.KeyModifierShortcutDefault)
 }
 
 func (p *guiPane) esc() { p.key(fyne.KeyEscape) }
@@ -867,8 +863,31 @@ func TestGUISlashInputIsOrdinaryText(t *testing.T) {
 	<-done
 }
 
-// TestGUIMultilineIsAKeystroke: shift+enter inserts a newline, enter sends -
-// there is no multi-line mode to be stuck in, and /m says so.
+// TestEnterSendsAfterAnUnmatchedShift: a modifier released while the input was
+// unfocused used to leave the editor believing shift was still held, so Enter
+// inserted a newline until the process restarted. Enter never reads modifiers.
+func TestEnterSendsAfterAnUnmatchedShift(t *testing.T) {
+	c := newConfig("confirm")
+	l := &agent.Loop{Cfg: c, Model: outputs(t, "echo hi"), Env: &env.Local{}}
+	p := newGUIForTest(t, c, l)
+	got := askG(t, p, Question{Kind: AskTask, Title: TaskPrompt, Cfg: c})
+
+	p.typeText("send me")
+	// No matching KeyUp: focus moved while shift was held.
+	p.enter()
+
+	select {
+	case ans := <-got:
+		if ans.Text != "send me" {
+			t.Errorf("answer = %+q, want the text sent by Enter", ans.Text)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Enter did not send after an unmatched shift press")
+	}
+}
+
+// TestGUIMultilineIsAKeystroke: the newline chord inserts a newline, enter
+// sends - there is no multi-line mode to be stuck in.
 func TestGUIMultilineIsAKeystroke(t *testing.T) {
 	c := newConfig("confirm")
 	l := &agent.Loop{Cfg: c, Model: outputs(t, "echo hi"), Env: &env.Local{}}
@@ -876,12 +895,12 @@ func TestGUIMultilineIsAKeystroke(t *testing.T) {
 	got := askG(t, p, Question{Kind: AskTask, Title: TaskPrompt, Cfg: c})
 
 	p.typeText("one")
-	p.shiftEnter()
+	p.chordEnter()
 	if p.value() != "one\n" {
-		t.Fatalf("shift+enter did not insert a newline: %q", p.value())
+		t.Fatalf("the newline chord did not insert a newline: %q", p.value())
 	}
 	if !p.HasQuestion() {
-		t.Fatal("shift+enter must not submit")
+		t.Fatal("the newline chord must not submit")
 	}
 	p.typeText("one\ntwo")
 	p.enter()
@@ -890,7 +909,7 @@ func TestGUIMultilineIsAKeystroke(t *testing.T) {
 	}
 
 	// /m is gone with the rest of the command line: multi-line input was never a
-	// mode here, it is shift+enter, so the word is just text the human typed.
+	// mode here, it is a chord, so the word is just text the human typed.
 	got = askG(t, p, Question{Kind: AskTask, Title: TaskPrompt, Cfg: c})
 	p.typeText("/m")
 	p.enter()
