@@ -2,7 +2,6 @@ package ui
 
 import (
 	"context"
-	"path/filepath"
 	"regexp"
 	"strings"
 
@@ -104,43 +103,17 @@ func (h *Interactive) BeforeExecute(ctx context.Context, actions []model.Action,
 	if is, ok := h.UI.(Issuer); ok {
 		is.IssueCalls(actions)
 	}
-	// A standing grant answers the read's question, not the rest of the
-	// batch. Resume the scan after the granted action and ask whatever is
-	// still waiting; only an empty scan means the whole batch is covered.
-	start := 0
-	for {
-		ask, why := false, ""
-		grantIndex := -1
-		for i := start; i < len(actions); i++ {
-			a := actions[i]
-			need, reason := h.shouldAsk(a)
-			if !need {
-				continue
-			}
-			ask, why = true, reason
-			// A bubbled child question reaches a front end bound to the parent's
-			// loop. A standing grant there would widen the PARENT's path policy,
-			// which never asked to read this path.
-			bubbled, _ := tvars["bubbled"].(bool)
-			if !bubbled && a.ToolName() == model.ToolRead && h.Loop != nil && h.Loop.Paths != nil {
-				grantIndex = i
-			}
-			break
-		}
-		if !ask {
-			return nil
-		}
-		grants := grantIndex >= 0
-		title := confirmationTitle(len(actions), why)
-		if grants {
-			// Say what the keys do AND what they do not: a grant that outlived the
-			// session silently would be a setting the human believes they removed by
-			// closing the window.
-			title += "\n/a allows this directory and /f this file for the rest of this session; Enter runs once. To keep it, put the path in agent.read_allow."
+	// The first action that needs asking decides the question. A typed line is
+	// always a rejection or a comment: a standing read-path exception is a
+	// setting (agent.read_allow), not a word typed into a prompt.
+	for _, a := range actions {
+		need, reason := h.shouldAsk(a)
+		if !need {
+			continue
 		}
 		ans, err := h.UI.Ask(ctx, Question{
 			Kind:    AskConfirm,
-			Title:   title,
+			Title:   confirmationTitle(len(actions), reason),
 			Actions: actions,
 			Cfg:     h.Cfg,
 			// Whose commands these are. The child's loop puts its own name in the
@@ -155,23 +128,6 @@ func (h *Interactive) BeforeExecute(ctx context.Context, actions []model.Action,
 		if !ans.Reject {
 			return nil
 		}
-		if grants {
-			// The answer arrives as a rejection carrying the typed line: anything
-			// other than Enter is the human speaking, and a grant is the human
-			// speaking in a direction that happens to let the batch run.
-			key := strings.TrimSpace(ans.Text)
-			if key == "/a" || key == "/f" {
-				target, err := h.Loop.ResolvePath(actions[grantIndex].Command)
-				if err == nil {
-					if key == "/a" {
-						target = filepath.Dir(target)
-					}
-					h.Loop.Paths.Grant(target)
-					start = grantIndex + 1
-					continue
-				}
-			}
-		}
 		// The comment is the human's own message, verbatim, on their side. The
 		// reason the calls did not run goes in each call's result, because that is
 		// where the model looks to find out what happened to a call. Narrating the
@@ -180,6 +136,7 @@ func (h *Interactive) BeforeExecute(ctx context.Context, actions []model.Action,
 		return refused("refused by the user; do not re-run these commands unchanged",
 			len(actions), userWords(ans.Text, "UserRejection"))
 	}
+	return nil
 }
 
 // refused attaches the reason a batch never ran to each of its calls, in the
