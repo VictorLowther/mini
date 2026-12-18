@@ -889,7 +889,7 @@ func (b block) live() bool {
 func (v *guiView) markCardRunning(action model.Action, path string) {
 	i := v.openCard(block{tcid: action.ToolCallID, cmd: action.Command})
 	if i < 0 {
-		return // a call this transcript never announced (print mode, a replay)
+		return // a call this transcript never announced (a replay)
 	}
 	v.committed[i].state = "running"
 	v.committed[i].log = path
@@ -2728,7 +2728,7 @@ func newChatInput(v *guiView) *chatInput {
 	//
 	// The keyed literal sets what the constructor would have, minus the claim.
 	e := &widget.Entry{MultiLine: true, Wrapping: fyne.TextWrapWord}
-	e.PlaceHolder = "message · enter sends · shift+enter adds a newline · /h commands"
+	e.PlaceHolder = "message · enter sends · shift+enter adds a newline · help: ⌘/"
 	c := &chatInput{Entry: e, v: v}
 	c.ExtendBaseWidget(c) // now the first call, so it lands: one identity, one renderer
 	return c

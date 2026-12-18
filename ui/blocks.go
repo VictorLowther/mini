@@ -254,8 +254,8 @@ func (b block) isRunning() bool { return b.job != "" && (!b.asked || b.running) 
 // carried an extra.
 // userTypedKey is model.UserTypedKey under the name this package uses: the
 // producers are the UI's own echoes and the loop's resumed task, and they must
-// not each spell the literal. Print mode reads the same messages and draws no
-// distinction today; the key is there so it can start without a second source.
+// not each spell the literal. The window draws no distinction today; the key
+// is there so it can start without a second source.
 const userTypedKey = model.UserTypedKey
 
 func messageBlock(m model.Message, header string, clearStream func(), jobs JobReader) (b block, show bool) {

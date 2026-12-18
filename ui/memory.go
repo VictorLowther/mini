@@ -10,7 +10,7 @@ package ui
 // dedupe, shortening and cap eviction are announced. §9.4's "count, don't drop" rule is
 // only honest if the count reaches a person, and a bare "saved" is oh-my-pi's "Lesson
 // saved to learned.md." printed over the top of the bullets the cap just spliced out
-// (§9.2 item 1). So nothing here paraphrases that message; both front ends print it whole.
+// (§9.2 item 1). So nothing here paraphrases that message; the window shows it whole.
 
 import (
 	"fyne.io/fyne/v2"
@@ -99,7 +99,7 @@ func memoryFiles(m *memory.Memory) []memoryFile {
 	}
 	what := map[string]string{
 		memory.LearnedFile: "yours and the model's, newest first, never regenerated",
-		memory.SummaryFile: "generated and disposable; `/memory consolidate` rewrites it",
+		memory.SummaryFile: "generated and disposable; Session ▸ Memory can consolidate it",
 	}
 	return []memoryFile{
 		{Path: m.LearnedPath(), What: what[memory.LearnedFile], Size: sizeOf(m.LearnedPath())},
@@ -118,8 +118,8 @@ func sizeOf(path string) int64 {
 	return fi.Size()
 }
 
-// memoryReport is the /memory text for both front ends: where the files are, what each is,
-// and how to delete exactly one lesson.
+// memoryReport is the text that explains the two memory files: where they are,
+// what each is, and how to delete exactly one lesson.
 //
 // The edit line is the reason the command exists. §7.8 names `/memory` in an editor as
 // mini's whole answer to oh-my-pi having no per-entry forget (§9.2: the user's only lever
@@ -168,9 +168,9 @@ func memoryReport(root, label string) (string, error) {
 //
 // It is a *string to run*, and that is the deliberate half of the editor decision. §7.8's
 // "costs about ten lines" was written for a terminal program that owns its own stdin.
-// mini's --print front end reads stdin on one long-lived goroutine (print.go's
-// startReader), so a child inheriting fd 0 would race it for every keystroke and the
-// harness would wake up holding lines the editor meant for itself. There is no job
+// mini runs tool commands with fd 0 on /dev/null, so a child that inherited the
+// terminal would have no keystrokes to read and the window's own input would be
+// left holding lines the editor meant for itself. There is no job
 // control in this process to hand the terminal over: env/local.go runs commands with
 // interp.Interactive(false) and stdin on /dev/null, so mini has never put an interactive
 // program on this tty, and doing it properly is a terminal job-control change rather than

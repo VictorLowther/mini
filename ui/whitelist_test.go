@@ -139,8 +139,9 @@ func TestWhitelistInjectionIsBlockedEndToEnd(t *testing.T) {
 	c := newConfig("confirm", "echo")
 	c.ConfirmExit = false
 	cmd := "echo hi; touch " + victim
-	// stdin answers the confirmation with a rejection comment.
-	l, h := pair(t, c, []any{cmd, submit("done")}, &env.Local{Timeout: 10 * time.Second}, "not that way\n", true)
+	// The human answers the confirmation with a rejection comment.
+	l, h := pair(t, c, []any{cmd, submit("done")}, &env.Local{Timeout: 10 * time.Second},
+		answered(Answer{Reject: true, Text: "not that way"}))
 	if _, err := l.Run(context.Background(), "T"); err != nil {
 		t.Fatal(err)
 	}
@@ -152,7 +153,7 @@ func TestWhitelistInjectionIsBlockedEndToEnd(t *testing.T) {
 		t.Fatal("no confirmation was asked for a command carrying unauthorized shell")
 	}
 	if !containsString(h, "not on the whitelist") {
-		t.Errorf("the prompt never said which command was unauthorized; output:\n%s", h.out.String())
+		t.Errorf("the prompt never said which command was unauthorized: %v", h.ui.titles)
 	}
 }
 
@@ -166,18 +167,18 @@ func containsConfirm(h *harness) bool {
 }
 
 func containsString(h *harness, needle string) bool {
-	return len(h.ui.kinds) > 0 && contains(h.out.String(), needle)
+	return len(h.ui.kinds) > 0 && contains(strings.Join(h.ui.titles, "\n"), needle)
 }
 
 func contains(s, sub string) bool { return strings.Contains(s, sub) }
 
 // The reason must survive into the prompt text, or the walk's care is wasted.
 func TestConfirmationTitleCarriesTheReason(t *testing.T) {
-	plain := confirmationTitle(2, "", "")
+	plain := confirmationTitle(2, "")
 	if !contains(plain, "Execute 2 action(s)?") {
 		t.Errorf("title lost its original text: %q", plain)
 	}
-	withWhy := confirmationTitle(2, `"touch /tmp/x" is not on the whitelist`, "")
+	withWhy := confirmationTitle(2, `"touch /tmp/x" is not on the whitelist`)
 	if !contains(withWhy, "Why it is asking") || !contains(withWhy, "touch /tmp/x") {
 		t.Errorf("title dropped the reason: %q", withWhy)
 	}

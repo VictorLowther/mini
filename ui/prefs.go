@@ -16,14 +16,11 @@ import (
 // once and then never thought about again). Both go in the store's global
 // settings table, which - unlike the config file - is machine state rather
 // than run configuration: scripts and -c overrides must keep the config's
-// meaning, and nobody wants `mini -p` to silently rewrite their config.
+// meaning, and nobody wants a model call to silently rewrite their config.
 //
-// Absence is not false, it is "nobody has said yet", and both front ends agree
-// on what that means: collapsed, which is the window's long-standing opening
-// state and was also all --print had to offer, since nothing there showed
-// thinking until the replayed-turn branch in Print.Message was repaired. One
-// rule with two faces. The first toggle anywhere records the answer and every
-// front end obeys it from then on - and mini never writes a key for a
+// Absence is not false, it is "nobody has said yet", and it means collapsed:
+// the window's long-standing opening state. The first toggle records the answer
+// and the window obeys it from then on - and mini never writes a key for a
 // preference nobody expressed, so a default stays a default instead of being
 // frozen into the database on the first quit.
 //
@@ -46,8 +43,7 @@ type Settings interface {
 	SetSetting(key, value string) error
 }
 
-// The keys, named for what they mean rather than for which front end wrote
-// them: the window and --print share one value per key, which is the point.
+// The keys are named for what they mean, not for the pane that wrote them.
 const (
 	settingThinkingShown = "thinking_shown"
 	settingWindowWidth   = "window_width"

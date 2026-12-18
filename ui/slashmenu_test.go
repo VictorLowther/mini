@@ -126,7 +126,7 @@ func TestGUIInputNeverRunsACommand(t *testing.T) {
 	p := newGUIForTest(t, c, l)
 
 	for _, word := range []string{"/y", "/c", "/u", "/t", "/m", "/h", "/compact", "/pause", "/resume", "/export", "/quit"} {
-		got := askG(t, p, Question{Kind: AskConfirm, Title: confirmationTitle(1, "", ""), Cfg: c})
+		got := askG(t, p, Question{Kind: AskConfirm, Title: confirmationTitle(1, ""), Cfg: c})
 		p.typeText(word)
 		p.enter()
 		ans := <-got
@@ -157,7 +157,7 @@ func TestEndSessionAnswersOnlyAReadyPrompt(t *testing.T) {
 	}
 	// A confirm panel is not a ready prompt, and ending the run is not what a
 	// "no more commands" answer means.
-	got := askG(t, p, Question{Kind: AskConfirm, Title: confirmationTitle(1, "", ""), Cfg: c})
+	got := askG(t, p, Question{Kind: AskConfirm, Title: confirmationTitle(1, ""), Cfg: c})
 	if p.finishRun() {
 		t.Error("finishRun answered a confirmation panel")
 	}

@@ -1,12 +1,10 @@
 package ui
 
 import (
-	"bytes"
 	"context"
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -14,42 +12,6 @@ import (
 	"github.com/VictorLowther/mini/env"
 	"github.com/VictorLowther/mini/model"
 )
-
-// harness drives the real Print front end with canned stdin lines, so these
-// tests exercise the slash-command state machine itself rather than a copy of
-// it, and record which questions were asked.
-type harness struct {
-	ui  *printUI
-	out *lockedBuffer
-}
-
-type lockedBuffer struct {
-	mu  sync.Mutex
-	buf bytes.Buffer
-}
-
-func (b *lockedBuffer) Write(p []byte) (int, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.Write(p)
-}
-
-func (b *lockedBuffer) String() string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.String()
-}
-
-// printUI is the Print UI plus the question log the assertions read.
-type printUI struct {
-	*Print
-	kinds []string
-}
-
-func (u *printUI) Ask(ctx context.Context, q Question) (Answer, error) {
-	u.kinds = append(u.kinds, q.Kind)
-	return u.Print.Ask(ctx, q)
-}
 
 func newConfig(mode string, whitelist ...string) *agent.Config {
 	return &agent.Config{
@@ -60,20 +22,13 @@ func newConfig(mode string, whitelist ...string) *agent.Config {
 	}
 }
 
-func newHarness(t *testing.T, c *agent.Config, in string, terminal bool) *harness {
+// pair wires a loop, the interactive hooks and the scripted UI together. The
+// replies are the answers a human would have given, in the order the questions
+// are asked; asserting on the questions and the loop outcome is the whole test.
+func pair(t *testing.T, c *agent.Config, turns []any, e env.Environment, replies ...scriptedReply) (*agent.Loop, *harness) {
 	t.Helper()
-	out := &lockedBuffer{}
-	p := NewPrint(out, strings.NewReader(in), c, nil)
-	p.Terminal = terminal
-	return &harness{ui: &printUI{Print: p}, out: out}
-}
-
-// pair wires a loop, the interactive hooks and the scripted UI together.
-func pair(t *testing.T, c *agent.Config, turns []any, e env.Environment, in string, terminal bool) (*agent.Loop, *harness) {
-	t.Helper()
-	h := newHarness(t, c, in, terminal)
+	h := newHarness(replies...)
 	l := &agent.Loop{Cfg: c, Model: outputs(t, turns...), Env: e}
-	h.ui.Print.Loop = l
 	i, err := New(h.ui, c, l)
 	if err != nil {
 		t.Fatal(err)
@@ -120,8 +75,7 @@ func submit(text string) model.Message {
 // special happens to it.
 const submitCmd = "echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT\n"
 
-func kinds(h *harness) string     { return strings.Join(h.ui.kinds, ",") }
-func (h *harness) output() string { return h.out.String() }
+func kinds(h *harness) string { return strings.Join(h.ui.kinds, ",") }
 
 // containsExceptionInfo looks at the observation extra, where the padding
 // marker lives rather than in the rendered content.
@@ -160,15 +114,16 @@ func contentsOf(msgs []model.Message) string {
 
 func TestEnterConfirms(t *testing.T) {
 	c := newConfig("confirm")
-	l, h := pair(t, c, []any{"echo hi", submit("done")}, &env.Local{}, "\n/quit\n", true)
+	l, h := pair(t, c, []any{"echo hi", submit("done")}, &env.Local{},
+		answered(Answer{}), answered(Answer{Finish: true}))
 	if _, err := l.Run(context.Background(), "T"); err != nil {
 		t.Fatal(err)
 	}
 	if kinds(h) != "confirm,new-task" {
 		t.Errorf("questions = %s", kinds(h))
 	}
-	if !strings.Contains(h.output(), "Execute 1 action(s)?") {
-		t.Errorf("output = %q", h.output())
+	if len(h.ui.titles) == 0 || !strings.Contains(h.ui.titles[0], "Execute 1 action(s)?") {
+		t.Errorf("prompt = %v", h.ui.titles)
 	}
 	if !containsContent(l.Messages(), "hi") {
 		t.Errorf("messages = %s", contentsOf(l.Messages()))
@@ -178,7 +133,8 @@ func TestEnterConfirms(t *testing.T) {
 func TestTypedTextRejectsAndReappearsInHistory(t *testing.T) {
 	c := newConfig("confirm")
 	l, h := pair(t, c, []any{"echo not-run", submit("first\n")}, &env.Local{},
-		"no, use printf instead\n\n/quit\n", true)
+		answered(Answer{Reject: true, Text: "no, use printf instead"}),
+		answered(Answer{}), answered(Answer{Finish: true}))
 	info, err := l.Run(context.Background(), "T")
 	if err != nil {
 		t.Fatal(err)
@@ -199,7 +155,7 @@ func TestTypedTextRejectsAndReappearsInHistory(t *testing.T) {
 	for i, m := range msgs {
 		txt, _ := m["content"].(string)
 		switch {
-		case m["role"] == "user" && strings.Contains(txt, "no, use printf instead"):
+		case m["role"] == "user" && strings.Contains(txt, want):
 			comment = i
 		case m["role"] == "tool" && strings.HasPrefix(txt, "-1"):
 			refusal = i
@@ -242,7 +198,8 @@ func TestWhitelistedActionsNeverPrompt(t *testing.T) {
 	// it is the shape that makes a whole-command rule meaningless - it matches
 	// any command that merely starts with "echo ".
 	c := newConfig("confirm", `echo \w+`, `cat \S+`)
-	l, h := pair(t, c, []any{"echo safe", submit("done")}, &env.Local{}, "\n", true)
+	l, h := pair(t, c, []any{"echo safe", submit("done")}, &env.Local{},
+		answered(Answer{Finish: true}))
 	if _, err := l.Run(context.Background(), "T"); err != nil {
 		t.Fatal(err)
 	}
@@ -255,16 +212,10 @@ func TestWhitelistDoesNotMatchMidCommand(t *testing.T) {
 	// The left edge. Go's MatchString is unanchored, so without a leading "^"
 	// a bare "ls" would approve "echo leak; ls /tmp" on the strength of its
 	// last word.
-	//
-	// This test used to be called TestWhitelistIsPrefixAnchored and to fail
-	// with the words "approved a command that merely contains the pattern",
-	// which together read as though the whole command had to match. It did not,
-	// and the right edge was never tested (A-1). The right edge now lives in
-	// TestWhitelistApprovesOnlyWhatTheHumanAuthorized, and the old rule is kept
-	// honest by TestOldGateApprovedEveryBypassRow.
 	c := newConfig("confirm", "ls")
 	c.ConfirmExit = false
-	l, h := pair(t, c, []any{"echo leak; ls /tmp", submit("done")}, &env.Local{}, "\n\n", true)
+	l, h := pair(t, c, []any{"echo leak; ls /tmp", submit("done")}, &env.Local{},
+		answered(Answer{}))
 	if _, err := l.Run(context.Background(), "T"); err != nil {
 		t.Fatal(err)
 	}
@@ -273,47 +224,13 @@ func TestWhitelistDoesNotMatchMidCommand(t *testing.T) {
 	}
 }
 
-func TestSlashYConfirmsAndStopsLaterPrompts(t *testing.T) {
-	c := newConfig("confirm")
-	l, h := pair(t, c, []any{"echo one", "echo two", submit("done")}, &env.Local{}, "/y\n/quit\n", true)
-	if _, err := l.Run(context.Background(), "T"); err != nil {
-		t.Fatal(err)
-	}
-	if c.Mode.Get() != "yolo" {
-		t.Errorf("mode = %s, want yolo", c.Mode.Get())
-	}
-	if kinds(h) != "confirm,new-task" {
-		t.Errorf("questions = %s, want one confirm prompt then the exit prompt", kinds(h))
-	}
-	if !containsContent(l.Messages(), "one") {
-		t.Error("/y must also confirm the batch it was typed at")
-	}
-	if !strings.Contains(h.output(), "Switched to yolo mode") {
-		t.Errorf("output = %q", h.output())
-	}
-}
-
-func TestSlashURejectsBatchAndSwitchesToHuman(t *testing.T) {
-	c := newConfig("confirm")
-	c.ConfirmExit = false
-	l, _ := pair(t, c, []any{"echo not-run", submit("done")}, &env.Local{}, "/u\necho COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT\n", true)
-	if _, err := l.Run(context.Background(), "T"); err != nil {
-		t.Fatal(err)
-	}
-	if !containsContent(l.Messages(), "Commands not executed. Switching to human mode") {
-		t.Errorf("switch message missing:\n%s", contentsOf(l.Messages()))
-	}
-	if !containsContent(l.Messages(), "User command: \n```bash\necho COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT\n```") {
-		t.Errorf("human command message missing:\n%s", contentsOf(l.Messages()))
-	}
-}
-
 func TestHumanModeSkipsTheModel(t *testing.T) {
 	c := newConfig("human")
 	c.ConfirmExit = false
 	// Human mode answers the typed command itself; the model is consulted only
-	// once stdin runs out, for the scripted no-action turn that ends the run.
-	l, _ := pair(t, c, []any{submit("done")}, &env.Local{}, "echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT\n", true)
+	// once the human's commands run out, for the scripted turn that ends the run.
+	l, _ := pair(t, c, []any{submit("done")}, &env.Local{},
+		answered(Answer{Text: "echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT"}))
 	if _, err := l.Run(context.Background(), "T"); err != nil {
 		t.Fatal(err)
 	}
@@ -325,40 +242,10 @@ func TestHumanModeSkipsTheModel(t *testing.T) {
 	}
 }
 
-func TestAlreadyInModeRePrompts(t *testing.T) {
-	c := newConfig("confirm")
-	l, h := pair(t, c, []any{"echo hi", submit("done")}, &env.Local{}, "/c\n\n/quit\n", true)
-	if _, err := l.Run(context.Background(), "T"); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(h.output(), "Already in confirm mode") {
-		t.Errorf("output = %q", h.output())
-	}
-	if kinds(h) != "confirm,new-task" {
-		t.Errorf("questions = %s", kinds(h))
-	}
-}
-
-func TestSlashHShowsHelpWithoutAnswering(t *testing.T) {
-	c := newConfig("confirm")
-	l, h := pair(t, c, []any{"echo hi", submit("done")}, &env.Local{}, "/h\n\n/quit\n", true)
-	if _, err := l.Run(context.Background(), "T"); err != nil {
-		t.Fatal(err)
-	}
-	out := h.output()
-	for _, want := range []string{"Current mode: confirm", "/y to switch to yolo mode", "/m to enter multiline comment"} {
-		if !strings.Contains(out, want) {
-			t.Errorf("help text missing %q:\n%s", want, out)
-		}
-	}
-	if kinds(h) != "confirm,new-task" {
-		t.Errorf("/h should not have answered the prompt: %s", kinds(h))
-	}
-}
-
 func TestSubmittedWithTypedTaskContinuesTheRun(t *testing.T) {
 	c := newConfig("yolo")
-	l, _ := pair(t, c, []any{submit("done"), submit("second")}, &env.Local{}, "and now do it again\n\n", true)
+	l, _ := pair(t, c, []any{submit("done"), submit("second")}, &env.Local{},
+		answered(Answer{Text: "and now do it again"}), answered(Answer{Finish: true}))
 	if _, err := l.Run(context.Background(), "T"); err != nil {
 		t.Fatal(err)
 	}
@@ -374,10 +261,11 @@ func TestSubmittedWithTypedTaskContinuesTheRun(t *testing.T) {
 }
 
 func TestEnterAtExitPromptReprompts(t *testing.T) {
-	// Enter at the end of a turn is a no-op, not a quit signal: the run
-	// survived both empty enters and only the explicit /quit ended it.
+	// Enter at the end of a turn is a no-op, not a quit signal: the run survived
+	// two empty enters and only an explicit finish ended it.
 	c := newConfig("yolo")
-	l, h := pair(t, c, []any{submit("first\n")}, &env.Local{}, "\n\n/quit\n", true)
+	l, h := pair(t, c, []any{submit("first\n")}, &env.Local{},
+		answered(Answer{}), answered(Answer{}), answered(Answer{Finish: true}))
 	info, err := l.Run(context.Background(), "T")
 	if err != nil {
 		t.Fatal(err)
@@ -388,32 +276,29 @@ func TestEnterAtExitPromptReprompts(t *testing.T) {
 	if kinds(h) != "new-task,new-task,new-task" {
 		t.Errorf("questions = %s, want a re-prompt per empty enter", kinds(h))
 	}
-	if !strings.Contains(h.output(), newTaskTitle) {
-		t.Errorf("the exit prompt was not re-asked:\n%s", h.output())
+	if len(h.ui.titles) == 0 || !strings.Contains(h.ui.titles[0], newTaskTitle) {
+		t.Errorf("the exit prompt was not re-asked: %v", h.ui.titles)
 	}
 }
 
 func TestEOFAtExitPromptEndsTheRunInsteadOfLooping(t *testing.T) {
-	// Re-prompting an exhausted stdin would spin forever: EOF at the exit
-	// prompt stands in for the explicit /quit and ends the run cleanly.
+	// Re-prompting with nobody left to answer would spin forever: an exhausted
+	// answer queue at the exit prompt ends the run cleanly.
 	c := newConfig("yolo")
-	l, h := pair(t, c, []any{submit("first\n")}, &env.Local{}, "\n", true)
-	info, err := l.Run(context.Background(), "T")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if info["exit_status"] != "Submitted" || info["submission"] != "first\n" {
-		t.Errorf("info = %#v", info)
+	l, h := pair(t, c, []any{submit("first\n")}, &env.Local{}, answered(Answer{}))
+	_, err := l.Run(context.Background(), "T")
+	if err == nil {
+		t.Fatal("an unanswerable exit prompt did not end the run")
 	}
 	if kinds(h) != "new-task,new-task" {
-		t.Errorf("questions = %s, want the re-prompt that hit EOF", kinds(h))
+		t.Errorf("questions = %s, want the re-prompt that found nobody to answer", kinds(h))
 	}
 }
 
 func TestConfirmExitFalseNeverPrompts(t *testing.T) {
 	c := newConfig("yolo")
 	c.ConfirmExit = false
-	l, h := pair(t, c, []any{submit("done")}, &env.Local{}, "", true)
+	l, h := pair(t, c, []any{submit("done")}, &env.Local{})
 	info, _ := l.Run(context.Background(), "T")
 	if info["exit_status"] != "Submitted" {
 		t.Errorf("info = %#v", info)
@@ -425,7 +310,7 @@ func TestConfirmExitFalseNeverPrompts(t *testing.T) {
 
 func TestInterruptIsRecordedWhenCancelled(t *testing.T) {
 	c := newConfig("yolo")
-	l, _ := pair(t, c, []any{"sleep 20"}, &env.Local{Timeout: 30 * time.Second}, "", true)
+	l, _ := pair(t, c, []any{"sleep 20"}, &env.Local{Timeout: 30 * time.Second})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go func() {
@@ -440,141 +325,17 @@ func TestInterruptIsRecordedWhenCancelled(t *testing.T) {
 	}
 }
 
-func TestMultilineCommentViaSlashM(t *testing.T) {
-	c := newConfig("confirm")
-	c.ConfirmExit = false
-	l, _ := pair(t, c, []any{"echo hi", submit("done")}, &env.Local{}, "/m\nfirst line\nsecond line\n\n\n\n", true)
-	if _, err := l.Run(context.Background(), "T"); err != nil {
-		t.Fatal(err)
-	}
-	if !containsContent(l.Messages(), "first line\nsecond line") {
-		t.Errorf("multiline rejection text missing:\n%s", contentsOf(l.Messages()))
-	}
-}
-
-func TestPrintHeadersMatchTheReferenceFormat(t *testing.T) {
-	c := newConfig("yolo")
-	c.ConfirmExit = false
-	l, h := pair(t, c, []any{"echo hi", submit("done")}, &env.Local{}, "\n", true)
-	if _, err := l.Run(context.Background(), "T"); err != nil {
-		t.Fatal(err)
-	}
-	out := h.output()
-	// The header is printed from add_messages, after the call is counted
-	// and billed, exactly like the Python agent.
-	for _, want := range []string{"mini-swe-agent (step 1, $1.00):", "mini-swe-agent (step 2, $2.00):", "\nTool:", "\nExit:"} {
-		if !strings.Contains(out, want) {
-			t.Errorf("output missing %q:\n%s", want, out)
-		}
-	}
-}
-
-func TestStreamedContentIsPrintedOnce(t *testing.T) {
-	c := newConfig("yolo")
-	c.ConfirmExit = false
-	l, h := pair(t, c, []any{"echo hi"}, &env.Local{}, "", true)
-	h.ui.Print.Loop = l
-	h.ui.Print.SetThinkingShown(true) // the streaming half of the /t preference
-	// Simulate a streaming model: the UI sees chunks, then the finished message.
-	l.Handler = &model.Handler{
-		Content:   func(s string) { h.ui.Content(s) },
-		Reasoning: func(s string) { h.ui.Reasoning(s) },
-	}
-
-	l.Handler.Content("turn a")
-	l.Handler.Reasoning("thinking a")
-	h.ui.Message(model.Message{"role": "assistant", "content": "turn a"})
-	out := h.output()
-	if got := strings.Count(out, "turn a"); got != 1 {
-		t.Errorf("content appeared %d times:\n%s", got, out)
-	}
-	if !strings.Contains(out, "thinking a") {
-		t.Errorf("reasoning missing:\n%s", out)
-	}
-}
-
+// TestUnanswerablePromptEndsTheRunInsteadOfLooping: a confirmation nobody can
+// answer must stop the run, not reject the same batch forever.
 func TestUnanswerablePromptEndsTheRunInsteadOfLooping(t *testing.T) {
-	// A piped run with no -y reaches a confirmation nobody can answer. It must
-	// stop with an error, not reject the same batch forever.
 	c := newConfig("confirm")
-	l, _ := pair(t, c, []any{"echo hi", submit("done")}, &env.Local{}, "", true)
+	l, _ := pair(t, c, []any{"echo hi", submit("done")}, &env.Local{})
 	_, err := l.Run(context.Background(), "T")
-	if err == nil || !strings.Contains(err.Error(), "no input available") {
-		t.Fatalf("err = %v", err)
+	if err == nil || !strings.Contains(err.Error(), errNoScriptedAnswer.Error()) {
+		t.Fatalf("err = %v, want %v", err, errNoScriptedAnswer)
 	}
 	if l.NCalls > 1 {
 		t.Errorf("n_calls = %d, want the run to stop at the first prompt", l.NCalls)
-	}
-}
-
-// TestTranscriptShowsCommandAndExit is the human-readable transcript the JSON
-// observation never gave: what ran, how it ended, what it printed. The bash
-// command already names its directory, so no `in dir` line is added.
-func TestTranscriptShowsCommandAndExit(t *testing.T) {
-	dir := t.TempDir()
-	c := newConfig("yolo")
-	c.ConfirmExit = false
-	l, h := pair(t, c, []any{"printf 'hi\\nthere\\n'; echo err >&2", submit("done")},
-		&env.Local{CWD: dir, Timeout: 10 * time.Second}, "", true)
-	if _, err := l.Run(context.Background(), "T"); err != nil {
-		t.Fatal(err)
-	}
-	out := h.output()
-	for _, want := range []string{"$ printf 'hi\\nthere\\n'; echo err >&2", "exit 0", "hi\nthere", "err"} {
-		if !strings.Contains(out, want) {
-			t.Errorf("transcript missing %q:\n%s", want, out)
-		}
-	}
-	if strings.Contains(out, "  in "+dir) {
-		t.Errorf("bash card repeats the directory already in its command:\n%s", out)
-	}
-	// and no JSON wire format leaking into the transcript
-	for _, notWant := range []string{`"returncode"`, `"output"`, `"raw_output"`} {
-		if strings.Contains(out, notWant) {
-			t.Errorf("transcript shows the model's JSON view (%s):\n%s", notWant, out)
-		}
-	}
-}
-
-func TestTranscriptShowsFailingCommand(t *testing.T) {
-	dir := t.TempDir()
-	c := newConfig("yolo")
-	c.ConfirmExit = false
-	l, h := pair(t, c, []any{"cat definitely-missing", submit("done")},
-		&env.Local{CWD: dir, Timeout: 10 * time.Second}, "", true)
-	if _, err := l.Run(context.Background(), "T"); err != nil {
-		t.Fatal(err)
-	}
-	out := h.output()
-	for _, want := range []string{"$ cat definitely-missing", "exit 1", "No such file or directory"} {
-		if !strings.Contains(out, want) {
-			t.Errorf("transcript missing %q:\n%s", want, out)
-		}
-	}
-	if strings.Contains(out, "  in "+dir) {
-		t.Errorf("failing bash card repeats the directory already in its command:\n%s", out)
-	}
-}
-
-// TestThinkingStateIsVisible: the status line always says whether thinking is
-// on, and a turn with hidden thinking says how much is hidden.
-func TestThinkingStateIsVisible(t *testing.T) {
-	c := newConfig("yolo")
-	c.ConfirmExit = false
-	l, h := pair(t, c, []any{submit("done")}, &env.Local{Timeout: 10 * time.Second}, "", true)
-	// Thinking is collapsed until the preference says otherwise (ui/prefs.go),
-	// and this test is about the shown half of that switch.
-	h.ui.Print.SetThinkingShown(true)
-	l.Handler = &model.Handler{
-		Reasoning: func(s string) { h.ui.Reasoning(s) },
-		Content:   func(s string) { h.ui.Content(s) },
-	}
-	l.Handler.Reasoning("pondering the meaning of ls")
-	if _, err := l.Run(context.Background(), "T"); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(h.output(), "[thinking] pondering the meaning of ls") {
-		t.Errorf("print mode never showed the thinking text:\n%s", h.output())
 	}
 }
 
@@ -585,7 +346,8 @@ func TestJobToolsSkipTheConfirmationGate(t *testing.T) {
 	// First prove the gate is armed in this configuration, so the negative
 	// result below means something.
 	l, h := pair(t, newConfig("confirm"), []any{"echo hi", submit("done")},
-		&env.Local{Timeout: 5 * time.Second}, "\n/quit\n", true)
+		&env.Local{Timeout: 5 * time.Second},
+		answered(Answer{}), answered(Answer{Finish: true}))
 	if _, err := l.Run(context.Background(), "T"); err != nil {
 		t.Fatal(err)
 	}
@@ -601,7 +363,7 @@ func TestJobToolsSkipTheConfirmationGate(t *testing.T) {
 		}, "cost": 1.0},
 	}
 	l2, h2 := pair(t, newConfig("confirm"), []any{kill, submit("done")},
-		&env.Local{Timeout: 5 * time.Second}, "/quit\n", true)
+		&env.Local{Timeout: 5 * time.Second}, answered(Answer{Finish: true}))
 	if _, err := l2.Run(context.Background(), "T"); err != nil {
 		t.Fatal(err)
 	}
@@ -680,78 +442,5 @@ func TestReadGateAsksOnlyWhatThePolicyAsksFor(t *testing.T) {
 	h := &Interactive{Cfg: newConfig("confirm"), Loop: &agent.Loop{Env: &env.Local{CWD: dir}}}
 	if ask, why := h.shouldAsk(readOf(outside)); ask {
 		t.Errorf("an unconfigured policy prompted: %q", why)
-	}
-}
-
-// /m closes the editor with no body: that is not an empty comment, and an
-// empty answer at a confirmation means yes. It must ask again instead of
-// approving the batch.
-func TestEmptyMultilineAtConfirmRePrompts(t *testing.T) {
-	h := newHarness(t, newConfig("confirm"), "/m\n\ncomment after the empty body\n", true)
-	ans, err := h.ui.Ask(context.Background(), Question{
-		Kind: AskConfirm, Title: confirmationTitle(1, "", ""), Cfg: newConfig("confirm"),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !ans.Reject || ans.Text != "comment after the empty body" {
-		t.Errorf("answer = %+v, want the second line's comment", ans)
-	}
-	if got := strings.Count(h.output(), "Execute 1 action(s)?"); got != 2 {
-		t.Errorf("asked %d times, want a re-prompt:\n%s", got, h.output())
-	}
-}
-
-// The opening task keeps its original error: re-prompting there would spin on
-// an exhausted stdin, so only confirmations get the second chance.
-func TestEmptyMultilineStillRequiresATask(t *testing.T) {
-	h := newHarness(t, newConfig("confirm"), "/m\n\n", true)
-	_, err := h.ui.Ask(context.Background(), Question{
-		Kind: AskTask, Title: newTaskTitle, Cfg: newConfig("confirm"),
-	})
-	if err == nil || !strings.Contains(err.Error(), "a task is required") {
-		t.Fatalf("err = %v, want a task-required error", err)
-	}
-}
-
-// Print mode has no compact control: do not advertise a slash word that only
-// reappears as ordinary text. The window reaches compaction through Run.
-func TestPrintHelpHasNoCompactCommand(t *testing.T) {
-	var out bytes.Buffer
-	slash(context.Background(), newConfig("confirm"), nil, "/h", &out, nil)
-	if strings.Contains(out.String(), "/compact") {
-		t.Errorf("print help advertises a command it does not implement:\n%s", out.String())
-	}
-}
-
-// An interrupted generation leaves no assistant row behind. The rows that do
-// arrive must retire its stream flags, or the next turn loses both its header
-// and its stored thinking.
-func TestInterruptedStreamDoesNotSuppressTheNextTurn(t *testing.T) {
-	h := newHarness(t, newConfig("yolo"), "", true)
-	p := h.ui.Print
-	p.SetThinkingShown(true)
-
-	p.Reasoning("thinking one")
-	p.Content("answer one")
-	p.Message(model.Message{"role": "user", "content": "stop"})
-
-	p.Message(model.Message{"role": "assistant", "content": "answer two",
-		"reasoning_content": "thinking two"})
-
-	p.Content("answer three")
-	p.Message(model.Message{"role": "assistant", "content": "answer three"})
-
-	out := h.output()
-	if got := strings.Count(out, "mini-swe-agent (step "); got != 3 {
-		t.Errorf("headers = %d, want one per turn:\n%s", got, out)
-	}
-	for _, want := range []string{"thinking one", "answer one", "thinking two", "answer two", "answer three"} {
-		if !strings.Contains(out, want) {
-			t.Errorf("output missing %q:\n%s", want, out)
-		}
-	}
-	if strings.Contains(out, "answer oneanswer three") {
-		t.Errorf("the interrupted stream was carried into the next turn:\n%s", out)
 	}
 }

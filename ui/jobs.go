@@ -12,7 +12,7 @@ import (
 // JobCard is what a tool card needs to know about the job its call handed off
 // to. The front end deliberately does not know about the registry, the store, or
 // pids: it asks one question per card and renders the answer, which is what lets
-// the same card work in the GUI, in print mode, and in a test with a stub.
+// the same card work in the window and in a test with a stub.
 //
 // Running is carried separately from State because the distinction the card
 // makes is "still going" versus "over", and a front end that compared strings
@@ -56,8 +56,8 @@ type JobReader interface {
 // (see GUI.liveJobs for why that distinction exists).
 //
 // It is a separate capability rather than a method on JobReader for the same reason
-// jobCounter is: a front end built against no registry - print mode, a test with a
-// stub - answers the per-card question and must not be asked the set one.
+// jobCounter is: a front end built against no registry - a replay, a test with
+// a stub - answers the per-card question and must not be asked the set one.
 type JobLister interface {
 	JobCards() []JobCard
 }
@@ -129,7 +129,7 @@ func jobCardHead(c JobCard, found bool) []string {
 // pendingCardLines renders a handed-off call for a front end that may or may
 // not have the registry attached. With one, the card is live: it reads the
 // job's state and the tail of the log it is still writing, on every rebuild.
-// Without one (print mode, a replay of a saved session), it says the same thing
+// Without one (a replay of a saved session), it says the same thing
 // from the observation alone and stops short of pretending to be current - the
 // failure mode this whole path exists to avoid is a card that reads "exit 0"
 // while the job is still holding memory.

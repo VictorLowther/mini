@@ -14,7 +14,7 @@ import (
 // channel became unreferenced - resolve only ever answers whoever holds the slot
 // now - and that goroutine sat in its select until its run context ended. Not a
 // wrong answer: a silent hang, on the goroutine that owns a conversation, with
-// somebody else's prompt on the screen. Print.Ask had the same assumption as
+// somebody else's prompt on the screen. A prompt that reads stdin had the same assumption as
 // interleaved writes to one output and one shared stdin.
 //
 // Neither was reachable while a process held exactly one session, which is why

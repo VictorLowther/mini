@@ -10,9 +10,8 @@ import (
 //
 // The mute is not cosmetics. While a run is in flight the transcript is the
 // only surface the user reads: debug lines scrolling past in the launching
-// terminal are noise nobody sees, and on --print they would interleave with
-// the piped output. The indirection lets a frontend silence the logger for
-// the duration of a run without touching every slog call site.
+// terminal are noise nobody sees. The indirection lets the window silence the
+// logger for the duration of a run without touching every slog call site.
 //
 // The indirection is here rather than in a frontend because the logger is
 // wired up before any UI exists, and the agent loop keeps its own copy of

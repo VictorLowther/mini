@@ -86,7 +86,7 @@ type GUIOptions struct {
 	// the loop for all of them, so a reopened tab had the whole conversation
 	// behind it and a header over an empty window in front: that is the resume
 	// that "lost" the conversation. GUI.Resume stays for a caller building the
-	// front end by hand, which is what --print does.
+	// front end by hand.
 	Resume     []model.Message
 	ResumeNote string
 	// Restorer assembles everything one chosen session is worth: itself, and the
@@ -1317,15 +1317,3 @@ func (g *GUI) finishRun() bool {
 	g.resolve(Answer{Finish: true})
 	return true
 }
-
-// UsesSlashCommands reports false: this front end has no command line.
-//
-// Every command the slash words used to reach is on the menu bar or behind a
-// chord now — Run ▸ Mode (⌥1/⌥2/⌥3) for /y /c /u, Run ▸ Compact now (⌥4) for compactions,
-// Session ▸ Pause/resume for /pause and /resume, Session ▸ Export for /export,
-// View ▸ Show thinking for /t, Help ▸ Keyboard shortcuts for /h, and the window's
-// own quit for /quit — so there is nothing left for a leading "/" to mean except
-// itself. Typing "/tmp/x" to tell the model where a file lives is an ordinary
-// thing to type into a conversation, and it used to be a keystroke with side
-// effects.
-func (g *GUI) UsesSlashCommands() bool { return false }
